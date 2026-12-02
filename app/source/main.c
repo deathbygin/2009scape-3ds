@@ -345,6 +345,7 @@ static struct {
 } viewTest;
 
 #include "gpucheck.inc"
+#include "gpusync.inc"
 
 static void drawScene(void) {
 	float cosP = cosf(pitch), sinP = sinf(pitch);
@@ -555,6 +556,8 @@ static void benchFrame(double frameMs) {
 #define DIAG_NOTE "diag_build soak"
 #elif defined(RS3DS_NO_MODELS)
 #define DIAG_NOTE "diag_build no_models"
+#elif defined(RS3DS_REST_POSE)
+#define DIAG_NOTE "diag_build rest_pose"
 #elif defined(RS3DS_SLOW_PANEL)
 #define DIAG_NOTE "diag_build slow_panel"
 #else
@@ -570,6 +573,7 @@ static void benchFrame(double frameMs) {
 static void renderGame(bool sceneReady) {
 	C3D_RenderTarget* target = gameOnBottom ? targetBottom : targetTop;
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+	gpuSyncIdle();
 	applyPoolResets(); // beginning a frame waits for the GPU, so nothing is reading these now
 	gpuCheckRead();
 	C3D_RenderTargetClear(target, C3D_CLEAR_ALL, CLEAR_COLOR, 0);
@@ -579,12 +583,15 @@ static void renderGame(bool sceneReady) {
 		gpuCheckDraw();
 	}
 	C3D_FrameEnd(0);
+	gpuSyncEnd();
 }
 
 // Returns once the GPU has finished, so memory it reads can safely change.
 static void waitForGpu(void) {
 	C3D_FrameBegin(0);
+	gpuSyncIdle();
 	C3D_FrameEnd(0);
+	gpuSyncEnd();
 }
 
 static bool renderFrames(int count) {
@@ -825,6 +832,7 @@ int main(void) {
 	guardsSet();
 	vramWatchStart();
 	gpuCheckStart();
+	gpuSyncStart();
 	bool sceneReady = false;
 	if (opened != 0) snprintf(statusLine, sizeof(statusLine), "Cache error %d: %.70s", opened, world.cache.error);
 	else if (!meshPool) snprintf(statusLine, sizeof(statusLine), "Not enough GPU memory, %lu KB free", (unsigned long)(linearSpaceFree() >> 10));
@@ -913,6 +921,7 @@ int main(void) {
 	waitForGpu(); // nothing may still be running when the launcher takes the GPU back
 	integrityFullCheck("exit");
 	gpuCheckReport("exit");
+	gpuSyncReport("exit");
 	mcuHwcExit();
 	logLine("exit clean");
 	C3D_Fini();

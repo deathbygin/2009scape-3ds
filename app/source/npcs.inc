@@ -549,7 +549,12 @@ static void drawModelAt(const NpcModel* m, const void* pose, float x, float y, f
 static void drawEntity(const NetNpc* n, const C3D_Mtx* mvp, float limit) {
 	const NpcModel* m = n->hasModel ? findNpcModel(n->modelKey) : NULL;
 	if (!m || !n->placed) return;
+#ifdef RS3DS_REST_POSE
+	// Test build: poses are still worked out every frame, but the GPU only ever draws the still pose.
+	drawModelAt(m, m->restPose, n->viewX, n->viewY, n->viewAngle, mvp, limit);
+#else
 	drawModelAt(m, n->pose && n->poseKey == m->key ? n->pose : m->restPose, n->viewX, n->viewY, n->viewAngle, mvp, limit);
+#endif
 }
 
 static void drawNpcs(const C3D_Mtx* mvp) {
