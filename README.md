@@ -1,5 +1,7 @@
 <div align="center">
 
+RELEASING SOON
+
 # 2009scape 3DS
 
 An unofficial 2009scape client for the New Nintendo 3DS
@@ -52,7 +54,7 @@ The first start takes longer than usual while the game prepares its textures.
 To install straight from the console, open FBI, choose Remote Install, then Scan QR Code, and point the camera at this:
 
 <p align="center">
-  <img src="docs/install-qr.png" width="220" alt="QR code that installs the latest 2009scape 3DS .cia with FBI">
+  <img src="docs/install-qr.pn" width="220" alt="QR code that installs the latest 2009scape 3DS .cia with FBI">
 </p>
 
 ## Controls
