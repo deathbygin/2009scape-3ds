@@ -10,7 +10,7 @@ python3 cia/make_art.py cia/out
 for art in banner icon; do if [ -f cia/art/$art.png ]; then cp cia/art/$art.png cia/out/$art.png; fi; done
 sound=cia/out/silence.wav; if [ -f cia/art/jingle.wav ]; then sound=cia/art/jingle.wav; fi
 bannertool makebanner -i cia/out/banner.png -a $sound -o cia/out/banner.bnr
-bannertool makesmdh -s "2009scape 3DS" -l "2009scape 3DS client" -p "matth" -i cia/out/icon.png -o cia/out/icon.smdh
-makerom -f cia -o rs3ds_client.cia -target t -exefslogo -elf rs3ds_client.elf -rsf cia/rs3ds.rsf -icon cia/out/icon.smdh -banner cia/out/banner.bnr
+bannertool makesmdh -s "2009scape 3DS" -l "2009scape 3DS" -p "deathbygin" -i cia/out/icon.png -o cia/out/icon.smdh
+makerom -f cia -o rs3ds_client.cia -major 1 -minor 0 -micro 0 -target t -exefslogo -elf rs3ds_client.elf -rsf cia/rs3ds.rsf -icon cia/out/icon.smdh -banner cia/out/banner.bnr
 makerom -f cci -o cia/out/rs3ds_client.cci -target t -exefslogo -elf rs3ds_client.elf -rsf cia/rs3ds.rsf -icon cia/out/icon.smdh -banner cia/out/banner.bnr
 ls -la rs3ds_client.cia cia/out/rs3ds_client.cci

@@ -32,9 +32,9 @@ include $(DEVKITARM)/3ds_rules
 #     - <libctru folder>/default_icon.png
 #---------------------------------------------------------------------------------
 TARGET		:=	rs3ds_client
-APP_TITLE	:=	2009scape 3DS client
-APP_DESCRIPTION	:=	Rendering feasibility test
-APP_AUTHOR	:=	matth
+APP_TITLE	:=	2009scape 3DS
+APP_DESCRIPTION	:=	Version 1.0-beta
+APP_AUTHOR	:=	deathbygin
 BUILD		:=	build
 SOURCES		:=	source ../core
 DATA		:=	data

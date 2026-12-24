@@ -5,7 +5,7 @@
 !/README.md
 !/docs/
 /docs/*
-!/docs/screenshot.jpg
+!/docs/*.png
 !/app/
 !/core/
 
