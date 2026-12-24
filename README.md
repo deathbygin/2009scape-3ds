@@ -1,7 +1,5 @@
 <div align="center">
 
-RELEASING SOON
-
 # 2009scape 3DS
 
 An unofficial 2009scape client for the New Nintendo 3DS
@@ -14,7 +12,7 @@ An unofficial 2009scape client for the New Nintendo 3DS
 
 ## About
 
-2009scape 3DS is a native client for 2009scape, written in C for the New Nintendo 3DS. It connects to the live 2009scape server, so you can play on your existing account or make a new one from the login screen. It does **NOT** connect to official RuneScape or OSRS servers. In theory, it should support any vanilla 530-based server with little modification. The game will only run on **only on NEW Nintendo 3DS**.
+2009scape 3DS is a native client for 2009scape, written in C for the New Nintendo 3DS. It connects to the live 2009scape server, so you can play on your existing account or make a new one from the login screen. It does **NOT** connect to official RuneScape or OSRS servers. In theory, it should support any vanilla 530-based server with little modification. The game will **only run on a NEW Nintendo 3DS**.
 
 The game runs on one screen and the menus on the other. Press Select at any time to swap them: play on the top screen with the cursor, or on the bottom screen with the stylus.
 
@@ -46,7 +44,7 @@ The first start takes longer than usual while the game prepares its textures.
 To install straight from the console, open FBI, choose Remote Install, then Scan QR Code, and point the camera at this:
 
 <p align="center">
-  <img src="docs/install-qr.pn" width="220" alt="QR code that installs the latest 2009scape 3DS .cia with FBI">
+  <img src="docs/install-qr.png" width="220" alt="QR code that installs the latest 2009scape 3DS .cia with FBI">
 </p>
 
 ## Controls
