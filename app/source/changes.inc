@@ -12,6 +12,9 @@ typedef struct {
 } HiddenObject;
 
 static HiddenObject hiddenObjects[MAX_HIDDEN];
+static void hideObject(const MeshObject* o);
+static void restoreHidden(int index);
+static bool alreadyHidden(const MeshObject* o);
 static int hiddenCount = 0;
 static u8* dynamicPool = NULL;
 static size_t dynamicUsed = 0;
@@ -22,7 +25,36 @@ static void forgetHidden(void) {
 	hiddenCount = 0;
 }
 
+#ifdef OLD3DS
+static void hiddenRestoreAll(void) {
+	while (hiddenCount > 0) restoreHidden(hiddenCount - 1);
+}
+
+// Objects have moved in their list, to the places map gives.
+static void hiddenMoved(const int32_t* map) {
+	int kept = 0;
+	for (int i = 0; i < hiddenCount; i++) {
+		HiddenObject h = hiddenObjects[i];
+		int32_t at = map[h.object - mesh.objects];
+		if (at < 0) {
+			free(h.saved);
+			continue;
+		}
+		h.object = &mesh.objects[at];
+		hiddenObjects[kept++] = h;
+	}
+	hiddenCount = kept;
+}
+
+static void hideAgain(const MeshObject* o) {
+	if (!alreadyHidden(o)) hideObject(o);
+}
+#endif
+
 static void resetChanges(void) {
+#ifdef OLD3DS
+	streamTakenCount = 0;
+#endif
 	forgetHidden();
 	dynamicCount = 0;
 	dynamicUsed = 0;
@@ -81,6 +113,9 @@ static bool alreadyHidden(const MeshObject* o) {
 
 // With id other than -1, only that object goes, and anything else in the same place stays.
 static void takeAway(int level, int x, int y, int layer, int id) {
+#ifdef OLD3DS
+	streamTake(level, x, y, layer, id);
+#endif
 	shadowsTouch(x, y);
 	movingRemoveAt(level, x, y, layer, id); // before the rest, since it puts back the still copy that is hidden next
 	for (u32 i = 0; i < mesh.objectCount; i++) {
@@ -169,6 +204,9 @@ static void addAt(int id, int level, int plane, int x, int y, int shape, int rot
 
 // The server is about to resend this chunk, so it returns to how the map files describe it.
 static void resetChunk(int chunkX, int chunkY) {
+#ifdef OLD3DS
+	streamGiveBack(chunkX, chunkY);
+#endif
 	audioResetChunk(chunkX, chunkY);
 	statesResetChunk(chunkX, chunkY);
 	movingResetChunk(chunkX, chunkY);

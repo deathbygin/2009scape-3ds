@@ -320,20 +320,26 @@ static const LocDef* get_loc(Scene* s, int id) {
 	uint32_t group = (uint32_t)id >> 8;
 	if (id < 0 || group >= locGroupCount) return NULL;
 	if (locDefs[id]) return locDefs[id];
-	if (!locGroups[group].data && js5_read_group(s->cache, 16, group, NULL, &locGroups[group]) != 0) {
-		locGroups[group].data = NULL;
-		return NULL;
+	if (!locGroups[group].data) {
+		Js5Buffer read = {0, 0};
+		if (js5_read_group(s->cache, 16, group, NULL, &read) != 0) return NULL;
+		if (locGroups[group].data) free(read.data); // another thread was first
+		else {
+			locGroups[group].size = read.size;
+			__atomic_store_n(&locGroups[group].data, read.data, __ATOMIC_RELEASE);
+		}
 	}
 	LocDef* d = malloc(sizeof(LocDef));
 	if (!d) return NULL;
 	Js5Buffer file = {0, 0};
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
 	if (js5_group_file(&s->cache->index[16], group, &locGroups[group], (uint32_t)(id & 255), &file) == 0) {
 		loc_decode(d, id, file.data, file.size);
 		free(file.data);
 	} else {
 		loc_decode(d, id, NULL, 0);
 	}
-	locDefs[id] = d;
+	__atomic_store_n(&locDefs[id], d, __ATOMIC_RELEASE); // two threads may both have made one, and either will do
 	return d;
 }
 
@@ -721,8 +727,10 @@ static SceneEntity* make_dynamic(Scene* s, const LocDef* d, int shape, int rotat
 	return e;
 }
 
+static SceneEntity farEntity = {.kind = ENTITY_FAR, .anim = -1}; // stands for all of them
+
 static void free_entity(SceneEntity* e) {
-	if (!e) return;
+	if (!e || e == &farEntity) return;
 	if (e->ownsXZ) {
 		free(e->vx);
 		free(e->vz);
@@ -879,11 +887,47 @@ static void add_sound(Scene* s, const LocDef* def, int plane, int x, int y, int 
 	s->sounds[s->soundCount++] = (SceneSound){def->sounds, (uint8_t)plane, (uint8_t)x, (uint8_t)y, (uint8_t)width, (uint8_t)length, LAYERS[shape > 22 ? 10 : shape]};
 }
 
+// Whether an object is too far from the window to be seen or to share its light with anything that is.
+static int is_far(const Scene* s, int x, int y, int width, int length) {
+	const SceneWindow* w = &s->window;
+	if (!w->on) return 0;
+	int east = (x + width - 1 + SCENE_WINDOW_MARGIN) >> 3, north = (y + length - 1 + SCENE_WINDOW_MARGIN) >> 3;
+	for (int j = (y - SCENE_WINDOW_MARGIN) >> 3; j <= north; j++)
+		for (int i = (x - SCENE_WINDOW_MARGIN) >> 3; i <= east; i++) if (window_has(w, i, j)) return 0;
+	return 1;
+}
+
+// As make_static would: there is nothing to place where an object has no model for the shape.
+static SceneEntity* make_far(const LocDef* d, int shape) {
+	if (!d->shapes) return shape == 10 && d->models ? &farEntity : NULL;
+	for (int i = 0; i < d->modelCount; i++) if (d->shapes[i] == shape) return &farEntity;
+	return NULL;
+}
+
+static void record_loc(PlacedList* l, const LocPlacement* p) {
+	if (l->count == l->room) {
+		int room = l->room ? l->room * 2 : 4096;
+		PlacedLoc* grown = realloc(l->locs, sizeof(PlacedLoc) * (size_t)room);
+		if (!grown) {
+			l->failed = 1;
+			return;
+		}
+		l->locs = grown;
+		l->room = room;
+	}
+	l->locs[l->count++] = (PlacedLoc){(uint16_t)p->id, (uint8_t)p->shape, (uint8_t)p->orientation, (uint8_t)p->plane, (uint8_t)p->x, (uint8_t)p->y};
+}
+
 void scene_add_loc(Scene* s, const LocPlacement* p) {
 	if (cancelled(s)) return;
 	TerrainScene* t = &s->terrain;
 	const LocDef* def = get_loc(s, p->id);
 	if (!def || def->render) return; // those marked so are only for a client without these graphics
+	if (s->record) record_loc(s->record, p);
+	if (s->window.on && s->window.more) {
+		int turned = p->orientation == 1 || p->orientation == 3;
+		if (is_far(s, p->x, p->y, turned ? def->length : def->width, turned ? def->width : def->length) && !(def->hillskewType == 3 && def->computeVertexColors)) return;
+	}
 	LocDef d = *def;
 	s->placeLocId = p->id;
 	s->placeShape = (uint8_t)p->shape;
@@ -908,14 +952,18 @@ void scene_add_loc(Scene* s, const LocPlacement* p) {
 		south = (length >> 1) + y;
 		north = y + ((length + 1) >> 1);
 	}
-	add_sound(s, def, plane, x, y, width, length, shape);
-	if (def->multiLocs) add_state(s, def, p);
+	if (!s->window.more) {
+		add_sound(s, def, plane, x, y, width, length, shape);
+		if (def->multiLocs) add_state(s, def, p);
+	}
 	HeightMap h = t->heights[plane];
 	HeightMap above = plane < 3 ? t->heights[plane + 1] : NULL;
 	int xFine = (width << 6) + (x << 7), yFine = (length << 6) + (y << 7);
 	int average = (h[west][north] + h[east][south] + h[west][south] + h[east][north]) >> 2;
 	int dynamic = d.anim != -1 || d.multiLocs != NULL || d.dynamic;
-#define ENTITY(rotation, modelShape) (dynamic ? make_dynamic(s, &d, modelShape, rotation, plane, x, y) : make_static(s, &d, rotation, modelShape, h, above, average, xFine, yFine))
+	// Slopes of kind 3 turn the shared model itself, so that later placements depend on every earlier one.
+	const int far = is_far(s, x, y, width, length) && !(d.hillskewType == 3 && d.computeVertexColors);
+#define ENTITY(rotation, modelShape) (far ? dynamic ? &farEntity : make_far(&d, modelShape) : dynamic ? make_dynamic(s, &d, modelShape, rotation, plane, x, y) : make_static(s, &d, rotation, modelShape, h, above, average, xFine, yFine))
 
 	if (shape == 22) {
 		if (1) { // showGroundDecorations is on by default
@@ -1007,7 +1055,12 @@ void scene_add_loc(Scene* s, const LocPlacement* p) {
 
 // ---- merging normals between neighbours ----
 
-static int tagsA[10000], tagsB[10000], mergeGeneration = 0;
+// One set for the thread that builds maps, whose scenes can be cancelled, and one for the game's own small scenes.
+static int tagSets[2][2][10000], tagGenerations[2];
+static __thread int tagSet = 0;
+#define tagsA (tagSets[tagSet][0])
+#define tagsB (tagSets[tagSet][1])
+#define mergeGeneration (tagGenerations[tagSet])
 
 static int can_merge(const SceneEntity* e) {
 	return e && e->kind == ENTITY_RAW;
@@ -1146,6 +1199,7 @@ static void finish_entity(Scene* s, SceneEntity* e) {
 }
 
 void scene_merge(Scene* s) {
+	tagSet = s->cancel != NULL;
 	for (int level = 0; level < SCENE_LEVELS; level++) {
 		for (int x = 0; x < SCENE_SIZE; x++) {
 			if (cancelled(s)) return;
@@ -1194,7 +1248,7 @@ void scene_add_sunk(Scene* s, const LocPlacement* p, int32_t (*h)[105]) {
 	}
 	int big = p->shape == 10 || p->shape == 11, turned = p->orientation & 1, x = p->x, y = p->y;
 	int width = !big ? 1 : turned ? d->length : d->width, length = !big ? 1 : turned ? d->width : d->length;
-	if (x + width > 104 || y + length > 104) return;
+	if (x + width > 104 || y + length > 104 || is_far(s, x, y, width, length)) return;
 	int west = x + (width >> 1), east = x + ((width + 1) >> 1), south = y + (length >> 1), north = y + ((length + 1) >> 1);
 	int average = (h[west][north] + h[east][south] + h[west][south] + h[east][north]) >> 2;
 	int xFine = (width << 6) + (x << 7), yFine = (length << 6) + (y << 7);
@@ -1257,7 +1311,7 @@ void scene_drop_sources(Scene* s) {
 		}
 }
 
-void scene_free(Scene* s) {
+void scene_free_objects(Scene* s) {
 	// Backwards, because an object covering several tiles is freed at its first one, and the others still point at it.
 	for (int l = 0; l < SCENE_LEVELS; l++) {
 		for (int x = SCENE_SIZE - 1; x >= 0; x--) {
@@ -1302,7 +1356,6 @@ void scene_free(Scene* s) {
 		s->bases[i] = NULL;
 	}
 	free_models(s->models);
-	terrain_scene_free(&s->terrain);
 	memset(s->tiles, 0, sizeof(s->tiles));
 	free(s->sounds);
 	s->sounds = NULL;
@@ -1316,6 +1369,11 @@ void scene_free(Scene* s) {
 		free(s->sunk);
 		s->sunk = NULL;
 	}
+}
+
+void scene_free(Scene* s) {
+	scene_free_objects(s);
+	terrain_scene_free(&s->terrain);
 }
 
 // ---- NPCs ----

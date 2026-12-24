@@ -17,6 +17,8 @@
 !/app/cia/build.sh
 !/app/cia/make_art.py
 !/app/cia/rs3ds.rsf
+!/app/cia/build_old.sh
+!/app/cia/rs3ds_old.rsf
 
 /core/*
 !/core/*.c

@@ -2,6 +2,12 @@
 // updating one can get only 64 MB, until the console is restarted. The library stops the program there, before main,
 // which looks like a crash of the whole console. This starts it with less instead, and asks for the restart.
 
+#ifdef OLD3DS
+#define OLD_LINEAR (33u * 1024 * 1024) // for the GPU: 20 for the map, 10 for the other pools, and the screens
+#define OLD_LINEAR_LEAST (30u * 1024 * 1024)
+#define OLD_HEAP (38u * 1024 * 1024)       // what the heap should have before the GPU gets all of its part
+#define OLD_HEAP_LEAST (33u * 1024 * 1024)
+#endif
 #define LOWMEM_LEAST (40u * 1024 * 1024) // for the GPU, below which even the smallest pools do not fit
 #define LOWMEM_HEAP (8u * 1024 * 1024)
 #define LOWMEM_LINEAR (6u * 1024 * 1024)
@@ -24,7 +30,13 @@ void __system_allocateHeaps(void) {
 	svcGetResourceLimitCurrentValues(&used, limits, &kind, 1);
 	svcCloseHandle(limits);
 	memoryGiven = most > used ? (u32)(most - used) & ~0xFFFu : 0;
+#ifdef OLD3DS
+	memoryShort = memoryGiven < OLD_HEAP_LEAST + OLD_LINEAR_LEAST;
+	u32 linear = memoryGiven >= OLD_HEAP + OLD_LINEAR ? OLD_LINEAR : memoryGiven >= OLD_HEAP + OLD_LINEAR_LEAST ? memoryGiven - OLD_HEAP : OLD_LINEAR_LEAST;
+	if (!memoryShort) __ctru_heap_size = memoryGiven - linear;
+#else
 	memoryShort = memoryGiven < __ctru_heap_size + LOWMEM_LEAST;
+#endif
 	if (memoryShort) {
 		__ctru_heap_size = LOWMEM_HEAP;
 		__ctru_linear_heap_size = LOWMEM_LINEAR;
@@ -75,6 +87,9 @@ static void lowMemoryShow(bool canRestart, int step) {
 static void lowMemoryPage(void) {
 	bool isNew = false;
 	APT_CheckNew3DS(&isNew);
+#ifdef OLD3DS
+	isNew = true; // here it means that a restart may help, which holds for all of them
+#endif
 	if (js5_open(&world.cache, "sdmc:/3ds/rs3ds/cache") == 0) { // without it the page is only plainer
 		loadFonts();
 		loadSkin();

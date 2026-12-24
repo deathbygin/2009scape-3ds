@@ -37,9 +37,15 @@
 #include <sys/socket.h>
 
 // The scene builder needs CPU heap. libctru gives the rest to the GPU-accessible linear heap.
+#ifdef OLD3DS
+u32 __ctru_heap_size = 0; // what the linear heap leaves, see lowmem.inc
+#define MESH_POOL_SIZE (20u * 1024 * 1024) // only the squares round the player are there, which take up to 14.5 MB
+#define MESH_POOL_LEAST (15u * 1024 * 1024)
+#else
 u32 __ctru_heap_size = 56 * 1024 * 1024;
 #define MESH_POOL_SIZE (46u * 1024 * 1024) // at most. It gets what the rest leaves, which differs between consoles
 #define MESH_POOL_LEAST (35u * 1024 * 1024) // the largest map has to fit
+#endif
 #define LINEAR_SPARE (96u * 1024) // for what is only asked for later
 #define GUARD_SIZE 4096u // a fenced strip after each GPU pool, to catch anything running past the end
 
@@ -80,7 +86,11 @@ typedef struct {
 static const char* const SCENE_NAMES[] = {"lumbridge", "varrock", "grand_exchange"};
 #define SCENE_COUNT 3
 static const int SCENE_TILES[SCENE_COUNT][2] = {{3222, 3218}, {3213, 3428}, {3165, 3487}};
+#ifdef OLD3DS
+static const int RADII[] = {12, 15, 18, 20}; // no further than there are squares
+#else
 static const int RADII[] = {15, 20, 25, 28};
+#endif
 #define RADIUS_COUNT 4
 static const char* const MODE_NAMES[] = {"full", "no_decor"};
 #define MODE_COUNT 2
@@ -835,13 +845,62 @@ static void soakTick(bool* sceneReady) {
 
 static bool updateLogFrame(void);
 
+#ifdef OLD3DS
+// Every ten seconds, how the frames were.
+static void oldLogFrames(double frameMs, bool sceneReady) {
+	static double sum = 0, worst = 0, cpu = 0, gpu = 0;
+	static long frames = 0, slow = 0, since = 0;
+	static u32 tris = 0, draws = 0;
+	if (!sceneReady || !online) {
+		frames = 0;
+		return;
+	}
+	if (frames == 0) {
+		sum = worst = cpu = gpu = 0;
+		slow = 0;
+		tris = draws = 0;
+		since = nowMs();
+		memset(partMs, 0, sizeof(partMs));
+		panelsDrawn = 0;
+	}
+	frames++;
+	sum += frameMs;
+	if (frameMs > worst) worst = frameMs;
+	if (frameMs > 50) slow++;
+	cpu += C3D_GetProcessingTime();
+	gpu += C3D_GetDrawingTime();
+	tris += trisSubmitted / 100;
+	draws += drawCalls;
+	if (nowMs() - since < OLD_LOG_EVERY_MS) return;
+	struct mallinfo info = mallinfo();
+	oldLog("fps=%.1f frame_ms avg=%.1f max=%.1f over50=%ld draw_cpu=%.1f gpu=%.1f tris=%lu draws=%lu cmdbuf=%.2f npcs=%d view=%d heap_kb=%lu mesh_kb=%lu at=%d,%d building=%d", 1000.0 * frames / sum, sum / frames, worst, slow, cpu / frames, gpu / frames,
+		(unsigned long)(tris / frames * 100), (unsigned long)(draws / frames), cmdPeak, npcsDrawn, RADII[radiusIndex], (unsigned long)info.uordblks >> 10, (unsigned long)(mesh.poolUsed >> 10), net_world_x(&net), net_world_y(&net), mapThread != NULL);
+	oldLog("  each frame: input=%.1f online=%.1f (people=%.1f) render=%.1f panel=%.1f; panels=%ld at %.1f ms, tab=%d; players=%d models=%d resets=%ld lost=%ld; heap reached=%lu vram free=%lu linear free=%lu", partMs[PART_INPUT] / frames, partMs[PART_ONLINE] / frames, partMs[PART_NPCS] / frames,
+		partMs[PART_RENDER] / frames, partMs[PART_PANEL] / frames, panelsDrawn, panelsDrawn ? partMs[PART_PANEL] / panelsDrawn : 0.0, panelTab, net.playerCount, npcModelCount, npcPoolResets, npcPoseLost, (unsigned long)info.arena >> 10, (unsigned long)vramSpaceFree() >> 10, (unsigned long)linearSpaceFree() >> 10);
+	frames = 0;
+}
+#endif
+
 static void frameTick(double frameMs, bool* sceneReady) {
+#ifdef OLD3DS
+	oldLogFrames(frameMs, *sceneReady);
+#endif
 	static int hudTick = 0;
+#ifdef OLD3DS
+	u64 since = partBegin();
+#endif
 	if (online) updateOnline(frameMs, sceneReady);
+#ifdef OLD3DS
+	partEnd(PART_ONLINE, since);
+	since = partBegin();
+#endif
 	updateTip();
 	bool welcome = updateLogFrame(); // it has both screens
 	if (welcome || (quitOpen && gameOnBottom)) gspWaitForVBlank();
 	else renderGame(*sceneReady);
+#ifdef OLD3DS
+	partEnd(PART_RENDER, since);
+#endif
 	hudFrameMs = frameMs;
 	// Dragging and rotating ask for a redraw on every frame. Swapping this screen that often, on top of what
 	// the GPU is doing for the other one, is a suspect for the glitching seen on real hardware.
@@ -850,8 +909,15 @@ static void frameTick(double frameMs, bool* sceneReady) {
 		hudTick = 0;
 		panelDirty = false;
 		panelLast = nowMs();
+#ifdef OLD3DS
+		since = partBegin();
+		panelsDrawn++;
+#endif
 		if (quitOpen) quitPresent();
 		else panelPresent();
+#ifdef OLD3DS
+		partEnd(PART_PANEL, since);
+#endif
 	}
 	cursorFollow();
 }
@@ -875,7 +941,17 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "screens.inc"
 #include "overlays.inc"
 #include "orbs.inc"
+#ifdef OLD3DS // the self-test holds many pictures of the screen, which there is no room for
+static void capture(gfxScreen_t screen, const char* path) {
+	(void)screen;
+	(void)path;
+}
+static void runOnlineTest(bool* sceneReady) {
+	(void)sceneReady;
+}
+#else
 #include "online_test.inc"
+#endif
 #include "lowmem.inc"
 #include "loading.inc"
 #include "getfiles.inc"
@@ -886,6 +962,16 @@ int main(void) {
 	osSetSpeedupEnable(true);
 #endif
 	gfxInitDefault();
+#ifdef OLD3DS
+	mkdir("sdmc:/3ds", 0777);
+	mkdir("sdmc:/3ds/rs3ds", 0777);
+	{
+		bool isNew = false;
+		APT_CheckNew3DS(&isNew);
+		oldLog("2009scape Old 3DS test 2, new3ds=%d, given=%lu KB, heap=%lu KB, linear=%lu KB", isNew, (unsigned long)memoryGiven >> 10, (unsigned long)__ctru_heap_size >> 10, (unsigned long)__ctru_linear_heap_size >> 10);
+	}
+	if (!memoryShort) oldCoreAsk();
+#endif
 	if (memoryShort) { // nothing else would fit
 		lowMemoryPage();
 		gfxExit();
@@ -942,6 +1028,10 @@ int main(void) {
 		if (meshPool) break;
 	}
 	bool poolsMade = meshPool && overlayBuffer && cursorBuffer && dynamicPool && npcPool && movingPool;
+#ifdef OLD3DS
+	oldLog("pools made=%d mesh_pool=%lu KB", poolsMade, (unsigned long)meshPoolSize >> 10);
+	oldLogMemory("ready");
+#endif
 	bool sceneReady = false;
 	if (opened != 0) snprintf(statusLine, sizeof(statusLine), "Cache error %d: %.70s", opened, world.cache.error);
 	else if (!poolsMade) snprintf(statusLine, sizeof(statusLine), "Not enough GPU memory, %lu KB free", (unsigned long)(linearSpaceFree() >> 10));
@@ -993,7 +1083,13 @@ int main(void) {
 		padSettle(&pad);
 		bool asking;
 		if (quitInput(down, touch, &asking)) break;
+#ifdef OLD3DS
+		u64 inputSince = partBegin();
+#endif
 		if (!bench.running && !asking) handleInput(down, held, touch, pad);
+#ifdef OLD3DS
+		partEnd(PART_INPUT, inputSince);
+#endif
 		idleTick(held != 0 || down != 0 || pad.dx || pad.dy);
 
 		if (!online && !bench.running && !asking && sceneReady) {
