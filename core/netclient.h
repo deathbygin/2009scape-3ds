@@ -375,6 +375,7 @@ typedef struct {
 
 // Set this to replace how the socket connects, for systems where a non-blocking connect is unreliable.
 // It gets the socket, a struct sockaddr_in and a time limit, and returns 0 once connected.
+#define NET_CONNECT_LEFT -2
 extern int (*net_connect_hook)(int sock, const void* address, int addressSize, int timeoutMs);
 
 // Before logging in. Each connects, asks one thing and leaves, blocking until the server answers or time runs out. They

@@ -35,18 +35,10 @@ The menus are rebuilt for the small screens and for touch, but the way you play 
 
 You need a New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The original 3DS and 2DS do not have enough memory.
 
-The game data is not included. It comes with the 2009scape server, in the Server/data folder of the [2009scape repository](https://gitlab.com/2009scape/2009scape).
-
-1. Copy the game data to your SD card. The cache folder holds main_file_cache.dat2 and all of the .idx files, and xteas.json is in Server/data/configs.
-
-   ```
-   sdmc:/3ds/rs3ds/cache/
-   sdmc:/3ds/rs3ds/xteas.json
-   ```
-
-2. Download the latest version from the [Releases page](https://github.com/deathbygin/2009scape-3ds/releases).
-3. Install the .cia with FBI, or skip the download and scan the QR code below. To use the Homebrew Launcher instead, copy the .3dsx and .smdh to the 3ds folder on your SD card.
-4. Restart the console once. Without this, the 3DS may not give the game enough memory the first time it opens.
+1. Download the latest version from the [Releases page](https://github.com/deathbygin/2009scape-3ds/releases).
+2. Install the .cia with FBI, or skip the download and scan the QR code below. To use the Homebrew Launcher instead, copy the .3dsx and .smdh to the 3ds folder on your SD card.
+3. Restart the console once. Without this, the 3DS may not give the game enough memory the first time it opens.
+4. Open the app while connected to Wi-Fi and press Download. It fetches the game files that the 2009scape project publishes on GitLab, about 95 MB, and only has to do this once. You can stop at any time and continue later. Keep at least 100 MB free on the SD card.
 5. For sound, run the DSP1 homebrew once. It creates the dspfirm.cdc file that the 3DS needs to play audio.
 
 The first start takes longer than usual while the game prepares its textures.

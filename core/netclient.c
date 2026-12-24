@@ -293,6 +293,7 @@ static void set_nonblocking(int sock) {
 	set_blocking(sock, 0);
 }
 
+// The hook returns NET_CONNECT_LEFT if it still has the socket in use and closes it itself later on.
 int (*net_connect_hook)(int sock, const void* address, int addressSize, int timeoutMs) = NULL;
 
 // Connects, giving up after timeoutMs so an absent server cannot hang the app. Returns 0 on success.
@@ -1790,7 +1791,9 @@ static int open_socket(NetClient* c, const char* host, int port) {
 		memcpy(&address.sin_addr, h->h_addr_list[0], 4);
 	}
 	c->sock = (int)socket(AF_INET, SOCK_STREAM, 0);
-	if (c->sock < 0 || connect_timed(c->sock, &address, 8000) != 0) {
+	int rc = c->sock < 0 ? -1 : connect_timed(c->sock, &address, 8000);
+	if (rc != 0) {
+		if (rc == NET_CONNECT_LEFT) c->sock = 0;
 		snprintf(c->error, sizeof(c->error), "no answer from %s:%d", host, port);
 		return -2;
 	}

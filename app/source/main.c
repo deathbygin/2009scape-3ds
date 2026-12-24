@@ -8,6 +8,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <limits.h>
 #include "vshader_shbin.h"
 #include "tshader_shbin.h"
@@ -877,6 +878,7 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "online_test.inc"
 #include "lowmem.inc"
 #include "loading.inc"
+#include "getfiles.inc"
 
 int main(void) {
 	clockBegin();
@@ -902,6 +904,17 @@ int main(void) {
 	prefsLoad();
 	world_step_hook = loadingOpened;
 	int opened = world_open(&world, "sdmc:/3ds/rs3ds/cache", "sdmc:/3ds/rs3ds/xteas.json", brightnessPower(prefs[PREF_BRIGHTNESS]));
+	bool left = false;
+	while (opened != 0 && getFilesWanted(opened)) {
+		world_close(&world);
+		if ((left = !getFilesPage(opened == -1))) break;
+		opened = world_open(&world, "sdmc:/3ds/rs3ds/cache", "sdmc:/3ds/rs3ds/xteas.json", brightnessPower(prefs[PREF_BRIGHTNESS]));
+	}
+	if (left) {
+		C3D_Fini();
+		gfxExit();
+		return 0;
+	}
 	bool roomToLoad = mapLoadInit();
 	if (opened == 0 && roomToLoad) {
 		texturesInit(); // before anything else needs the memory and the processors

@@ -131,18 +131,23 @@ static bool changeArea(void) {
 }
 
 // A plain blocking connect is what the 3DS handles reliably, so it runs on its own thread while this one
-// keeps time. If the time runs out the thread is left behind, because closing the socket would wait for it.
+// keeps time. If the time runs out the thread is left behind and closes the socket when it is done with it, because
+// closing it here would wait for the connect, which froze the app for as long as a silent server kept it waiting.
 typedef struct {
 	int sock, size;
 	struct sockaddr_in address;
 	volatile int finished, result;
+	int state; // CONNECT_*, changed by whichever side comes first
 } ConnectJob;
+
+enum { CONNECT_BUSY, CONNECT_DONE, CONNECT_LEFT };
 
 static ConnectJob connectJob;
 
 static void connectThread(void* arg) {
 	ConnectJob* job = arg;
 	job->result = connect(job->sock, (const struct sockaddr*)&job->address, (socklen_t)job->size);
+	if (__atomic_exchange_n(&job->state, CONNECT_DONE, __ATOMIC_SEQ_CST) == CONNECT_LEFT) closesocket(job->sock);
 	job->finished = 1;
 }
 
@@ -151,12 +156,16 @@ static int connectOnThread(int sock, const void* address, int size, int timeoutM
 	connectJob.size = size;
 	memcpy(&connectJob.address, address, sizeof(connectJob.address));
 	connectJob.finished = 0;
+	connectJob.state = CONNECT_BUSY;
 	s32 priority = 0x30;
 	svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
 	Thread thread = threadCreate(connectThread, &connectJob, 16 * 1024, priority - 1, -2, false);
 	if (!thread) return connect(sock, (const struct sockaddr*)address, (socklen_t)size);
 	for (int waited = 0; waited < timeoutMs && !connectJob.finished; waited += 50) svcSleepThread(50 * 1000000LL);
-	if (!connectJob.finished) return -1;
+	if (__atomic_exchange_n(&connectJob.state, CONNECT_LEFT, __ATOMIC_SEQ_CST) == CONNECT_BUSY) {
+		threadDetach(thread);
+		return NET_CONNECT_LEFT;
+	}
 	threadJoin(thread, U64_MAX);
 	threadFree(thread);
 	return connectJob.result;
@@ -178,14 +187,20 @@ static void shutDownNetwork(void) {
 static long statsSeen = -1;
 
 // What every session shares, done the first time only.
-static bool startNetwork(void) {
-	if (socReady) return true;
+static bool socBegin(void) {
+	if (socBuffer) return true;
 	socBuffer = memalign(0x1000, SOC_BUFFER_SIZE);
 	Result rc = socBuffer ? socInit(socBuffer, SOC_BUFFER_SIZE) : -1;
-	if (R_FAILED(rc)) {
-		snprintf(statusLine, sizeof(statusLine), "Network start failed: %08lX", (unsigned long)rc);
-		return false;
-	}
+	if (R_SUCCEEDED(rc)) return true;
+	free(socBuffer);
+	socBuffer = NULL;
+	snprintf(statusLine, sizeof(statusLine), "Network start failed: %08lX", (unsigned long)rc);
+	return false;
+}
+
+static bool startNetwork(void) {
+	if (socReady) return true;
+	if (!socBegin()) return false;
 	markerBuffer = linearAlloc(MARKER_VERTS * VERT_SIZE * 2);
 	prepareWearTable();
 	loadTabSprites();

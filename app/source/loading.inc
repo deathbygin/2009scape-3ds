@@ -34,7 +34,7 @@ static void loadingOpened(void) {
 	loadFonts();
 	loadSkin();
 	loadingTo("Opening the game files", NULL, 4);
-	titleArt();
+	if (!titleLoaded) titleArt();
 	loginDrawTop();
 	loadingTo("Reading the kinds of ground", NULL, 10);
 }

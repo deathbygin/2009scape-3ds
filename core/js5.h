@@ -35,6 +35,7 @@ typedef struct {
 	long sectors, dataPosition;
 	Js5Index index[JS5_MAX_ARCHIVES];
 	char dir[256];
+	long firstSector; // of the data file. Only not 0 for a piece
 	char error[96];
 	int openList[JS5_MAX_OPEN_INDEXES];
 	int openCount, openNext, peakOpen;
@@ -101,6 +102,9 @@ typedef struct {
 // Adds the groups to the end of the data file, and only when they are all there points the index files at them, in the
 // order given. Whatever goes wrong, what was there before is still whole. Returns 0 on success.
 int js5_write_groups(Js5Cache* cache, const Js5Patch* patches, int count);
+
+// Opens a cache of which only a stretch of the data is there, in a file of its own that begins at the given sector.
+int js5_open_piece(Js5Cache* cache, const char* dir, const char* file, long firstSector);
 
 // Lets go of a reference table and reads it again. Not while another thread uses that archive.
 int js5_reload_index(Js5Cache* cache, int archive);

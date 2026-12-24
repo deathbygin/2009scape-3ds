@@ -33,19 +33,19 @@ uint32_t js5_crc32(const uint8_t* data, size_t size) {
 	return ~crc;
 }
 
-static int open_files(Js5Cache* cache) {
+static int open_files(Js5Cache* cache, const char* file) {
 	char path[512];
 	const char* dir = cache->dir;
 	cache->master = NULL;
-	snprintf(path, sizeof(path), "%s/main_file_cache.dat2", dir);
+	snprintf(path, sizeof(path), "%s/%s", dir, file);
 	cache->data = fopen(path, "rb");
 	if (!cache->data) {
-		snprintf(cache->error, sizeof(cache->error), "cannot open main_file_cache.dat2 (errno %d)", errno);
+		snprintf(cache->error, sizeof(cache->error), "cannot open %s (errno %d)", file, errno);
 		return -1;
 	}
 	setvbuf(cache->data, NULL, _IOFBF, 4096);
 	fseek(cache->data, 0, SEEK_END);
-	cache->sectors = ftell(cache->data) / SECTOR_SIZE;
+	cache->sectors = cache->firstSector + ftell(cache->data) / SECTOR_SIZE;
 	cache->dataPosition = -1;
 	snprintf(path, sizeof(path), "%s/main_file_cache.idx255", dir);
 	cache->master = fopen(path, "rb");
@@ -59,7 +59,14 @@ static int open_files(Js5Cache* cache) {
 int js5_open(Js5Cache* cache, const char* dir) {
 	memset(cache, 0, sizeof(*cache));
 	snprintf(cache->dir, sizeof(cache->dir), "%s", dir);
-	return open_files(cache);
+	return open_files(cache, "main_file_cache.dat2");
+}
+
+int js5_open_piece(Js5Cache* cache, const char* dir, const char* file, long firstSector) {
+	memset(cache, 0, sizeof(*cache));
+	snprintf(cache->dir, sizeof(cache->dir), "%s", dir);
+	cache->firstSector = firstSector;
+	return open_files(cache, file);
 }
 
 static FILE* index_file(Js5Cache* cache, int archive) {
@@ -125,9 +132,9 @@ static int read_from(Js5Cache* cache, FILE* idx, int archive, uint32_t group, Js
 	uint32_t done = 0, chunk = 0;
 	while (done < size) {
 		uint32_t want = size - done > SECTOR_DATA ? SECTOR_DATA : size - done;
-		long position = (long)sector * SECTOR_SIZE;
+		long position = ((long)sector - cache->firstSector) * SECTOR_SIZE;
 		// Sectors are usually consecutive, and skipping the seek keeps the read buffer useful.
-		if (sector == 0 || (position != cache->dataPosition && fseek(cache->data, position, SEEK_SET) != 0) ||
+		if (sector == 0 || position < 0 || (position != cache->dataPosition && fseek(cache->data, position, SEEK_SET) != 0) ||
 			fread(block, 1, want + SECTOR_HEADER, cache->data) != want + SECTOR_HEADER) {
 			cache->dataPosition = -1;
 			free(data);
@@ -452,7 +459,7 @@ int js5_write_groups(Js5Cache* cache, const Js5Patch* patches, int count) {
 	if (cache->data) fclose(cache->data);
 	int rc = write_groups(cache, patches, count, starts);
 	free(starts);
-	if (open_files(cache) != 0) rc = -12;
+	if (open_files(cache, "main_file_cache.dat2") != 0) rc = -12;
 	for (int i = 0; i < count; i++) if (patches[i].archive == 255 && patches[i].group < JS5_MAX_ARCHIVES) cache->indexCrcKnown[patches[i].group] = 0;
 	lock_files(0);
 	return rc;
