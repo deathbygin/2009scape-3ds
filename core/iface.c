@@ -49,24 +49,36 @@ static void decode_if1(IfaceComponent* c, Buf* b) {
 	c->y = g2b(b);
 	c->width = g2(b);
 	c->height = g2(b);
-	g1(b); // alpha
+	c->alpha = (uint8_t)g1(b);
 	c->parent = g2(b);
 	c->parent = c->parent == 65535 ? -1 : c->parent + (int)((uint32_t)c->id & 0xFFFF0000u);
 	g2(b); // hover layer
 	int comparisons = g1(b);
 	c->testVarp = -1;
+	if (comparisons) {
+		c->testKinds = malloc((size_t)comparisons);
+		c->testValues = malloc(sizeof(int32_t) * (size_t)comparisons);
+		c->testCount = comparisons;
+	}
 	for (int i = 0; i < comparisons; i++) {
 		int kind = g1(b), value = g2(b);
+		c->testKinds[i] = (uint8_t)kind;
+		c->testValues[i] = value;
 		if (i == 0) {
 			c->testKind = (int8_t)kind;
 			c->testValue = value;
 		}
 	}
 	int scripts = g1(b);
+	if (scripts) c->formulas = calloc((size_t)scripts, sizeof(int32_t*));
+	c->formulaCount = scripts;
 	for (int i = 0; i < scripts; i++) {
 		int length = g2(b);
+		c->formulas[i] = malloc(sizeof(int32_t) * (size_t)(length + 1));
+		c->formulas[i][0] = length;
 		for (int k = 0; k < length; k++) {
 			int word = g2(b);
+			c->formulas[i][k + 1] = word == 65535 ? -1 : word;
 			if (i == 0 && k == 0 && word != 5) c->testKind = 0;
 			if (i == 0 && k == 1) c->testVarp = word;
 		}
@@ -85,8 +97,17 @@ static void decode_if1(IfaceComponent* c, Buf* b) {
 		if (g1(b) == 1) events |= 0x40000000u;
 		if (g1(b) == 1) events |= 0x80000000u;
 		if (g1(b) == 1) events |= 0x20000000u;
-		b->pos += 2; // margins
-		for (int i = 0; i < 20; i++) if (g1(b) == 1) b->pos += 8;
+		c->marginX = g1(b);
+		c->marginY = g1(b);
+		c->slotPlaces = calloc(40, sizeof(int16_t));
+		c->slotSprites = malloc(sizeof(int32_t) * 20);
+		for (int i = 0; i < 20; i++) {
+			c->slotSprites[i] = -1;
+			if (g1(b) != 1) continue;
+			c->slotPlaces[i * 2] = (int16_t)g2b(b);
+			c->slotPlaces[i * 2 + 1] = (int16_t)g2b(b);
+			c->slotSprites[i] = g4(b);
+		}
 		for (int i = 0; i < 5; i++) {
 			if (b->pos < b->size && b->data[b->pos] != 0) events |= 1u << (i + 23);
 			c->ops[i] = gstr(b);
@@ -104,18 +125,30 @@ static void decode_if1(IfaceComponent* c, Buf* b) {
 	}
 	if (c->type == COMP_TEXT) {
 		c->text = gstr(b);
-		skip_str(b); // active text
+		c->activeText = gstr(b);
 	}
 	if (c->type == 1 || c->type == COMP_RECT || c->type == COMP_TEXT) c->colour = g4(b);
-	if (c->type == COMP_RECT || c->type == COMP_TEXT) b->pos += 12;
+	if (c->type == COMP_RECT || c->type == COMP_TEXT) {
+		c->activeColour = g4(b);
+		b->pos += 8; // the colours while pointed at
+	}
 	if (c->type == COMP_SPRITE) {
 		c->spriteId = g4(b);
-		g4(b);
+		c->activeSpriteId = g4(b);
 	}
 	if (c->type == COMP_MODEL) {
+		c->modelKind = MODEL_PLAIN;
 		c->modelId = g2(b);
 		if (c->modelId == 65535) c->modelId = -1;
-		b->pos += 12;
+		c->activeModelId = g2(b);
+		if (c->activeModelId == 65535) c->activeModelId = -1;
+		c->modelSeq = g2(b);
+		if (c->modelSeq == 65535) c->modelSeq = -1;
+		c->activeModelSeq = g2(b);
+		if (c->activeModelSeq == 65535) c->activeModelSeq = -1;
+		c->modelZoom = g2(b);
+		c->modelPitch = g2(b);
+		c->modelYaw = g2(b);
 	}
 	if (c->type == COMP_INV_TEXT) {
 		g1(b);
@@ -123,7 +156,8 @@ static void decode_if1(IfaceComponent* c, Buf* b) {
 		if (c->font == 65535) c->font = -1;
 		c->shadowed = g1(b) == 1;
 		c->colour = g4(b);
-		b->pos += 4;
+		c->marginX = g2b(b);
+		c->marginY = g2b(b);
 		if (g1(b) == 1) events |= 0x40000000u;
 		for (int i = 0; i < 5; i++) {
 			if (b->pos < b->size && b->data[b->pos] != 0) events |= 1u << (i + 23);
@@ -168,26 +202,44 @@ static void decode_if3(IfaceComponent* c, Buf* b) {
 	int dynamicWidth = g1b(b), dynamicHeight = g1b(b);
 	c->dynamicWidth = (int8_t)dynamicWidth;
 	c->dynamicHeight = (int8_t)dynamicHeight;
-	g1b(b);
-	g1b(b);
+	c->xMode = (int8_t)g1b(b);
+	c->yMode = (int8_t)g1b(b);
 	c->parent = g2(b);
 	c->parent = c->parent == 65535 ? -1 : (int)((uint32_t)c->id & 0xFFFF0000u) + c->parent;
 	c->hidden = g1(b) == 1;
 	if (c->type == COMP_LAYER) {
 		c->scrollMaxH = g2(b);
 		c->scrollMaxV = g2(b);
-		g1(b);
+		c->blocksPress = g1(b) == 1;
 	}
 	if (c->type == COMP_SPRITE) {
 		c->spriteId = g4(b);
-		b->pos += 2 + 1 + 1 + 1 + 4 + 1 + 1;
+		c->angle = g2(b);
+		int flags = g1(b);
+		c->tiled = flags & 1;
+		c->spriteAlpha = (flags & 2) != 0;
+		c->alpha = (uint8_t)g1(b);
+		c->outline = (uint8_t)g1(b);
+		c->shadowColour = g4(b);
+		c->flipV = g1(b) == 1;
+		c->flipH = g1(b) == 1;
 	}
 	if (c->type == COMP_MODEL) {
 		c->modelId = g2(b);
 		if (c->modelId == 65535) c->modelId = -1;
-		b->pos += 2 + 2 + 2 + 2 + 2 + 2 + 2 + 1 + 2 + 2 + 1;
-		if (dynamicWidth != 0) g2(b);
-		if (dynamicHeight != 0) g2(b);
+		c->modelKind = MODEL_PLAIN;
+		c->modelOriginX = g2b(b);
+		c->modelOriginY = g2b(b);
+		c->modelPitch = g2(b);
+		c->modelYaw = g2(b);
+		c->modelRoll = g2(b);
+		c->modelZoom = g2(b);
+		c->modelSeq = g2(b);
+		if (c->modelSeq == 65535) c->modelSeq = -1;
+		c->modelFlat = g1(b) == 1;
+		b->pos += 2 + 2 + 1; // two for the original's 3D card, and see-through
+		if (dynamicWidth != 0) c->modelViewW = g2(b);
+		if (dynamicHeight != 0) c->modelViewH = g2(b);
 	}
 	if (c->type == COMP_TEXT) {
 		c->font = g2(b);
@@ -202,12 +254,12 @@ static void decode_if3(IfaceComponent* c, Buf* b) {
 	if (c->type == COMP_RECT) {
 		c->colour = g4(b);
 		c->filled = g1(b) == 1;
-		g1(b);
+		c->alpha = (uint8_t)g1(b);
 	}
 	if (c->type == COMP_LINE) {
-		g1(b);
+		c->lineWidth = (uint8_t)g1(b);
 		c->colour = g4(b);
-		g1(b);
+		c->lineFlipped = g1(b) == 1;
 	}
 	c->events = (uint32_t)g3(b);
 	int keys = g1(b);
@@ -275,6 +327,25 @@ static void decode_if3(IfaceComponent* c, Buf* b) {
 				c->onStatChange = args;
 				c->onStatChangeCount = count;
 				c->onStatStrings = texts;
+			} else if (handler == 8) {
+				c->onTimer = args;
+				c->onTimerCount = count;
+				c->onTimerStrings = texts;
+			} else if (handler == 9) {
+				c->onOp = args;
+				c->onOpCount = count;
+				c->onOpStrings = texts;
+			} else if (handler == 11) {
+				c->onPress = args;
+				c->onPressCount = count;
+				c->onPressStrings = texts;
+			} else if ((handler == 13 || handler == 14 || handler == 18) && args) {
+				int at = 0; // there is a place for each of the three
+				while (c->others[at].kind) at++;
+				c->others[at].kind = handler == 13 ? WATCH_RELEASE : handler == 14 ? WATCH_HOLD : WATCH_VARCS;
+				c->others[at].args = args;
+				c->others[at].count = count;
+				c->others[at].strings = texts;
 			} else {
 				free(args);
 				free_texts(texts, count);
@@ -323,7 +394,7 @@ int iface_load(Js5Cache* cache, int id, Iface* out) {
 		IfaceComponent* c = &out->components[file];
 		memset(c, 0, sizeof(*c));
 		c->id = (int)((uint32_t)id << 16 | file);
-		c->font = c->spriteId = -1;
+		c->font = c->spriteId = c->activeSpriteId = c->child = c->modelSeq = c->activeModelSeq = -1;
 		Buf b = {data.data, data.size, 0};
 		if (data.size > 0 && data.data[0] == 255) decode_if3(c, &b);
 		else decode_if1(c, &b);
@@ -333,24 +404,42 @@ int iface_load(Js5Cache* cache, int id, Iface* out) {
 	return 0;
 }
 
-void iface_free(Iface* iface) {
-	for (int i = 0; i < iface->count; i++) {
-		IfaceComponent* c = &iface->components[i];
-		free(c->text);
-		free(c->option);
-		for (int k = 0; k < c->opCount; k++) free(c->ops[k]);
-		free(c->onLoad);
-		free(c->onVarpChange);
-		free(c->varpTriggers);
-		free_texts(c->onLoadStrings, c->onLoadCount);
-		free_texts(c->onVarpStrings, c->onVarpChangeCount);
-		free_texts(c->onInvStrings, c->onInvChangeCount);
-		free_texts(c->onStatStrings, c->onStatChangeCount);
-		free(c->onInvChange);
-		free(c->invTriggers);
-		free(c->onStatChange);
-		free(c->statTriggers);
+void iface_free_component(IfaceComponent* c) {
+	free(c->text);
+	free(c->activeText);
+	free(c->option);
+	for (int k = 0; k < IFACE_MAX_OPS; k++) free(c->ops[k]);
+	free_texts(c->onLoadStrings, c->onLoadCount);
+	free_texts(c->onVarpStrings, c->onVarpChangeCount);
+	free_texts(c->onInvStrings, c->onInvChangeCount);
+	free_texts(c->onStatStrings, c->onStatChangeCount);
+	free_texts(c->onOpStrings, c->onOpCount);
+	free_texts(c->onTimerStrings, c->onTimerCount);
+	free_texts(c->onPressStrings, c->onPressCount);
+	free(c->onPress);
+	free(c->onTimer);
+	free(c->onLoad);
+	free(c->onVarpChange);
+	free(c->varpTriggers);
+	free(c->onInvChange);
+	free(c->invTriggers);
+	free(c->onStatChange);
+	free(c->statTriggers);
+	for (int i = 0; i < IFACE_MAX_OTHERS; i++) {
+		free_texts(c->others[i].strings, c->others[i].count);
+		free(c->others[i].args);
 	}
+	free(c->onOp);
+	free(c->slotPlaces);
+	free(c->slotSprites);
+	free(c->testKinds);
+	free(c->testValues);
+	for (int i = 0; i < c->formulaCount; i++) free(c->formulas[i]);
+	free(c->formulas);
+}
+
+void iface_free(Iface* iface) {
+	for (int i = 0; i < iface->count; i++) iface_free_component(&iface->components[i]);
 	free(iface->components);
 	iface->components = NULL;
 	iface->count = 0;

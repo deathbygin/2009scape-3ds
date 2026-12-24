@@ -1,7 +1,6 @@
 // The interface panel, drawn in software on whichever screen is not showing the game.
-// Temporary contents until real game interfaces exist.
 
-enum { WIDGET_NONE, WIDGET_PLAY, WIDGET_RUN, WIDGET_DISTANCE, WIDGET_DECOR, WIDGET_SWAP, WIDGET_TAB_MAP, WIDGET_TAB_CHAT, WIDGET_LOGOUT, WIDGET_SOCIAL_ADD, WIDGET_SOCIAL_DEL, WIDGET_SOCIAL_MSG, WIDGET_CHAT_SAY, WIDGET_CHAT_PRIVATE, WIDGET_OPTION0, WIDGET_OPTION_END = WIDGET_OPTION0 + 3, WIDGET_TAB0 };
+enum { WIDGET_NONE, WIDGET_PLAY, WIDGET_RUN, WIDGET_SWAP, WIDGET_TAB_MAP, WIDGET_TAB_CHAT, WIDGET_LOGOUT, WIDGET_SOCIAL_ADD, WIDGET_SOCIAL_DEL, WIDGET_SOCIAL_MSG, WIDGET_CHAT_SAY, WIDGET_CHAT_PRIVATE, WIDGET_CHAT_QUICK, WIDGET_FILTER0, WIDGET_FILTER_END = WIDGET_FILTER0 + 3, WIDGET_REPORT, WIDGET_CLAN_SETUP, WIDGET_CLAN_KICK, WIDGET_CLAN_LOOT, WIDGET_WORLD_MAP, WIDGET_CONTROLS, WIDGET_HOUSE, WIDGET_GRAPHICS, WIDGET_AUDIO, WIDGET_WORN_STATS, WIDGET_WORN_DEATH, WIDGET_OPTION0, WIDGET_OPTION_END = WIDGET_OPTION0 + 3, WIDGET_TAB0 };
 
 // The tabs of the original interface: seven along the top and seven along the bottom.
 enum { TAB_COMBAT, TAB_STATS, TAB_QUESTS, TAB_BAG, TAB_WORN, TAB_PRAYER, TAB_MAGIC,
@@ -15,11 +14,14 @@ typedef struct {
 	char label[16];
 } Widget;
 
-#define MAX_WIDGETS 24
+#define MAX_WIDGETS 32
 #define SCREEN_H 240
 #define MAP_CENTRE_X 88
 #define MAP_CENTRE_Y 120
 #define MAP_RADIUS 80
+#define COMPASS_X 21
+#define COMPASS_Y 55
+#define COMPASS_RADIUS 16
 #define TAB_BAR_W 249
 #define TAB_BAR_H 37
 #define CONTENT_TOP TAB_BAR_H
@@ -70,27 +72,84 @@ static const TabPlace TAB_PLACES[TAB_COUNT] = {
 	{206, 38, 1029, 208, 3, 909, "Music Player"},
 };
 
-// The settings of the original that mean something here. Its mouse, graphics and audio ones do not, for now.
+// The settings of the original that mean something here, which its mouse ones do not.
 static const struct {
 	int component, varp, onValue;
 	const char* name;
 } OPTION_ROWS[3] = {{4, 171, 0, "Effects"}, {5, 287, 1, "Split chat"}, {7, 427, 1, "Accept aid"}};
 
+#define VARP_RUN 173
+
+#define TAB_PARENT(tab) (548 << 16 | (83 + (tab)))
+#define TAB_FLASH_VARBIT 3756 // the server points at a tab with this, one more than its number
+#define TAB_FLASH_MS 400
+
+// The part of the original's window that is a tab's stone. Its icon is seven further on.
+static int tabComponent(int tab) {
+	return tab < 7 ? 38 + tab : 13 + tab;
+}
+
+// What belongs in each tab, or -1 where the page here shows whatever the server puts there.
+static bool tabStrange(int tab, int id) {
+	static const s16 OWN[TAB_COUNT] = {-1, 320, 274, 149, 387, 271, -1, 662, 550, 551, 589, 261, 464, 187};
+	return tab >= 0 && tab < TAB_COUNT && id != -1 && OWN[tab] != -1 && id != OWN[tab] && !(tab == TAB_QUESTS && id == 259);
+}
+
+// Something the server put in a tab in place of what belongs there, which is shown as any other screen is.
+static const NetSub* tabStrangeSub(int tab) {
+	for (int i = 0; i < net.subCount && tab < TAB_COUNT; i++) if (net.subs[i].parent == TAB_PARENT(tab)) return tabStrange(tab, net.subs[i].id) ? &net.subs[i] : NULL;
+	return NULL;
+}
+
+// The server can take what is in a tab away. The follower's says so itself.
+static bool tabEmpty(int tab) {
+	if (tab >= TAB_COUNT) return false;
+	int id = net_open_interface(&net, TAB_PARENT(tab));
+	return tabStrange(tab, id) || (id == -1 && tab != TAB_SUMMONING);
+}
+
+static int tabFlashValue = 0; // what the server last pointed at
+static bool tabFlashAnswered = false; // that tab has been opened since
+
+// Whether a tab is to flash. The tutorial goes on pointing at some for many steps after they were opened, and says the
+// same again in between, so opening one ends it until the server points at another.
+static bool tabFlashing(int tab) {
+	int value = cs2_get_varbit(TAB_FLASH_VARBIT);
+	return value == tab + 1 && !(tabFlashAnswered && value == tabFlashValue);
+}
+
+static bool tabFlashOff(int tab) {
+	return tabFlashing(tab) && (u32)nowMs() / TAB_FLASH_MS % 2;
+}
+
+// The tutorial hands the tabs out one by one. Those still to come are not there at all.
+static bool tabToCome(int tab) {
+	if (tab < 0 || tab >= TAB_COUNT || !net_on_tutorial_island(&net)) return false;
+	return net_open_interface(&net, TAB_PARENT(tab)) == -1 && cs2_get_varbit(TAB_FLASH_VARBIT) != tab + 1;
+}
+
 static bool optionOn(int row) {
 	return net.varps[OPTION_ROWS[row].varp] == OPTION_ROWS[row].onValue;
 }
 
+// The welcome screen's button, which updatelog.inc draws.
+#define WELCOME_PLAY_W 160
+#define WELCOME_PLAY_H 44
+#define WELCOME_PLAY_X 80
+#define WELCOME_PLAY_Y 186
+#define WELCOME_DAYS_MOST 10000
+
 static int panelLayout(int width, Widget* out) {
 	int n = 0;
 	if (online && net.inLobby) {
-		out[n++] = (Widget){width / 2 - 70, 128, 140, 48, WIDGET_PLAY, "Play"};
+		out[n++] = (Widget){WELCOME_PLAY_X, WELCOME_PLAY_Y, WELCOME_PLAY_W, WELCOME_PLAY_H, WIDGET_PLAY, "Play"};
 		return n;
 	}
 	if (!online) {
 		out[n++] = (Widget){6, 200, width - 12, 34, WIDGET_SWAP, "Swap"};
 		return n;
 	}
-	if (dialogActive() || journalActive() || guideActive() || pageActive()) return 0; // these have the whole screen
+	if (dialogActive() || journalActive() || guideActive() || pageActive() || screenActive()) return 0; // these have the whole screen
 	int side = (width - TAB_BAR_W) / 2, right = side + TAB_BAR_W + 1;
 	out[n++] = (Widget){right, 1, width - right - 1, TAB_BAR_H - 2, WIDGET_RUN, "Run"};
 	out[n++] = (Widget){1, 1, side - 2, TAB_BAR_H - 2, WIDGET_TAB_MAP, "Map"};
@@ -99,19 +158,23 @@ static int panelLayout(int width, Widget* out) {
 	for (int i = 0; i < TAB_COUNT; i++) {
 		const TabPlace* t = &TAB_PLACES[i];
 		int base = i < 7 ? side : side + 3;
+		if (net_component_hidden(&net, 548 << 16 | tabComponent(i)) == 1 || tabToCome(i)) continue;
 		out[n++] = (Widget){base + t->x, i < 7 ? 0 : CONTENT_BOTTOM, t->w, TAB_BAR_H, WIDGET_TAB0 + i, ""};
 	}
+	if (tabEmpty(panelTab)) return n;
 	if (panelTab == TAB_OPTIONS) {
-		int left = width / 2 - 150, right = width / 2 + 4, top = CONTENT_TOP + 26;
-		out[n] = (Widget){left, top, 146, 30, WIDGET_DISTANCE, ""};
-		snprintf(out[n++].label, 16, "View: %d", RADII[radiusIndex]);
-		out[n] = (Widget){right, top, 146, 30, WIDGET_DECOR, ""};
-		snprintf(out[n++].label, 16, "Decor: %s", modeIndex == 0 ? "on" : "off");
+		int left = width / 2 - 150, right = width / 2 + 4, top = CONTENT_TOP + 24;
 		for (int i = 0; i < 3; i++) {
-			out[n] = (Widget){(i & 1) ? right : left, top + 36 * (1 + i / 2), 146, 30, WIDGET_OPTION0 + i, ""};
+			out[n] = (Widget){(i & 1) ? right : left, top + 46 * (i / 2), 146, 40, WIDGET_OPTION0 + i, ""};
 			snprintf(out[n++].label, 16, "%s: %s", OPTION_ROWS[i].name, optionOn(i) ? "On" : "Off");
 		}
-		out[n++] = (Widget){right, top + 72, 146, 30, WIDGET_LOGOUT, "Log Out"};
+		out[n++] = (Widget){right, top + 46, 146, 40, WIDGET_LOGOUT, "Log Out"};
+		out[n++] = (Widget){left, top + 92, 96, 40, WIDGET_HOUSE, "House"};
+		out[n++] = (Widget){left + 102, top + 92, 96, 40, WIDGET_GRAPHICS, "Graphics"};
+		out[n++] = (Widget){left + 204, top + 92, 96, 40, WIDGET_AUDIO, "Audio"};
+	} else if (panelTab == TAB_WORN) {
+		out[n++] = (Widget){width - 78, CONTENT_TOP + 6, 72, 34, WIDGET_WORN_STATS, "Stats"};
+		out[n++] = (Widget){width - 78, CONTENT_TOP + 46, 72, 34, WIDGET_WORN_DEATH, "On death"};
 	}
 	int barY = CONTENT_BOTTOM - 23, third = (width - 16) / 3;
 	if (panelTab == TAB_FRIENDS) {
@@ -122,14 +185,32 @@ static int panelLayout(int width, Widget* out) {
 		out[n++] = (Widget){8, barY, width / 2 - 12, 21, WIDGET_SOCIAL_ADD, "Add Name"};
 		out[n++] = (Widget){width / 2 + 4, barY, width / 2 - 12, 21, WIDGET_SOCIAL_DEL, "Delete"};
 	} else if (panelTab == TAB_CLAN) {
-		out[n] = (Widget){width / 2 - 70, barY, 140, 21, WIDGET_SOCIAL_ADD, ""};
-		snprintf(out[n++].label, 16, "%s", net.clanOwner ? "Leave Chat" : "Join Chat");
+		int quarter = (width - 14) / 4;
+		out[n] = (Widget){6, barY, quarter - 2, 21, WIDGET_SOCIAL_ADD, ""};
+		snprintf(out[n++].label, 16, "%s", net.clanOwner ? "Leave" : "Join");
+		out[n++] = (Widget){6 + quarter, barY, quarter - 2, 21, WIDGET_CLAN_SETUP, "Setup"};
+		out[n++] = (Widget){6 + quarter * 2, barY, quarter - 2, 21, WIDGET_CLAN_KICK, "Kick"};
+		out[n++] = (Widget){6 + quarter * 3, barY, quarter, 21, WIDGET_CLAN_LOOT, "LootShare"};
 	} else if (panelTab == TAB_CHAT) {
-		out[n++] = (Widget){8, barY, width / 2 - 12, 21, WIDGET_CHAT_SAY, "Say"};
-		out[n++] = (Widget){width / 2 + 4, barY, width / 2 - 12, 21, WIDGET_CHAT_PRIVATE, "Private"};
+		out[n++] = (Widget){6, barY, third - 2, 21, WIDGET_CHAT_SAY, "Say"};
+		out[n++] = (Widget){8 + third, barY, third - 2, 21, WIDGET_CHAT_QUICK, "Quick"};
+		out[n++] = (Widget){10 + 2 * third, barY, third - 2, 21, WIDGET_CHAT_PRIVATE, "Private"};
+		// The bar under the original's chat: who is heard, and reporting someone.
+		static const char* const NAMES[3] = {"Public", "Private", "Trade"};
+		int quarter = (width - 12) / 4;
+		for (int i = 0; i < 3; i++) {
+			out[n] = (Widget){6 + quarter * i, CONTENT_TOP + 1, quarter - 2, 23, WIDGET_FILTER0 + i, ""};
+			snprintf(out[n++].label, 16, "%s", NAMES[i]);
+		}
+		out[n++] = (Widget){6 + quarter * 3, CONTENT_TOP + 1, quarter, 23, WIDGET_REPORT, "Report"};
+	} else if (panelTab == TAB_MAP) {
+		out[n++] = (Widget){176, 126, 136, 28, WIDGET_CONTROLS, "Controls"};
+		out[n++] = (Widget){176, 160, 136, 28, WIDGET_WORLD_MAP, "World Map"};
 	}
 	return n;
 }
+
+static bool lootShareOn(void);
 
 static void putPixel(u8* fb, int width, int x, int y, u8 r, u8 g, u8 b) {
 	if (x < 0 || y < 0 || x >= width || y >= SCREEN_H) return;
@@ -144,7 +225,7 @@ static void fillRect(u8* fb, int width, int x, int y, int w, int h, u8 r, u8 g, 
 		for (int j = y; j < y + h; j++) putPixel(fb, width, i, j, r, g, b);
 }
 
-static void drawText(u8* fb, int width, int x, int y, const char* text, u8 r, u8 g, u8 b) {
+static void drawSystemText(u8* fb, int width, int x, int y, const char* text, u8 r, u8 g, u8 b) {
 	const ConsoleFont* font = &consoleGetDefault()->font;
 	for (; *text; text++, x += 8) {
 		int c = (unsigned char)*text - font->asciiOffset;
@@ -156,19 +237,57 @@ static void drawText(u8* fb, int width, int x, int y, const char* text, u8 r, u8
 	}
 }
 
+#include "skin.inc"
+
 static void drawLine(u8* fb, int width, int x, int* y, const char* text) {
 	drawText(fb, width, x, *y, text, 230, 215, 170);
-	*y += 11;
+	*y += 13;
+}
+
+// While the server has it dark, nothing at all is shown.
+static bool mapDark(void) {
+	return net.minimapState == 2 || net.minimapState == 5;
+}
+
+static int totalLevel(void);
+static void drawMapHints(u8* fb, int width);
+static void drawMapMarks(u8* fb, int width);
+static void drawCompass(u8* fb, int width);
+
+// The gold rim the original's map sits in.
+static void drawMapRim(u8* fb, int width) {
+	static const u8 RIM[6][3] = {{48, 30, 12}, {186, 120, 44}, {226, 168, 84}, {166, 104, 36}, {96, 60, 24}, {34, 26, 16}};
+	const int outer = MAP_RADIUS + 5;
+	for (int py = -outer; py <= outer; py++) for (int px = -outer; px <= outer; px++) {
+		int far = px * px + py * py;
+		if (far <= MAP_RADIUS * MAP_RADIUS || far > outer * outer) continue;
+		int ring = (int)(sqrtf((float)far) - MAP_RADIUS);
+		if (MAP_CENTRE_Y + py < CONTENT_TOP || MAP_CENTRE_Y + py >= CONTENT_BOTTOM) continue;
+		putPixel(fb, width, MAP_CENTRE_X + px, MAP_CENTRE_Y + py, RIM[ring][0], RIM[ring][1], RIM[ring][2]);
+	}
 }
 
 static void drawMap(u8* fb, int width) {
+	drawMapRim(fb, width);
+	if (mapDark()) {
+		for (int py = -MAP_RADIUS; py <= MAP_RADIUS; py++)
+			for (int px = -MAP_RADIUS; px <= MAP_RADIUS; px++)
+				if (px * px + py * py <= MAP_RADIUS * MAP_RADIUS) putPixel(fb, width, MAP_CENTRE_X + px, MAP_CENTRE_Y + py, 0, 0, 0);
+		return;
+	}
+	int floor = net.plane & 3;
+	if (minimapFloor != floor) {
+		minimap_unpack(&minimap, floor, mapImage);
+		minimapFloor = floor;
+	}
 	float tileX = playerViewX, tileY = -playerViewZ;
+	float mapX = tileX + mapShiftX, mapY = tileY + mapShiftY; // the picture belongs to the map on screen
 	float c = cosf(yaw), s = sinf(yaw);
 	for (int py = -MAP_RADIUS; py <= MAP_RADIUS; py++) {
 		for (int px = -MAP_RADIUS; px <= MAP_RADIUS; px++) {
 			if (px * px + py * py > MAP_RADIUS * MAP_RADIUS) continue;
 			float east = (px * c + py * s) / MAP_PIXELS_PER_TILE, north = (px * s - py * c) / MAP_PIXELS_PER_TILE;
-			int ix = (int)((tileX + east) * MAP_PIXELS_PER_TILE), iy = (int)((104.0f - (tileY + north)) * MAP_PIXELS_PER_TILE);
+			int ix = (int)((mapX + east) * MAP_PIXELS_PER_TILE), iy = (int)((104.0f - (mapY + north)) * MAP_PIXELS_PER_TILE);
 			u8 r = 0, g = 0, b = 0;
 			if (ix >= 0 && iy >= 0 && ix < MAP_TILES_PX && iy < MAP_TILES_PX) {
 				u16 v = mapImage[iy * MAP_TILES_PX + ix];
@@ -179,30 +298,7 @@ static void drawMap(u8* fb, int width) {
 			putPixel(fb, width, MAP_CENTRE_X + px, MAP_CENTRE_Y + py, r, g, b);
 		}
 	}
-	for (int i = 0; i < net.groundCount; i++) {
-		int px, py;
-		if (net.ground[i].plane != net.plane) continue;
-		tilesToMapPoint(net.ground[i].x + 0.5f - tileX, net.ground[i].y + 0.5f - tileY, &px, &py);
-		if (px * px + py * py < MAP_RADIUS * MAP_RADIUS) fillRect(fb, width, MAP_CENTRE_X + px - 1, MAP_CENTRE_Y + py - 1, 3, 3, 230, 30, 30);
-	}
-	for (int i = 0; i < net.npcCount; i++) {
-		int px, py;
-		tilesToMapPoint(net.npcs[i].viewX - tileX, net.npcs[i].viewY - tileY, &px, &py);
-		if (px * px + py * py < MAP_RADIUS * MAP_RADIUS) fillRect(fb, width, MAP_CENTRE_X + px - 1, MAP_CENTRE_Y + py - 1, 3, 3, 240, 230, 40);
-	}
-	for (int i = 0; i < net.playerCount; i++) {
-		int px, py;
-		tilesToMapPoint(net.players[i].viewX - tileX, net.players[i].viewY - tileY, &px, &py);
-		if (px * px + py * py < MAP_RADIUS * MAP_RADIUS) fillRect(fb, width, MAP_CENTRE_X + px - 1, MAP_CENTRE_Y + py - 1, 3, 3, 255, 255, 255);
-	}
-	if (walkFlagX >= 0) {
-		int px, py;
-		tilesToMapPoint(walkFlagX + 0.5f - tileX, walkFlagY + 0.5f - tileY, &px, &py);
-		if (px * px + py * py < MAP_RADIUS * MAP_RADIUS) {
-			fillRect(fb, width, MAP_CENTRE_X + px - 1, MAP_CENTRE_Y + py - 7, 2, 8, 90, 50, 20);
-			fillRect(fb, width, MAP_CENTRE_X + px + 1, MAP_CENTRE_Y + py - 7, 5, 4, 230, 30, 30);
-		}
-	}
+	drawMapMarks(fb, width);
 	fillRect(fb, width, MAP_CENTRE_X - 1, MAP_CENTRE_Y - 1, 3, 3, 255, 255, 255);
 }
 
@@ -228,6 +324,7 @@ static Sprite tabBarTop, tabBarBottom, tabStones[TAB_COUNT], tabIcons[TAB_COUNT]
 
 // Read once when going online. Stones repeat, but they are tiny.
 static void loadTabSprites(void) {
+	loadSkin();
 	sprite_load(&world.cache, 1036, &tabBarTop);
 	sprite_load(&world.cache, 1032, &tabBarBottom);
 	for (int i = 0; i < TAB_COUNT; i++) {
@@ -243,15 +340,17 @@ static void drawTabBars(u8* fb, int width) {
 	for (int i = 0; i < TAB_COUNT; i++) {
 		const TabPlace* t = &TAB_PLACES[i];
 		int base = i < 7 ? side : side + 3, y = i < 7 ? 0 : CONTENT_BOTTOM;
+		if (tabToCome(i)) continue;
 		if (panelTab == i) drawSprite(fb, width, &tabStones[i], base + t->x, y);
+		if (tabFlashOff(i) || net_component_hidden(&net, 548 << 16 | (tabComponent(i) + 7)) == 1) continue;
 		drawSprite(fb, width, &tabIcons[i], base + t->iconX, y + t->iconY);
 	}
 }
 
 static void drawPanel(u8* fb, int width) {
-	fillRect(fb, width, 0, 0, width, SCREEN_H, 62, 53, 41);
+	skinPanel(fb, width, 0, 0, width, SCREEN_H);
 	char line[96];
-	if (mapVisible() && dialogActive()) {
+	if (mapVisible() && dialogInFront()) {
 		drawDialog(fb, width);
 	} else if (mapVisible() && pageActive()) {
 		drawPage(fb, width);
@@ -259,6 +358,10 @@ static void drawPanel(u8* fb, int width) {
 		drawGuide(fb, width);
 	} else if (mapVisible() && journalActive()) {
 		drawJournal(fb, width);
+	} else if (mapVisible() && screenActive()) {
+		drawScreenPage(fb, width);
+	} else if (mapVisible() && tabEmpty(panelTab)) {
+		drawTabBars(fb, width);
 	} else if (mapVisible() && panelTab == TAB_QUESTS) {
 		drawQuests(fb, width);
 		drawTabBars(fb, width);
@@ -290,46 +393,39 @@ static void drawPanel(u8* fb, int width) {
 		drawStats(fb, width);
 		drawTabBars(fb, width);
 	} else if (mapVisible() && panelTab < TAB_COUNT) {
-		drawText(fb, width, (width - (int)strlen(TAB_PLACES[panelTab].name) * 8) / 2, CONTENT_TOP + 10, TAB_PLACES[panelTab].name, 255, 200, 60);
+		drawText(fb, width, (width - textWidth(TAB_PLACES[panelTab].name)) / 2, CONTENT_TOP + 10, TAB_PLACES[panelTab].name, 255, 200, 60);
 		if (panelTab != TAB_OPTIONS) drawText(fb, width, width / 2 - 44, 116, "Not built yet", 200, 190, 170);
 		drawTabBars(fb, width);
 	} else if (mapVisible()) {
 		drawTabBars(fb, width);
 		drawMap(fb, width);
+		if (net.minimapState < 3) drawCompass(fb, width);
 		int x = 176, y = CONTENT_TOP + 4;
-		drawText(fb, width, x, y, "2009scape 3DS", 255, 200, 60);
-		y += 16;
-		snprintf(line, sizeof(line), "Tile %d,%d", net_world_x(&net), net_world_y(&net));
+		drawHeading(fb, width, x, y + 2, net.looks[NET_SELF_ID].name);
+		y += 19;
+		snprintf(line, sizeof(line), "Combat level: %d", net.looks[NET_SELF_ID].combat);
 		drawLine(fb, width, x, &y, line);
-		snprintf(line, sizeof(line), "Plane %d", net.plane);
+		snprintf(line, sizeof(line), "Total level: %d", totalLevel());
 		drawLine(fb, width, x, &y, line);
-		y += 4;
-		snprintf(line, sizeof(line), "Frame %.1f ms", hudFrameMs);
-		drawLine(fb, width, x, &y, line);
-		snprintf(line, sizeof(line), "GPU %.1f ms", C3D_GetDrawingTime());
-		drawLine(fb, width, x, &y, line);
-		y += 4;
-		drawLine(fb, width, x, &y, "Tap: walk");
-		drawLine(fb, width, x, &y, "Select: swap");
-		drawLine(fb, width, x, &y, "L/R: rotate");
-		drawLine(fb, width, x, &y, "Up/Down: zoom");
-		if (net.lastMessage[0]) {
-			// Game messages carry colour tags that are not drawn yet.
-			const char* text = net.lastMessage;
-			while (*text == '<') {
-				const char* end = strchr(text, '>');
-				if (!end) break;
-				text = end + 1;
-			}
-			snprintf(line, width / 8, "%s", text);
-			drawText(fb, width, 4, 192, line, 255, 255, 120);
-		}
+	} else if (!online && !mapLoaded) { // it could not start, and there is nothing to play
+		drawHeadingMiddle(fb, width, 74, "The game could not start");
+		drawText(fb, width, (width - textWidth(statusLine)) / 2, 104, statusLine, 255, 255, 255);
+		static const char* const HELP[2] = {"Check the game files on the SD card,", "in 3ds/rs3ds. Press Start to quit."};
+		for (int i = 0; i < 2; i++) drawText(fb, width, (width - textWidth(HELP[i])) / 2, 132 + i * 16, HELP[i], 200, 184, 150);
 	} else {
 		int y = 8;
 		drawText(fb, width, 8, y, "2009scape 3DS", 255, 200, 60);
 		y += 16;
 		if (online) {
 			drawLine(fb, width, 8, &y, "Welcome. Press Play to enter the game.");
+			const char* last = net_component_text(&net, 378 << 16 | 116);
+			y += 10;
+			if (last && net.lastAddress) {
+				u32 a = (u32)net.lastAddress;
+				drawLine(fb, width, 8, &y, last);
+				snprintf(line, sizeof(line), "%lu.%lu.%lu.%lu", (unsigned long)(a >> 24), (unsigned long)(a >> 16 & 255), (unsigned long)(a >> 8 & 255), (unsigned long)(a & 255));
+				drawLine(fb, width, 8, &y, line);
+			}
 		} else {
 			snprintf(line, sizeof(line), "Offline: %s", SCENE_NAMES[sceneIndex]);
 			drawLine(fb, width, 8, &y, line);
@@ -343,7 +439,7 @@ static void drawPanel(u8* fb, int width) {
 			}
 			y += 4;
 			drawLine(fb, width, 8, &y, "Select: swap  A: next  Y: benchmark");
-			drawLine(fb, width, 8, &y, "Pad: pan  L/R: rotate  X/B: zoom");
+			drawLine(fb, width, 8, &y, "Pad: pan  C-stick: rotate  X/B: zoom");
 			drawLine(fb, width, 8, &y, "START: exit");
 		}
 		if (statusLine[0]) drawText(fb, width, 8, 186, statusLine, 255, 170, 120);
@@ -354,24 +450,96 @@ static void drawPanel(u8* fb, int width) {
 	for (int i = 0; i < count; i++) {
 		const Widget* w = &widgets[i];
 		if (w->id >= WIDGET_TAB0) continue; // drawn with the tab bars
-		bool lit = (w->id == WIDGET_RUN && runMode) || (w->id == WIDGET_TAB_MAP && panelTab == TAB_MAP) || (w->id == WIDGET_TAB_CHAT && panelTab == TAB_CHAT) || (w->id >= WIDGET_OPTION0 && w->id < WIDGET_OPTION_END && optionOn(w->id - WIDGET_OPTION0));
-		fillRect(fb, width, w->x, w->y, w->w, w->h, 110, 90, 60);
-		fillRect(fb, width, w->x + 2, w->y + 2, w->w - 4, w->h - 4, lit ? 120 : 84, lit ? 60 : 68, lit ? 40 : 46);
-		drawText(fb, width, w->x + (w->w - (int)strlen(w->label) * 8) / 2, w->y + w->h / 2 - 4, w->label, 255, 255, 255);
-	}
-	if (gameOnBottom) {
-		// The cursor on top: a small arrow.
-		for (int i = 0; i < 11; i++) {
-			fillRect(fb, width, (int)cursorX, (int)cursorY + i, i < 8 ? i + 1 : 3, 1, 255, 255, 255);
+		bool lit = (w->id == WIDGET_RUN && runMode) || (w->id == WIDGET_TAB_MAP && panelTab == TAB_MAP) || (w->id == WIDGET_TAB_CHAT && panelTab == TAB_CHAT) || (w->id == WIDGET_CLAN_LOOT && lootShareOn()) || (w->id >= WIDGET_OPTION0 && w->id < WIDGET_OPTION_END && optionOn(w->id - WIDGET_OPTION0));
+		skinButton(fb, width, w->x, w->y, w->w, w->h, lit ? SKIN_LIT : SKIN_PLAIN);
+		if (w->id == WIDGET_RUN) {
+			char energy[8];
+			snprintf(energy, sizeof(energy), "%d%%", net.runEnergy);
+			skinLabel(fb, width, w->x, w->y, w->w, w->h, "Run", energy, 255, net.runEnergy < 20 ? 120 : 220, net.runEnergy < 20 ? 90 : 120);
+			continue;
 		}
+		if (w->id >= WIDGET_FILTER0 && w->id < WIDGET_FILTER_END) {
+			static const char* const STATES[4] = {"On", "Friends", "Off", "Hide"};
+			static const u8 COLOURS[4][3] = {{0, 255, 0}, {255, 255, 0}, {255, 0, 0}, {0, 255, 255}};
+			int which = w->id - WIDGET_FILTER0, state = (which == 0 ? net.publicFilter : which == 1 ? net.privateFilter : net.tradeFilter) & 3;
+			if (fontsLoaded) {
+				drawCentred(fb, width, &smallFont, w->label, w->x + w->w / 2, w->y + 2, 255, 255, 255);
+				drawCentred(fb, width, &smallFont, STATES[state], w->x + w->w / 2, w->y + 11, COLOURS[state][0], COLOURS[state][1], COLOURS[state][2]);
+			}
+			continue;
+		}
+		skinLabel(fb, width, w->x, w->y, w->w, w->h, w->label, w->label, 255, 255, 255);
 	}
 }
+
+// The cursor over the panel on the top screen. The panel is only drawn when it changes, and at most 20 times a second, so
+// the cursor goes on top of the finished picture, and what was under it is put back when it moves on.
+#define ARROW_W 15
+#define ARROW_H 16
+static u8* arrowOn = NULL; // the picture it is on
+static int arrowX, arrowY;
+static u8 arrowUnder[ARROW_W][ARROW_H * 3];
+static long arrowMoves = 0;
+
+static void arrowCopy(bool back) {
+	int top = arrowY < 1 ? 0 : arrowY - 1, bottom = arrowY - 1 + ARROW_H > SCREEN_H ? SCREEN_H : arrowY - 1 + ARROW_H;
+	for (int i = 0; i < ARROW_W; i++) {
+		int x = arrowX - 1 + i;
+		if (x < 0 || x >= 400) continue;
+		u8* at = arrowOn + (x * SCREEN_H + SCREEN_H - bottom) * 3;
+		if (back) memcpy(at, arrowUnder[i], (size_t)(bottom - top) * 3);
+		else memcpy(arrowUnder[i], at, (size_t)(bottom - top) * 3);
+	}
+}
+
+// The same arrow as over the game: white with a dark edge.
+static void arrowPut(u8* fb) {
+	arrowOn = fb;
+	arrowX = (int)cursorX;
+	arrowY = (int)cursorY;
+	arrowCopy(false);
+	for (int pass = 0; pass < 2; pass++)
+		for (int y = pass ? 0 : -1; y < (pass ? 11 : 14); y++) {
+			int right = pass ? (y <= 9 ? y * 10 / 9 : 10 - (y - 9) * 5) : (y <= 10 ? -1 + (y + 1) * 14 / 11 : 13 - (y - 10) * 14 / 4), left = pass ? 0 : -1;
+			int x = arrowX + left, wide = right - left + 1;
+			if (x < 0) {
+				wide += x;
+				x = 0;
+			}
+			if (x + wide > 400) wide = 400 - x;
+			if (wide > 0 && arrowY + y >= 0 && arrowY + y < SCREEN_H) fillRect(fb, 400, x, arrowY + y, wide, 1, pass ? 255 : 0, pass ? 255 : 0, pass ? 255 : 0);
+		}
+}
+
+static void arrowFlush(int from, int to) {
+	from = from - 1 < 0 ? 0 : from - 1;
+	to = to - 1 + ARROW_W > 400 ? 400 : to - 1 + ARROW_W;
+	GSPGPU_FlushDataCache(arrowOn + from * SCREEN_H * 3, (u32)(to - from) * SCREEN_H * 3);
+}
+
+// Every frame. Anything else that was put on that screen since has its own say.
+static void cursorFollow(void) {
+	if (!arrowOn || !gameOnBottom || gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL) == arrowOn) return;
+	int oldX = arrowX;
+	if (oldX == (int)cursorX && arrowY == (int)cursorY) return;
+	arrowCopy(true);
+	arrowPut(arrowOn);
+	arrowFlush(oldX < arrowX ? oldX : arrowX, oldX > arrowX ? oldX : arrowX);
+	arrowMoves++;
+}
+
+static bool menuOpen;
+static bool menuOverGame(void);
+static void menuDraw(u8* fb);
 
 static void panelPresent(void) {
 	gfxScreen_t screen = panelScreen();
 	int width = screenWidth(screen);
 	u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, NULL, NULL);
 	drawPanel(fb, width);
+	if (menuOpen && !menuOverGame()) menuDraw(fb);
+	arrowOn = NULL;
+	if (gameOnBottom) arrowPut(fb);
 	GSPGPU_FlushDataCache(fb, (u32)(width * SCREEN_H * 3));
 	gfxScreenSwapBuffers(screen, false);
 }

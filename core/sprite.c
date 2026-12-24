@@ -13,22 +13,22 @@ int sprite_load(Js5Cache* cache, int id, Sprite* out) {
 	return sprite_load_frame(cache, id, 0, out);
 }
 
-int sprite_load_frame(Js5Cache* cache, int id, int frame, Sprite* out) {
-	memset(out, 0, sizeof(*out));
+static int read_file(Js5Cache* cache, int id, Js5Buffer* file) {
 	if (js5_load_index(cache, ARCHIVE_SPRITES) != 0) return -1;
-	Js5Buffer group = {0, 0}, file = {0, 0};
+	Js5Buffer group = {0, 0};
 	if (js5_read_group(cache, ARCHIVE_SPRITES, (uint32_t)id, NULL, &group) != 0) return -2;
-	int rc = js5_group_file(&cache->index[ARCHIVE_SPRITES], (uint32_t)id, &group, 0, &file);
+	int rc = js5_group_file(&cache->index[ARCHIVE_SPRITES], (uint32_t)id, &group, 0, file);
 	free(group.data);
-	if (rc != 0) return -3;
-	const uint8_t* d = file.data;
-	long size = (long)file.size;
+	return rc != 0 ? -3 : file->size < 2 ? (free(file->data), -4) : 0;
+}
+
+static int decode_frame(const Js5Buffer* file, int frame, Sprite* out) {
+	memset(out, 0, sizeof(*out));
+	const uint8_t* d = file->data;
+	long size = (long)file->size;
 	int frames = be16(d + size - 2);
 	long at = size - (long)frames * 8 - 7;
-	if (frames < 1 || frame >= frames || at < 0) {
-		free(file.data);
-		return -4;
-	}
+	if (frames < 1 || frame >= frames || at < 0) return -4;
 	out->width = be16(d + at);
 	out->height = be16(d + at + 2);
 	int paletteSize = d[at + 4] + 1;
@@ -46,10 +46,7 @@ int sprite_load_frame(Js5Cache* cache, int id, int frame, Sprite* out) {
 	}
 	int w = out->innerWidth, h = out->innerHeight, count = w * h;
 	out->pixels = malloc(sizeof(uint32_t) * (size_t)(count + 1));
-	if (!out->pixels) {
-		free(file.data);
-		return -5;
-	}
+	if (!out->pixels) return -5;
 	// Frames follow one another, each with its own flags.
 	const uint8_t* src = d;
 	for (int i = 0; i < frame; i++) {
@@ -71,8 +68,28 @@ int sprite_load_frame(Js5Cache* cache, int id, int frame, Sprite* out) {
 			if (out->pixels[at2]) out->pixels[at2] = (out->pixels[at2] & 0xFFFFFF) | (uint32_t)alpha[i] << 24;
 		}
 	}
-	free(file.data);
 	return 0;
+}
+
+int sprite_load_frame(Js5Cache* cache, int id, int frame, Sprite* out) {
+	Js5Buffer file = {0, 0};
+	memset(out, 0, sizeof(*out));
+	int rc = read_file(cache, id, &file);
+	if (rc != 0) return rc;
+	rc = decode_frame(&file, frame, out);
+	free(file.data);
+	return rc;
+}
+
+int sprite_load_all(Js5Cache* cache, int id, Sprite* out, int max) {
+	Js5Buffer file = {0, 0};
+	int rc = read_file(cache, id, &file);
+	if (rc != 0) return rc;
+	int frames = be16(file.data + file.size - 2);
+	if (frames > max) frames = max;
+	for (int i = 0; i < frames; i++) decode_frame(&file, i, &out[i]);
+	free(file.data);
+	return frames;
 }
 
 void sprite_free(Sprite* s) {

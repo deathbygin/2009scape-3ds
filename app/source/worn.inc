@@ -46,7 +46,7 @@ static void wornCell(const WornPlace* p, int width, int* x, int* y) {
 }
 
 static int wornSlotAt(int px, int py, int width) {
-	if (panelTab != TAB_WORN || !mapVisible() || dialogActive()) return -1;
+	if (panelTab != TAB_WORN || !mapVisible() || dialogActive() || tabEmpty(TAB_WORN)) return -1;
 	for (int i = 0; i < WORN_PLACE_COUNT; i++) {
 		int x, y;
 		wornCell(&WORN_PLACES[i], width, &x, &y);
@@ -55,7 +55,14 @@ static int wornSlotAt(int px, int py, int width) {
 	return -1;
 }
 
+#define WEIGHT_TEXT (667 << 16 | 32) // the server only says it as part of the equipment screen, but on every change
+
 static void drawWorn(u8* fb, int width) {
+	const char* weight = net_component_text(&net, WEIGHT_TEXT);
+	if (weight) {
+		drawHeading(fb, width, 8, CONTENT_TOP + 6, "Weight");
+		drawText(fb, width, 8, CONTENT_TOP + 18, weight, 255, 255, 255);
+	}
 	for (int i = 0; i < WORN_PLACE_COUNT; i++) {
 		int x, y, slot = WORN_PLACES[i].slot;
 		wornCell(&WORN_PLACES[i], width, &x, &y);
@@ -64,12 +71,7 @@ static void drawWorn(u8* fb, int width) {
 		if (id < 0) continue;
 		int amount = wornAmountAt(slot);
 		drawItemIcon(fb, width, id, amount, x, y + 2);
-		const ObjDef* d = itemDef(id);
-		if (d && d->stackable) {
-			char text[12];
-			snprintf(text, sizeof(text), "%d", amount);
-			drawText(fb, width, x + 2, y + 2, text, 255, 255, 0);
-		}
+		drawItemAmount(fb, width, id, amount, x + 2, y + 2);
 	}
 }
 
@@ -82,7 +84,8 @@ static void buildWornMenu(int slot) {
 	const char* name = d->name ? d->name : "";
 	addEntry(ENTRY_WORN, slot, 0, 0, 0, wornOptions[0], name);
 	addEntry(ENTRY_WORN, slot, 1, 0, 0, wornOptions[1], name);
-	addEntry(ENTRY_ITEM_EXAMINE, id, 0, 0, 0, "Examine", name);
+	const NetInv* inv = net_inventory(&net, WORN_INVENTORY);
+	addEntry(ENTRY_ITEM_EXAMINE, id, inv && slot < inv->count ? inv->amounts[slot] : 0, 0, 0, "Examine", name);
 	addEntry(ENTRY_CANCEL, -1, 0, 0, 0, "Cancel", "");
 }
 

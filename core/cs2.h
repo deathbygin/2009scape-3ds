@@ -1,10 +1,10 @@
 // The client's interface script engine, ported from ScriptRunner. Scripts here work out what a screen contains:
-// text, colours, what is hidden and where things sit. Drawing stays native to the 3DS, so anything to do with
-// pixels is left out. An instruction that is not ported stops the script and is reported, never skipped silently.
+// text, colours, what is hidden and where things sit. Drawing is done elsewhere, from what they leave behind. An instruction that is not ported stops the script and is reported, never skipped silently.
 #ifndef CS2_H
 #define CS2_H
 
 #include "iface.h"
+#include "model.h"
 
 #define CS2_MAX_VARPS 4000
 
@@ -45,11 +45,55 @@ void cs2_set_game(int (*invTotal)(int inv, int item), int (*objMembers)(int item
 // Where scripts read item names from.
 void cs2_set_item_names(const char* (*name)(int item));
 
+// Item definitions, and a container's item or amount in a slot, for scripts that build item lists.
+void cs2_set_items(const ObjDef* (*item)(int id), int (*slot)(int inv, int slot, int amount));
+
+// Puts an item on a component, turned the way the item says.
+void cs2_set_item(IfaceComponent* c, int item, int amount, int hideAmount);
+
+// The same as cs2_run, with text arguments at the places marked IFACE_STRING_ARG.
+int cs2_run_text(const int32_t* args, int count, char** strings, int sourceId);
+
+// Runs what an option does on this side, if anything. op counts from 1.
+int cs2_run_op(IfaceComponent* c, int op);
+
+// Runs what pressing it does by itself, if anything. x and y are from its corner.
+int cs2_run_press(IfaceComponent* c, int x, int y);
+
+// Runs the scripts that run 50 times a second. Returns whether there were any.
+int cs2_run_timers(int interfaceId);
+
+// Runs what watches friends, the clan chat or Grand Exchange offers.
+int cs2_run_other(int interfaceId, int kind);
+
+// Answers questions about friends, the clan and offers, by instruction number. The answer is a number, or text put in
+// out, which starts empty. Returns whether the question was understood.
+void cs2_set_answers(int (*answer)(int op, int value, const char* text, int* number, char* out, size_t size));
+
+// Changes how the player looks on this side, as choosing a new look does: 403 a body part, 404 a colour, 410 whether female.
+// Sound. kind is a CS2_SOUND_ below. For the settings, a value of -1 asks for it and any other sets it.
+enum { CS2_SOUND_EFFECT, CS2_SOUND_SONG, CS2_SOUND_JINGLE, CS2_SOUND_EFFECT_VOLUME, CS2_SOUND_MUSIC_VOLUME, CS2_SOUND_AREA_VOLUME, CS2_SOUND_STEREO };
+void cs2_set_sound(int (*sound)(int kind, int value, int loops, int delay));
+
+void cs2_set_look_change(void (*change)(int op, int which, int value));
+
+// Drops an interface and what scripts made in it, so that it is read again when next wanted.
+void cs2_forget(int interfaceId);
+
+// Runs the watchers of components that scripts made. The counts and lists are as for the ones below.
+int cs2_run_created_changes(int interfaceId, const int* varps, int varpCount, const int* invs, int invCount, const int* stats, int statCount);
+
 // An enum's number for a key.
 int cs2_enum_int(int id, int key);
 
+// Goes through an enum of texts in order. Returns 0 past the end.
+int cs2_enum_text(int id, int at, int* key, const char** text);
+
 // How to count the lines text takes in a font.
 void cs2_set_text_measure(int (*lines)(const char* text, int width, int font));
+
+// The widest line of text once wrapped to a width.
+void cs2_set_text_width(int (*widest)(const char* text, int width, int font));
 
 // A component's size once its parent has been taken into account.
 int cs2_width(const IfaceComponent* c);
@@ -61,12 +105,45 @@ int cs2_run_inv_changes(int interfaceId, const int* changed, int count);
 // A component a script made, or NULL if it has not made that one.
 IfaceComponent* cs2_created(int parent, int child);
 
+// How many a script made under a parent.
+int cs2_created_count(int parent);
+
 // Every component a script made under a parent, oldest first. Returns how many, up to max.
 int cs2_created_list(int parent, IfaceComponent** out, int* children, int max);
 
 // Reads and writes a varbit, which is part of a variable.
 int cs2_get_varbit(int id);
+int cs2_varbit_in(int id, const int32_t* values); // from a copy of the variables, on any thread
 int cs2_set_varbit(int id, int value); // returns the variable it is part of, or -1
+
+// The variables only scripts know, which the server can set too. The version counts the changes of their numbers.
+void cs2_set_varc(int id, int value);
+void cs2_set_varc_text(int id, const char* text);
+const char* cs2_get_varc_text(int id);
+long cs2_varc_version(void);
+
+// Whether anything in an interface is run by cs2_run_other for this kind.
+int cs2_has_other(int interfaceId, int kind);
+
+// What scripts do about chat: the filters are three numbers in order, and a report is a name, a rule and whether to mute.
+typedef struct {
+	void (*filters)(int* values, int set);
+	void (*report)(const char* name, int rule, int mute);
+	void (*close)(void); // closes the window in the middle
+} Cs2Chat;
+void cs2_set_chat(const Cs2Chat* chat);
+
+// The graphics options, numbered as the original does from 1. value is -1 to only ask.
+void cs2_set_settings(int (*setting)(int which, int value));
+
+// Makes the player do an animation on this side only, or stop with -1.
+void cs2_set_pose(void (*pose)(int seq, int delay));
+
+// Is given each line that scripts write in the chat box.
+void cs2_set_say(void (*say)(const char* text));
+
+// Runs what a component does as it is let go or held, with WATCH_RELEASE or WATCH_HOLD. Returns 1 if there was anything.
+int cs2_run_touch(IfaceComponent* c, int kind, int x, int y);
 
 long cs2_instructions(void); // how many have run, for timing
 

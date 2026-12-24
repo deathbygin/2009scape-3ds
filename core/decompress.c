@@ -68,10 +68,18 @@ static void bz_table(BzTable* t, const uint8_t* lengths, int alpha) {
 	}
 }
 
-int js5_bunzip2(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) {
-	static uint8_t selectors[BZ_MAX_SELECTORS];
-	static BzTable tables[BZ_MAX_GROUPS];
-	uint32_t* tt = malloc(sizeof(uint32_t) * BZ_BLOCK);
+#define BZ_SMALL_BLOCK 100000
+#define BZ_PIECE 4096
+
+typedef int (*BzSink)(void* to, const uint8_t* data, size_t size);
+
+// With a sink, out is only room for a piece of the output, and outSize is how much that is.
+static int bunzip(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize, BzSink sink, void* to) {
+	const uint32_t blockRoom = sink ? BZ_SMALL_BLOCK : BZ_BLOCK;
+	// Too big for the stack, and each thread needs its own.
+	static __thread uint8_t selectors[BZ_MAX_SELECTORS];
+	static __thread BzTable tables[BZ_MAX_GROUPS];
+	uint32_t* tt = malloc(sizeof(uint32_t) * blockRoom);
 	if (!tt) return -1;
 	BitReader b = {in, inSize, 0, 0, 0, 0};
 	size_t written = 0;
@@ -80,7 +88,7 @@ int js5_bunzip2(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) 
 		uint32_t m1 = bz_bits(&b, 24), m2 = bz_bits(&b, 24);
 		if (b.bad) break;
 		if (m1 == 0x177245 && m2 == 0x385090) {
-			rc = written == outSize ? 0 : -3;
+			rc = sink ? (written && sink(to, out, written) ? -8 : 0) : written == outSize ? 0 : -3;
 			break;
 		}
 		if (m1 != 0x314159 || m2 != 0x265359) {
@@ -191,7 +199,7 @@ int js5_bunzip2(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) 
 			}
 			if (runLength) {
 				uint8_t value = seqToUnseq[symbols[0]];
-				if (blockLen + runLength > BZ_BLOCK) {
+				if (blockLen + runLength > blockRoom) {
 					b.bad = 1;
 					break;
 				}
@@ -201,7 +209,7 @@ int js5_bunzip2(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) 
 				runBit = 0;
 			}
 			if (sym == eob) break;
-			if (blockLen >= BZ_BLOCK) {
+			if (blockLen >= blockRoom) {
 				b.bad = 1;
 				break;
 			}
@@ -232,6 +240,13 @@ int js5_bunzip2(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) 
 			uint32_t entry = tt[pos];
 			uint8_t value = (uint8_t)entry;
 			pos = entry >> 8;
+			if (sink && written + 256 > outSize) {
+				if (sink(to, out, written)) {
+					free(tt);
+					return -8;
+				}
+				written = 0;
+			}
 			if (run == 4) { // the byte after four repeats is a repeat count
 				if (written + value > outSize) {
 					b.bad = 1;
@@ -258,8 +273,17 @@ int js5_bunzip2(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) 
 	}
 	free(tt);
 	// Some JS5 streams end without a footer once all the output is produced.
-	if (rc != 0 && written == outSize && outSize > 0 && !(rc == -4 || rc == -5)) rc = 0;
+	if (!sink && rc != 0 && written == outSize && outSize > 0 && !(rc == -4 || rc == -5)) rc = 0;
 	return rc;
+}
+
+int js5_bunzip2(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) {
+	return bunzip(in, inSize, out, outSize, NULL, NULL);
+}
+
+int js5_bunzip2_stream(const uint8_t* in, size_t inSize, BzSink sink, void* to) {
+	uint8_t piece[BZ_PIECE];
+	return bunzip(in, inSize, piece, sizeof(piece), sink, to);
 }
 
 // ---- inflate ----
@@ -371,7 +395,7 @@ static int in_codes(InflateState* s, uint8_t* out, size_t outSize, size_t* writt
 }
 
 int js5_inflate(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) {
-	static Huffman lit, dist;
+	static __thread Huffman lit, dist;
 	InflateState s = {in, inSize, 0, 0, 0, 0};
 	size_t written = 0;
 	int last;
@@ -425,7 +449,7 @@ int js5_inflate(const uint8_t* in, size_t inSize, uint8_t* out, size_t outSize) 
 					while (repeat--) lengths[index++] = (uint8_t)prev;
 				}
 			}
-			static uint8_t dlen[32];
+			uint8_t dlen[32];
 			memcpy(dlen, lengths + nlen, (size_t)ndist);
 			in_build(&lit, lengths, nlen);
 			in_build(&dist, dlen, ndist);

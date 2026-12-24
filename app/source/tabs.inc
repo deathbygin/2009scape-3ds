@@ -1,13 +1,17 @@
 // The Combat, Prayer, Emotes and Music tabs. As with quests, the client's scripts decide what each one contains,
 // and pressing anything sends one request. Nothing here repeats by itself.
 
-#define TAB_PARENT(tab) (548 << 16 | (83 + (tab)))
 #define PRAYER_INTERFACE 271
 #define EMOTE_INTERFACE 464
 #define MUSIC_INTERFACE 187
 #define MUSIC_LIST_COMPONENT 1
 #define MUSIC_NOW_COMPONENT 14
 #define MUSIC_ROWS 800
+#define MUSIC_LOOP_COMPONENT 11
+#define MUSIC_UNLOCKED_COMPONENT 16
+#define MUSIC_LOOP_VARP 19
+#define MUSIC_LOOP_W 56
+#define MUSIC_LIST_TOP (QUEST_LIST_TOP + 14)
 #define MUSIC_MADE_LIMIT 1024
 #define GRID_CELLS 80
 #define MAGIC_CELL 34
@@ -17,11 +21,17 @@
 #define PRAYER_CELL 34
 #define EMOTE_CELL 50
 #define SPRITE_CACHE 192
-#define COMBAT_BUTTONS 10
+#define COMBAT_BUTTONS 24
+#define STAFF_INTERFACE 90
+#define CHOICE_COLUMNS 4
+#define CHOICE_H 27
 #define COMBAT_BUTTON_H 28
 #define VARP_STYLE_SPECIAL_ENERGY 300
 #define VARP_SPECIAL_ON 301
 #define VARP_RETALIATE_OFF 172
+
+static GameFont smallFont;
+static void drawFontText(u8* fb, int width, const GameFont* f, const char* text, int x, int top, u8 r, u8 g, u8 b);
 
 typedef struct {
 	int component, sprite, mask;
@@ -38,6 +48,7 @@ typedef struct {
 	int component;
 	bool retaliate, special;
 	char label[24];
+	char gives[32]; // the experience a style gives
 } CombatButton;
 
 static TabScript prayerScript = {PRAYER_INTERFACE}, emoteScript = {EMOTE_INTERFACE}, musicScript = {MUSIC_INTERFACE}, magicScript = {-1};
@@ -56,6 +67,12 @@ static Iface combatIface;
 static bool combatLoaded;
 static CombatButton combatButtons[COMBAT_BUTTONS];
 static int combatButtonCount;
+static bool combatChoosing; // the tab shows the spells to cast by itself
+static struct {
+	int sprite;
+	char name[20];
+} staffSpells[64]; // the staff screen names every spell next to its picture, which the lists to choose from do not
+static int staffSpellCount;
 static long combatVarps = -1, combatVersion = -1;
 
 static struct {
@@ -64,7 +81,52 @@ static struct {
 } spriteCache[SPRITE_CACHE];
 static int spriteCacheCount;
 
+#define VIEW_TAB_SCRIPT 115
+static long tabScriptSeen = 0; // the scripts dealt with here
+
+// The server can turn to another tab, and point at one by making it flash.
+static void followTabs(void) {
+	static bool flashOff = false;
+	long first = net.scriptCount > NET_MAX_SCRIPTS ? net.scriptCount - NET_MAX_SCRIPTS : 0;
+	for (long i = first; i < net.scriptCount; i++) {
+		const NetScript* s = &net.scripts[i % NET_MAX_SCRIPTS];
+		if (s->order <= tabScriptSeen) continue;
+		tabScriptSeen = s->order;
+		if (s->count < 2 || s->args[0] != VIEW_TAB_SCRIPT || s->args[1] < 0 || s->args[1] >= TAB_COUNT) continue;
+		panelTab = s->args[1];
+		panelDirty = true;
+	}
+	int wanted = cs2_get_varbit(TAB_FLASH_VARBIT) - 1;
+	if (wanted + 1 != tabFlashValue) {
+		tabFlashValue = wanted + 1;
+		tabFlashAnswered = false;
+	}
+	static u32 comeSeen = 0;
+	u32 come = 0;
+	for (int i = 0; i < TAB_COUNT; i++) if (!tabToCome(i)) come |= 1u << i;
+	if (come != comeSeen) panelDirty = true;
+	comeSeen = come;
+	if (tabToCome(panelTab)) panelTab = TAB_MAP;
+	bool off = wanted >= 0 && wanted < TAB_COUNT && tabFlashOff(wanted);
+	if (off != flashOff) panelDirty = true;
+	flashOff = off;
+}
+
+static void pressTab(int tab) {
+	if (tabFlashing(tab)) {
+		tabFlashValue = tab + 1;
+		tabFlashAnswered = true;
+	}
+	panelTab = tab;
+	net_button(&net, 548, tabComponent(tab)); // the tutorial waits to hear of it
+	actionsSent++;
+	if (tab == TAB_BAG || tabStrangeSub(tab)) showSidePanel();
+}
+
 static void resetTabs(void) {
+	tabScriptSeen = 0;
+	tabFlashValue = 0;
+	tabFlashAnswered = false;
 	prayerScript.loaded = emoteScript.loaded = musicScript.loaded = magicScript.loaded = false;
 	magicScript.iface = -1;
 	castComponent = -1;
@@ -212,6 +274,10 @@ static bool runCast(const void* entry) {
 	if (castComponent < 0) return false;
 	int spell = castInterface << 16 | castComponent;
 	int worldX = (net.zoneX - 6) * 8 + e->tileX, worldY = (net.zoneY - 6) * 8 + e->tileY;
+	if (e->kind == ENTRY_CAST_NPC) approachNpc(e->object);
+	else if (e->kind == ENTRY_CAST_PLAYER) approachPlayer(e->object);
+	else if (e->kind == ENTRY_CAST_GROUND) approach(e->tileX, e->tileY);
+	else if (e->kind == ENTRY_CAST_LOC) approachObject(e->object);
 	if (e->kind == ENTRY_CAST_NPC) net_spell_on_npc(&net, spell, e->object);
 	else if (e->kind == ENTRY_CAST_PLAYER) net_spell_on_player(&net, spell, e->object);
 	else if (e->kind == ENTRY_CAST_GROUND) net_spell_on_ground(&net, spell, e->object, worldX, worldY);
@@ -255,6 +321,80 @@ static bool combatHidden(const IfaceComponent* c) {
 	return false;
 }
 
+static const char* staffSpellName(int sprite) {
+	if (sprite == 331) return "Smoke blitz"; // the screen has no name for this one,
+	if (sprite == 339) return "Shadow blitz"; // and the wrong one for this
+	for (int i = 0; i < staffSpellCount; i++) if (staffSpells[i].sprite == sprite) return staffSpells[i].name;
+	return "";
+}
+
+static void readStaffSpells(void) {
+	static Iface f;
+	if (staffSpellCount || iface_load(&world.cache, STAFF_INTERFACE, &f) != 0) return;
+	for (int i = 0; i < f.count; i++) {
+		const IfaceComponent* t = &f.components[i];
+		if (t->type != 8 || !t->text || t->parent == -1 || !strstr(t->text, "Magic XP")) continue;
+		for (int k = 0; k < f.count && staffSpellCount < 64; k++) {
+			const IfaceComponent* c = &f.components[k];
+			if (c->type != COMP_SPRITE || c->parent != t->parent || c->spriteId < 0 || staffSpellName(c->spriteId)[0]) continue;
+			char name[64];
+			snprintf(name, sizeof(name), "%s", t->text);
+			char* end = strstr(name, "<br>(");
+			if (end) *end = 0;
+			for (char* at; (at = strstr(name, "<br>"));) {
+				*at = ' ';
+				memmove(at + 1, at + 4, strlen(at + 4) + 1);
+			}
+			bool shroud = strncmp(name, "Shroud ", 7) == 0; // the spellbook has another name for these
+			staffSpells[staffSpellCount].sprite = c->spriteId;
+			snprintf(staffSpells[staffSpellCount++].name, sizeof(staffSpells[0].name), "%s%s", shroud ? "Miasmic " : "", shroud ? name + 7 : name);
+			break;
+		}
+	}
+	iface_free(&f);
+}
+
+// The spell a staff casts by itself, whose picture the server shows on the button for it.
+static const IfaceComponent* staffSpellShown(void) {
+	for (int i = 13; i < combatIface.count; i++) {
+		const IfaceComponent* c = &combatIface.components[i];
+		if (c->type == COMP_SPRITE && c->spriteId >= 0 && staffSpellName(c->spriteId)[0] && !combatHidden(c)) return c;
+	}
+	return NULL;
+}
+
+// On PC the pointer over a style shows what it is and what it trains: "(Accurate)<br>(Slash)<br>(Attack XP)". Those texts
+// lie over the buttons, and there is no pointer here, so the last part goes on the button itself.
+static void combatMiddle(const IfaceComponent* c, int* x, int* y) {
+	*x = c->x + c->width / 2;
+	*y = c->y + c->height / 2;
+	while (c->parent != -1 && (c->parent & 0xFFFF) < combatIface.count) {
+		c = &combatIface.components[c->parent & 0xFFFF];
+		*x += c->x;
+		*y += c->y;
+	}
+}
+
+static void combatGives(const IfaceComponent* button, char* out, size_t size) {
+	static const struct { const char *says, *is; } SKILLS[] = {{"Attack XP", "Attack"}, {"Strength XP", "Strength"}, {"Shared XP", "Att + Str + Def"}, {"Ranged XP", "Ranged"}, {"Magic XP", "Magic"}, {"Defence XP", "Defence"}};
+	int x, y;
+	out[0] = 0;
+	combatMiddle(button, &x, &y);
+	for (int i = 0; i < combatIface.count; i++) {
+		const IfaceComponent* c = &combatIface.components[i];
+		if (c->type != COMP_TOOLTIP || c->parent != -1 || !c->text || x < c->x || y < c->y || x >= c->x + c->width || y >= c->y + c->height) continue;
+		for (size_t k = 0; k < sizeof(SKILLS) / sizeof(SKILLS[0]); k++) {
+			if (!strstr(c->text, SKILLS[k].says)) continue;
+			size_t n = strlen(out);
+			snprintf(out + n, size - n, "%s%s", n ? " + " : "", SKILLS[k].is);
+		}
+		if (!out[0]) continue;
+		size_t n = strlen(out);
+		snprintf(out + n, size - n, " XP");
+		return;
+	}
+}
+
 static void rebuildCombat(void) {
 	combatButtonCount = 0;
 	int wanted = net_open_interface(&net, TAB_PARENT(TAB_COMBAT));
@@ -264,8 +404,17 @@ static void rebuildCombat(void) {
 	}
 	if (!combatLoaded && wanted != -1 && iface_load(&world.cache, wanted, &combatIface) == 0) combatLoaded = true;
 	if (!combatLoaded) return;
+	combatChoosing = wanted == 319 || wanted == 797 || wanted == 310 || wanted == 406;
+	if (combatChoosing || wanted == STAFF_INTERFACE) readStaffSpells();
 	for (int i = 0; i < combatIface.count && combatButtonCount < COMBAT_BUTTONS; i++) {
 		const IfaceComponent* c = &combatIface.components[i];
+		if (combatChoosing && firstOp(c)) { // this screen is of the newer kind, whose buttons have menu options
+			CombatButton* b = &combatButtons[combatButtonCount++];
+			b->component = i;
+			b->retaliate = b->special = false;
+			plainText(c->type == COMP_SPRITE ? staffSpellName(c->spriteId) : firstOp(c), b->label, sizeof(b->label));
+			continue;
+		}
 		if (c->type == 255 || !c->option || !c->option[0] || combatHidden(c)) continue;
 		if (c->buttonType != BUTTON_OK && c->buttonType != BUTTON_TOGGLE && c->buttonType != BUTTON_SELECT) continue;
 		CombatButton* b = &combatButtons[combatButtonCount++];
@@ -273,11 +422,24 @@ static void rebuildCombat(void) {
 		plainText(c->option, b->label, sizeof(b->label));
 		b->retaliate = strstr(b->label, "Retaliate") != NULL;
 		b->special = strstr(b->label, "Special") != NULL;
+		combatGives(c, b->gives, sizeof(b->gives));
+		if (b->retaliate || b->special) b->gives[0] = 0;
 	}
 }
 
 // Each button's place: the styles two to a row, then whole rows for the rest.
 static void combatPlace(int index, int width, int* x, int* y, int* w) {
+	if (combatChoosing) {
+		*w = (width - 16) / CHOICE_COLUMNS - 2;
+		*x = 8 + index % CHOICE_COLUMNS * (*w + 2);
+		*y = CONTENT_TOP + 29 + index / CHOICE_COLUMNS * CHOICE_H;
+		if (combatIface.components[combatButtons[index].component].type != COMP_SPRITE) { // Cancel, beside the heading
+			*w = 70;
+			*x = width - 78;
+			*y = CONTENT_TOP + 1;
+		}
+		return;
+	}
 	int styles = 0, place = 0;
 	for (int i = 0; i < combatButtonCount; i++) {
 		bool style = !combatButtons[i].retaliate && !combatButtons[i].special;
@@ -303,14 +465,15 @@ static int combatButtonAt(int px, int py, int width) {
 	for (int i = 0; i < combatButtonCount; i++) {
 		int x, y, w;
 		combatPlace(i, width, &x, &y, &w);
-		if (px >= x && py >= y && px < x + w && py < y + COMBAT_BUTTON_H) return i;
+		if (px >= x && py >= y && px < x + w && py < y + (combatChoosing ? CHOICE_H - 2 : COMBAT_BUTTON_H)) return i;
 	}
 	return -1;
 }
 
 static void pressCombat(int index) {
 	const IfaceComponent* c = &combatIface.components[combatButtons[index].component];
-	net_if_button(&net, combatIface.id, combatButtons[index].component);
+	if (combatChoosing) net_button(&net, combatIface.id, combatButtons[index].component);
+	else net_if_button(&net, combatIface.id, combatButtons[index].component);
 	actionsSent++;
 	// The original shows the change straight away, and the server's answer settles it.
 	if (c->testKind && c->testVarp >= 0 && c->testVarp < NET_MAX_VARPS) {
@@ -325,20 +488,42 @@ static void drawCombat(u8* fb, int width) {
 		drawText(fb, width, width / 2 - 68, 116, "Not available yet", 200, 190, 170);
 		return;
 	}
+	if (combatChoosing) {
+		drawHeading(fb, width, 10, CONTENT_TOP + 9, "Cast which spell?");
+		for (int i = 0; i < combatButtonCount; i++) {
+			const IfaceComponent* c = &combatIface.components[combatButtons[i].component];
+			int x, y, w;
+			combatPlace(i, width, &x, &y, &w);
+			skinButton(fb, width, x, y, w, CHOICE_H - 2, SKIN_PLAIN);
+			if (c->type != COMP_SPRITE) {
+				drawText(fb, width, x + (w - textWidth(combatButtons[i].label)) / 2, y + 9, combatButtons[i].label, 255, 255, 255);
+				continue;
+			}
+			const Sprite* s = cachedSprite(c->spriteId);
+			if (s) drawSprite(fb, width, s, x + 1, y + 1);
+			char word[24];
+			snprintf(word, sizeof(word), "%s", combatButtons[i].label);
+			char* second = strchr(word, ' ');
+			if (second) *second++ = 0;
+			drawFontText(fb, width, &smallFont, word, x + 26, y + 1, 255, 255, 255);
+			if (second) drawFontText(fb, width, &smallFont, second, x + 26, y + 12, 255, 255, 255);
+		}
+		return;
+	}
+	const IfaceComponent* casts = combatIface.id == STAFF_INTERFACE ? staffSpellShown() : NULL;
 	char line[64];
 	const char* weapon = net_component_text(&net, combatIface.id << 16);
 	snprintf(line, sizeof(line), "%s", weapon ? weapon : "");
-	drawText(fb, width, (width - (int)strlen(line) * 8) / 2, CONTENT_TOP + 3, line, 255, 152, 31);
+	drawHeadingMiddle(fb, width, CONTENT_TOP + 3, line);
 	snprintf(line, sizeof(line), "Combat Lvl: %d", net.looks[NET_SELF_ID].combat);
-	drawText(fb, width, (width - (int)strlen(line) * 8) / 2, CONTENT_TOP + 15, line, 255, 152, 31);
+	drawHeadingMiddle(fb, width, CONTENT_TOP + 15, line);
 	for (int i = 0; i < combatButtonCount; i++) {
 		const CombatButton* b = &combatButtons[i];
 		const IfaceComponent* c = &combatIface.components[b->component];
 		int x, y, w;
 		combatPlace(i, width, &x, &y, &w);
 		bool lit = b->retaliate ? net.varps[VARP_RETALIATE_OFF] == 0 : b->special ? net.varps[VARP_SPECIAL_ON] == 1 : combatLit(c);
-		fillRect(fb, width, x, y, w, COMBAT_BUTTON_H, 110, 90, 60);
-		fillRect(fb, width, x + 2, y + 2, w - 4, COMBAT_BUTTON_H - 4, lit ? 120 : 84, lit ? 60 : 68, lit ? 40 : 46);
+		skinButton(fb, width, x, y, w, COMBAT_BUTTON_H, lit ? SKIN_LIT : SKIN_PLAIN);
 		char label[40];
 		if (b->special) {
 			int energy = net.varps[VARP_STYLE_SPECIAL_ENERGY] / 10;
@@ -346,10 +531,19 @@ static void drawCombat(u8* fb, int width) {
 			snprintf(label, sizeof(label), "Special Attack: %d%%", energy);
 		} else if (b->retaliate) {
 			snprintf(label, sizeof(label), "Auto Retaliate (%s)", lit ? "On" : "Off");
+		} else if (combatIface.id == STAFF_INTERFACE && (b->component == 4 || b->component == 5)) {
+			// 4 gives defence experience as well. The picture is of what it casts, once that is chosen.
+			const Sprite* s = lit && casts ? cachedSprite(casts->spriteId) : NULL;
+			if (s) drawSprite(fb, width, s, x + 4, y + 4);
+			drawFontText(fb, width, &smallFont, b->component == 4 ? "Cast: Magic + Def XP" : "Cast: Magic XP", x + 30, y + 3, 255, 255, 255);
+			drawFontText(fb, width, &smallFont, lit && casts ? staffSpellName(casts->spriteId) : "Choose a spell", x + 30, y + 14, 255, 220, 120);
+			continue;
 		} else {
 			snprintf(label, sizeof(label), "%s", b->label);
 		}
-		drawText(fb, width, x + (w - (int)strlen(label) * 8) / 2, y + (b->special ? 6 : 10), label, 255, 255, 255);
+		bool gives = fontsLoaded && !b->special && !b->retaliate && b->gives[0];
+		drawText(fb, width, x + (w - textWidth(label)) / 2, y + (b->special ? 6 : gives ? 4 : 10), label, 255, 255, 255);
+		if (gives) drawFontText(fb, width, &smallFont, b->gives, x + (w - font_width(&smallFont, b->gives)) / 2, y + 14, 255, 220, 120);
 	}
 }
 
@@ -375,6 +569,7 @@ static void updateSummon(void);
 static void updateTabs(void) {
 	updateSummon();
 	if (!mapVisible()) return;
+	followTabs();
 	int width = gameOnBottom ? 400 : 320;
 	if (panelTab == TAB_COMBAT) {
 		if (combatVersion != net.ifaceVersion) {
@@ -418,6 +613,10 @@ static void updateTabs(void) {
 			rebuildMusic();
 			panelDirty = true;
 		}
+		if (combatVarps != net.varpVersion) {
+			combatVarps = net.varpVersion;
+			panelDirty = true;
+		}
 		if (musicVersion != net.ifaceVersion) {
 			musicVersion = net.ifaceVersion;
 			updateMusicTitle();
@@ -435,7 +634,7 @@ static void gridPlace(int index, int width, int* x, int* y) {
 
 static void drawGrid(u8* fb, int width) {
 	const char* title = gridNote[0] ? gridNote : TAB_PLACES[panelTab].name;
-	drawText(fb, width, (width - (int)strlen(title) * 8) / 2, CONTENT_TOP + 3, title, 255, 152, 31);
+	drawHeadingMiddle(fb, width, CONTENT_TOP + 3, title);
 	const Sprite* glow = panelTab == TAB_EMOTES ? NULL : cachedSprite(155);
 	for (int i = 0; i < gridCount; i++) {
 		int x, y;
@@ -454,14 +653,25 @@ static void drawMusic(u8* fb, int width) {
 		drawText(fb, width, width / 2 - 40, 116, "Loading...", 200, 190, 170);
 		return;
 	}
-	drawText(fb, width, (width - (int)strlen(musicNow) * 8) / 2, CONTENT_TOP + 3, musicNow, 233, 153, 0);
+	drawText(fb, width, 8, CONTENT_TOP + 4, musicNow, 233, 153, 0);
+	const IfaceComponent* unlocked = cs2_component(MUSIC_INTERFACE << 16 | MUSIC_UNLOCKED_COMPONENT);
+	if (unlocked && unlocked->text) {
+		char line[40];
+		plainText(unlocked->text, line, sizeof(line));
+		drawText(fb, width, 8, CONTENT_TOP + 17, line, 200, 190, 170);
+	}
+	bool loop = net.varps[MUSIC_LOOP_VARP] == 1;
+	int left = width - MUSIC_LOOP_W - 4;
+	skinButton(fb, width, left, CONTENT_TOP + 2, MUSIC_LOOP_W, 25, SKIN_PLAIN);
+	fillRect(fb, width, left + 2, CONTENT_TOP + 4, MUSIC_LOOP_W - 4, 21, loop ? 120 : 84, loop ? 60 : 68, loop ? 40 : 46);
+	skinLabel(fb, width, left, CONTENT_TOP + 2, MUSIC_LOOP_W, 25, "Loop", "Loop", 255, 255, 255);
 	for (int i = 0; i < musicRowCount; i++) {
-		int y = QUEST_LIST_TOP + i * QUEST_ROW_H - musicScroll + 3;
-		if (y < QUEST_LIST_TOP || y + 8 > CONTENT_BOTTOM) continue;
+		int y = MUSIC_LIST_TOP + i * QUEST_ROW_H - musicScroll + 3;
+		if (y < MUSIC_LIST_TOP || y + 11 > CONTENT_BOTTOM) continue;
 		const MusicRow* row = &musicRows[i];
 		drawText(fb, width, 8, y, row->text, (u8)(row->colour >> 16), (u8)(row->colour >> 8), (u8)row->colour);
 	}
-	drawScrollBar(fb, width, QUEST_LIST_TOP, CONTENT_BOTTOM, musicScroll, musicRowCount * QUEST_ROW_H);
+	drawScrollBar(fb, width, MUSIC_LIST_TOP, CONTENT_BOTTOM, musicScroll, musicRowCount * QUEST_ROW_H);
 }
 
 static int gridCellAt(int px, int py, int width) {
@@ -496,12 +706,50 @@ static int* tabList(int* top, int* bottom, int* total) {
 		return &socialScroll;
 	}
 	if (panelTab == TAB_MUSIC && musicRowCount > 0) {
-		*top = QUEST_LIST_TOP;
+		*top = MUSIC_LIST_TOP;
 		*bottom = CONTENT_BOTTOM;
 		*total = musicRowCount * QUEST_ROW_H;
 		return &musicScroll;
 	}
 	return NULL;
+}
+
+static bool pressMusicLoop(int x, int y, int width) {
+	if (panelTab != TAB_MUSIC || !mapVisible() || dialogActive() || journalActive() || pageActive() || guideActive() || screenActive()) return false;
+	if (y < CONTENT_TOP || y >= MUSIC_LIST_TOP || x < width - MUSIC_LOOP_W - 4) return false;
+	net_button(&net, MUSIC_INTERFACE, MUSIC_LOOP_COMPONENT);
+	actionsSent++;
+	return true;
+}
+
+static int musicRowAt(int x, int y, int width) {
+	if (panelTab != TAB_MUSIC || !mapVisible() || dialogActive() || journalActive() || pageActive() || guideActive() || screenActive() || tabEmpty(TAB_MUSIC)) return -1;
+	int row = (y - MUSIC_LIST_TOP + musicScroll) / QUEST_ROW_H;
+	return y >= MUSIC_LIST_TOP && y < CONTENT_BOTTOM && x < width - SCROLL_W && row >= 0 && row < musicRowCount ? row : -1;
+}
+
+static bool openMusicMenu(int x, int y, int width) {
+	int row = musicRowAt(x, y, width);
+	if (row < 0) return false;
+	menuCount = 0;
+	menuSelected = 0;
+	addEntry(ENTRY_MUSIC, musicRows[row].child, 0, 0, 0, "Play", musicRows[row].text);
+	addEntry(ENTRY_MUSIC, musicRows[row].child, 1, 0, 0, "Unlock hint", musicRows[row].text);
+	addEntry(ENTRY_CANCEL, -1, 0, 0, 0, "Cancel", "");
+	menuOpen = true;
+	panelDirty = true;
+	return true;
+}
+
+// The hint comes from the tab's own script, and the server hears nothing of it.
+static void runMusic(int child, int option) {
+	if (option == 0) {
+		net_button_slot(&net, MUSIC_INTERFACE, MUSIC_LIST_COMPONENT, child);
+		actionsSent++;
+		return;
+	}
+	IfaceComponent* c = cs2_created(MUSIC_INTERFACE << 16 | MUSIC_LIST_COMPONENT, child);
+	if (c) cs2_run_op(c, 2);
 }
 
 // One press on a list row or icon. Returns true if it belonged to one of these tabs.
@@ -534,16 +782,18 @@ static bool pressTabRow(int x, int y, int width) {
 			net_button(&net, panelTab == TAB_PRAYER ? PRAYER_INTERFACE : EMOTE_INTERFACE, gridCells[cell].component);
 			actionsSent++;
 			if (panelTab == TAB_EMOTES) snprintf(gridNote, sizeof(gridNote), "%s", gridCells[cell].name);
+			IfaceComponent* c = panelTab == TAB_PRAYER ? cs2_component(PRAYER_INTERFACE << 16 | gridCells[cell].component) : NULL;
+			if (c) { // it says why one cannot be used, or lights it before the server answers
+				cs2_run_op(c, 1);
+				rebuildPrayer();
+			}
 			panelDirty = true;
 		}
 		return true;
 	}
 	if (panelTab == TAB_MUSIC) {
-		int row = (y - QUEST_LIST_TOP + musicScroll) / QUEST_ROW_H;
-		if (y >= QUEST_LIST_TOP && row >= 0 && row < musicRowCount) {
-			net_button_slot(&net, MUSIC_INTERFACE, MUSIC_LIST_COMPONENT, musicRows[row].child);
-			actionsSent++;
-		}
+		int row = musicRowAt(x, y, width);
+		if (row >= 0) runMusic(musicRows[row].child, 0);
 		return true;
 	}
 	return false;

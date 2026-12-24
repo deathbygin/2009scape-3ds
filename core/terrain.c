@@ -108,6 +108,20 @@ void terrain_build_palette(uint32_t* palette, double brightness) {
 	}
 }
 
+uint32_t terrain_ground_colour(const uint32_t* palette, int lightness, int saturation, int hue) {
+	return palette[multiply_safe(96, pack_hsl(lightness, saturation, hue))];
+}
+
+int32_t terrain_overlay_colour(const TerrainTypes* types, const uint32_t* palette, int overlay) {
+	if (overlay < 0 || (uint32_t)overlay >= types->floCount) return 0;
+	const FloDef* d = &types->flo[overlay];
+	int texture = d->texture;
+	if (texture >= 0 && ((uint32_t)texture >= types->textureCount || !types->textureRepeating[texture])) texture = -1;
+	if (d->secondaryColor >= 0) return (int32_t)palette[multiply_gray(d->secondaryColor, 96)];
+	if (texture >= 0) return (int32_t)palette[multiply_gray(types->textureAverage[texture], 96)];
+	return d->baseColor == -1 ? -1 : (int32_t)palette[multiply_gray(d->baseColor, 96)];
+}
+
 // ---- types ----
 
 static void decode_flu(FluDef* d, Buf* b) {
@@ -142,6 +156,8 @@ static void decode_flu(FluDef* d, Buf* b) {
 			else if (d->saturation > 255) d->saturation = 255;
 		} else if (op == 2 || op == 3) {
 			g2(b);
+		} else if (op == 4) {
+			d->noShadow = 1;
 		}
 	}
 }
@@ -150,10 +166,11 @@ static int flo_color(int rgb) {
 	return rgb == 16711935 ? -1 : rgb_to_hsl(rgb);
 }
 
-static void decode_flo(FloDef* d, Buf* b) {
+static int decode_flo(FloDef* d, Buf* b) {
+	int water = 0;
 	for (;;) {
 		int op = g1(b);
-		if (op == 0) return;
+		if (op == 0) return water;
 		switch (op) {
 		case 1: d->baseColor = flo_color(g3(b)); break;
 		case 2: d->texture = g1(b); break;
@@ -163,11 +180,13 @@ static void decode_flo(FloDef* d, Buf* b) {
 			break;
 		case 5: d->occludeUnderlay = 0; break;
 		case 7: d->secondaryColor = flo_color(g3(b)); break;
+		case 8: water = 1; break;
 		case 9: g2(b); break;
 		case 11: g1(b); break;
-		case 13: g3(b); break;
-		case 14: g1(b); break;
-		default: break; // 8, 10 and 12 have no payload
+		case 10: d->noShadow = 1; break;
+		case 13: d->waterColor = g3(b); break;
+		case 14: d->waterClear = (uint8_t)g1(b); break;
+		default: break; // 12 has no payload
 		}
 	}
 }
@@ -208,10 +227,12 @@ int terrain_load_types(Js5Cache* cache, TerrainTypes* types) {
 		d->secondaryColor = -1;
 		d->texture = -1;
 		d->occludeUnderlay = 1;
+		d->waterColor = 1190717;
+		d->waterClear = 16;
 		Js5Buffer file;
 		if (js5_group_file(config, 4, &group, i, &file) != 0) continue;
 		Buf b = {file.data, file.data + file.size};
-		decode_flo(d, &b);
+		if (decode_flo(d, &b)) types->water = (int)i;
 		free(file.data);
 	}
 	free(group.data);
@@ -222,13 +243,19 @@ int terrain_load_types(Js5Cache* cache, TerrainTypes* types) {
 	types->textureCount = n;
 	types->textureAverage = calloc(n ? n : 1, sizeof(uint16_t));
 	types->textureRepeating = calloc(n ? n : 1, 1);
+	types->textureOpaque = calloc(n ? n : 1, 1);
+	types->textureWater = calloc(n ? n : 1, 1);
 	uint8_t* defined = calloc(n ? n : 1, 1);
-	if (!types->flu || !types->flo || !types->textureAverage || !types->textureRepeating || !defined) return -20;
+	if (!types->flu || !types->flo || !types->textureAverage || !types->textureRepeating || !types->textureOpaque || !types->textureWater || !defined) return -20;
 	for (uint32_t i = 0; i < n; i++) defined[i] = g1(&b) == 1;
 	for (uint32_t i = 0; i < n; i++) if (defined[i]) types->textureRepeating[i] = g1(&b) == 1;
-	// opaque, low detail, flipped, scroll, brightness, material and animation: seven byte tables not used here
-	for (int table = 0; table < 7; table++)
-		for (uint32_t i = 0; i < n; i++) if (defined[i]) g1(&b);
+	for (uint32_t i = 0; i < n; i++) if (defined[i]) types->textureOpaque[i] = g1(&b) == 1;
+	// low detail, flipped, scroll, brightness, material and animation: six byte tables, of which only the material is used
+	for (int table = 0; table < 6; table++)
+		for (uint32_t i = 0; i < n; i++) if (defined[i]) {
+			int value = g1(&b);
+			if (table == 4) types->textureWater[i] = value == 4;
+		}
 	for (uint32_t i = 0; i < n; i++) if (defined[i]) types->textureAverage[i] = (uint16_t)g2(&b);
 	free(defined);
 	free(group.data);
@@ -240,6 +267,8 @@ void terrain_free_types(TerrainTypes* types) {
 	free(types->flo);
 	free(types->textureAverage);
 	free(types->textureRepeating);
+	free(types->textureOpaque);
+	free(types->textureWater);
 	memset(types, 0, sizeof(*types));
 }
 
@@ -292,11 +321,17 @@ void terrain_scene_init(TerrainScene* scene, int originX, int originY) {
 void terrain_scene_free(TerrainScene* scene) {
 	free(scene->plain);
 	free(scene->shaped);
+	free(scene->seabed);
+	scene->seabed = NULL;
+	if (scene->lights) free(scene->lights->lamps);
+	free(scene->lights);
+	scene->lights = NULL;
 	scene->plain = NULL;
 	scene->shaped = NULL;
 }
 
-static void read_tile(TerrainScene* s, Buf* b, int level, int x, int y) {
+// noiseX and noiseY are the world position of the scene, or 0 in a scene of pieces, as in the client.
+static void read_tile(TerrainScene* s, Buf* b, int level, int x, int y, int rotation, int noiseX, int noiseY) {
 	if (x < 0 || x >= SCENE_SIZE || y < 0 || y >= SCENE_SIZE) {
 		for (;;) {
 			int op = g1(b);
@@ -313,7 +348,7 @@ static void read_tile(TerrainScene* s, Buf* b, int level, int x, int y) {
 	for (;;) {
 		int op = g1(b);
 		if (op == 0) {
-			if (level == 0) s->heights[0][x][y] = -noise_height(y + s->originY + 556238, s->originX + x + 932731) * 8;
+			if (level == 0) s->heights[0][x][y] = -noise_height(y + noiseY + 556238, noiseX + x + 932731) * 8;
 			else s->heights[level][x][y] = s->heights[level - 1][x][y] - 240;
 			return;
 		}
@@ -327,7 +362,7 @@ static void read_tile(TerrainScene* s, Buf* b, int level, int x, int y) {
 		if (op <= 49) {
 			s->overlay[level][x][y] = (uint8_t)g1s(b);
 			s->shape[level][x][y] = (uint8_t)((op - 2) / 4);
-			s->angle[level][x][y] = (uint8_t)((op - 2) & 3);
+			s->angle[level][x][y] = (uint8_t)((op + rotation - 2) & 3);
 		} else if (op > 81) {
 			s->underlay[level][x][y] = (uint8_t)(op - 81);
 		} else {
@@ -341,12 +376,70 @@ int terrain_read_region(TerrainScene* scene, const uint8_t* data, size_t size, i
 	for (int level = 0; level < SCENE_LEVELS; level++)
 		for (int x = 0; x < 64; x++)
 			for (int y = 0; y < 64; y++)
-				read_tile(scene, &b, level, localX + x, localY + y);
+				read_tile(scene, &b, level, localX + x, localY + y, 0, scene->originX, scene->originY);
+	if (scene->lights) lights_read(scene->lights, data, size, (size_t)(b.p - data), localX, localY, (localX + scene->originX) >> 6 << 8 | (localY + scene->originY) >> 6, (const int32_t (*)[105][105])scene->heights);
 	return 0;
 }
 
-void terrain_clear_region(TerrainScene* s, int level, int x, int y) {
-	const int n = 64;
+size_t terrain_find_pieces(const uint8_t* data, size_t size, uint32_t* starts) {
+	Buf b = {data, data + size};
+	for (int level = 0; level < SCENE_LEVELS; level++)
+		for (int x = 0; x < 64; x++)
+			for (int y = 0; y < 64; y++) {
+				if ((y & 7) == 0) starts[(level * 64 + x) * 8 + (y >> 3)] = (uint32_t)(b.p - data);
+				read_tile(NULL, &b, 0, -1, -1, 0, 0, 0);
+			}
+	return (size_t)(b.p - data);
+}
+
+void terrain_read_piece(TerrainScene* scene, const uint8_t* data, size_t size, const uint32_t* starts, int fromLevel, int pieceX, int pieceY,
+	int level, int localX, int localY, int rotation) {
+	for (int x = 0; x < 8; x++) {
+		Buf b = {data + starts[(fromLevel * 64 + pieceX * 8 + x) * 8 + pieceY], data + size};
+		for (int y = 0; y < 8; y++) {
+			int toX = rotation == 0 ? x : rotation == 1 ? y : rotation == 2 ? 7 - x : 7 - y;
+			int toY = rotation == 0 ? y : rotation == 1 ? 7 - x : rotation == 2 ? 7 - y : x;
+			read_tile(scene, &b, level, localX + toX, localY + toY, rotation, 0, 0);
+		}
+	}
+}
+
+static void read_seabed_tile(Seabed* s, Buf* b, int x, int y) {
+	int here = x >= 0 && x < SCENE_SIZE && y >= 0 && y < SCENE_SIZE;
+	for (;;) {
+		int op = g1(b);
+		if (op == 0) return;
+		if (op == 1) {
+			int depth = g1(b);
+			if (here) s->depth[x][y] = (uint8_t)depth;
+			return;
+		}
+		if (op <= 49) { // its overlays have no colour, so a whole one hides the ground and nothing else is seen of them
+			int overlay = g1(b);
+			if (here && overlay && op < 6) s->open[x][y] = 1;
+		}
+		else if (op > 81 && here) s->underlay[x][y] = (uint8_t)(op - 81);
+	}
+}
+
+void terrain_read_seabed(TerrainScene* scene, const uint8_t* data, size_t size, int localX, int localY) {
+	Buf b = {data, data + size};
+	for (int x = 0; x < 64; x++) for (int y = 0; y < 64; y++) read_seabed_tile(scene->seabed, &b, localX + x, localY + y);
+}
+
+void terrain_read_seabed_piece(TerrainScene* scene, const uint8_t* data, size_t size, const uint32_t* starts, int pieceX, int pieceY,
+	int localX, int localY, int rotation) {
+	for (int x = 0; x < 8; x++) {
+		Buf b = {data + starts[(pieceX * 8 + x) * 8 + pieceY], data + size};
+		for (int y = 0; y < 8; y++) {
+			int toX = rotation == 0 ? x : rotation == 1 ? y : rotation == 2 ? 7 - x : 7 - y;
+			int toY = rotation == 0 ? y : rotation == 1 ? 7 - x : rotation == 2 ? 7 - y : x;
+			read_seabed_tile(scene->seabed, &b, localX + toX, localY + toY);
+		}
+	}
+}
+
+static void clear_area(TerrainScene* s, int level, int x, int y, int n) {
 	int32_t (*h)[105] = s->heights[level];
 	int32_t (*below)[105] = level > 0 ? s->heights[level - 1] : NULL;
 	for (int i = x; i <= x + n; i++)
@@ -373,6 +466,14 @@ void terrain_clear_region(TerrainScene* s, int level, int x, int y) {
 	} else if (x > 0 && y > 0 && h[x - 1][y - 1] != below[x - 1][y - 1]) {
 		h[x][y] = h[x - 1][y - 1];
 	}
+}
+
+void terrain_clear_region(TerrainScene* s, int level, int x, int y) {
+	clear_area(s, level, x, y, 64);
+}
+
+void terrain_clear_piece(TerrainScene* s, int level, int x, int y) {
+	clear_area(s, level, x, y, 8);
 }
 
 // ---- tile building ----
@@ -488,80 +589,152 @@ static int jitter_color(int base, int hue, int light) {
 	return (base & 0x380) + ((base + light) & 0xFC00) + adjusted;
 }
 
+// Only one thread builds a map at a time.
+static int tileColors[SCENE_SIZE][SCENE_SIZE], tileLight[SCENE_SIZE][SCENE_SIZE];
+
+static int light_at(int dx, int dy, int shade) {
+	int root = (int)sqrt(5100.0), scale = root * 768 >> 8;
+	int len = (int)sqrt((double)(dx * dx + dy * dy + 65536));
+	int ny = (dy << 8) / len, nz = -65536 / len, nx = (dx << 8) / len;
+	return (ny * -50 + nx * -50 + nz * -10) / scale + 74 - shade;
+}
+
+// The ground's colours, each blended with those around it.
+static void blend_underlay(const uint8_t (*underlay)[SCENE_SIZE], const TerrainTypes* types, int (*colors)[SCENE_SIZE]) {
+	static int rowHue[SCENE_SIZE], rowSat[SCENE_SIZE], rowLight[SCENE_SIZE], rowChroma[SCENE_SIZE], rowCount[SCENE_SIZE];
+	memset(rowHue, 0, sizeof(rowHue));
+	memset(rowSat, 0, sizeof(rowSat));
+	memset(rowLight, 0, sizeof(rowLight));
+	memset(rowChroma, 0, sizeof(rowChroma));
+	memset(rowCount, 0, sizeof(rowCount));
+	for (int i = -5; i < SCENE_SIZE; i++) {
+		for (int j = 0; j < SCENE_SIZE; j++) {
+			for (int k = 0; k < 2; k++) {
+				int row = k ? i - 5 : i + 5, sign = k ? -1 : 1;
+				if (row < 0 || row >= SCENE_SIZE) continue;
+				int id = underlay[row][j];
+				if (id <= 0 || (uint32_t)(id - 1) >= types->fluCount) continue;
+				const FluDef* t = &types->flu[id - 1];
+				rowHue[j] += sign * t->weightedHue;
+				rowSat[j] += sign * t->saturation;
+				rowLight[j] += sign * t->lightness;
+				rowChroma[j] += sign * t->chroma;
+				rowCount[j] += sign;
+			}
+		}
+		if (i < 0) continue;
+		int hue = 0, lum = 0, sat = 0, chroma = 0, count = 0;
+		for (int p = -5; p < SCENE_SIZE; p++) {
+			int add = p + 5;
+			if (add < SCENE_SIZE) {
+				sat += rowSat[add];
+				count += rowCount[add];
+				hue += rowHue[add];
+				chroma += rowChroma[add];
+				lum += rowLight[add];
+			}
+			int sub = p - 5;
+			if (sub >= 0) {
+				sat -= rowSat[sub];
+				chroma -= rowChroma[sub];
+				hue -= rowHue[sub];
+				count -= rowCount[sub];
+				lum -= rowLight[sub];
+			}
+			if (p >= 0 && count > 0 && chroma != 0) colors[i][p] = pack_hsl(lum / count, sat / count, hue * 256 / chroma);
+		}
+	}
+}
+
+static int water_over(const TerrainScene* s, const TerrainTypes* types, int x, int y) {
+	if (x < 0 || y < 0 || x >= SCENE_SIZE || y >= SCENE_SIZE) return 0;
+	int over = s->overlay[0][x][y];
+	if (over == 0 || (uint32_t)over > types->floCount) return 0;
+	int texture = types->flo[over - 1].texture;
+	return texture >= 0 && (uint32_t)texture < types->textureCount && types->textureWater[texture] ? over : 0;
+}
+
+void terrain_build_seabed(TerrainScene* s, const TerrainTypes* types) {
+	Seabed* bed = s->seabed;
+	if (!bed) return;
+	int any = 0;
+	for (int x = 1; x < 103; x++)
+		for (int y = 1; y < 103; y++) {
+			int water = water_over(s, types, x, y);
+			for (int i = x - 1; i <= x + 1 && !water; i++) for (int j = y - 1; j <= y + 1 && !water; j++) water = water_over(s, types, i, j);
+			bed->water[x][y] = (uint8_t)water;
+			any |= water;
+		}
+	if (!any) { // which most maps are without
+		free(bed);
+		s->seabed = NULL;
+		return;
+	}
+	// Water with no map of what is under it gets a floor too deep to be seen, that comes up to the shore.
+	for (int x = 1; x < 104; x++)
+		for (int y = 1; y < 104; y++) {
+			if (bed->depth[x][y]) continue;
+			int clear = 255;
+			for (int i = x - 1; i <= x && clear; i++)
+				for (int j = y - 1; j <= y; j++) {
+					int water = water_over(s, types, i, j);
+					if (!water || bed->underlay[i][j]) clear = 0;
+					else if (types->flo[water - 1].waterClear < clear) clear = types->flo[water - 1].waterClear;
+				}
+			bed->depth[x][y] = (uint8_t)(clear ? clear : 0);
+		}
+	memset(tileColors, 0, sizeof(tileColors));
+	blend_underlay(bed->underlay, types, tileColors);
+	for (int x = 0; x < SCENE_SIZE; x++) for (int y = 0; y < SCENE_SIZE; y++) bed->colour[x][y] = (uint16_t)tileColors[x][y];
+#define BED(x, y) (s->heights[0][x][y] + bed->depth[x][y] * 8)
+	for (int x = 1; x < 104; x++)
+		for (int y = 1; y < 104; y++) {
+			int light = light_at(BED(x + 1, y) - BED(x - 1, y), BED(x, y + 1) - BED(x, y - 1), 0);
+			bed->light[x][y] = (uint8_t)(light < 0 ? 0 : light > 255 ? 255 : light);
+		}
+#undef BED
+}
+
+int terrain_seabed_shows(const TerrainScene* s, int x, int y) {
+	const Seabed* bed = s->seabed;
+	if (!bed || x < 1 || y < 1 || x > 102 || y > 102 || !bed->water[x][y]) return 0;
+	return (bed->depth[x][y] | bed->depth[x + 1][y] | bed->depth[x][y + 1] | bed->depth[x + 1][y + 1]) != 0 || s->overlay[0][x][y] == bed->water[x][y];
+}
+
+uint32_t terrain_seabed_colour(const TerrainScene* s, const uint32_t* palette, int x, int y, int cornerX, int cornerY) {
+	const Seabed* bed = s->seabed;
+	return palette[multiply_safe(bed->light[cornerX][cornerY], bed->colour[x][y]) & 0xFFFF];
+}
+
+uint32_t terrain_water_wash(const TerrainScene* s, const TerrainTypes* types, int x, int y, int deep) {
+	const FloDef* d = &types->flo[s->seabed->water[x][y] - 1];
+	int clear = d->waterClear ? d->waterClear : 1;
+	// UnderwaterMaterialRenderer: 8 steps from 115 to 255, the first and last half a step in from the ends.
+	float step = ((float)deep / (float)clear - 0.5f) / 7.0f, share = 115.0f + 140.0f * (step < 0 ? 0 : step > 1 ? 1 : step);
+	uint32_t out = (uint32_t)share << 24;
+	for (int shift = 0; shift <= 16; shift += 8) {
+		float v = (float)(d->waterColor >> shift & 255) * TERRAIN_WATER_LIGHT;
+		out |= (uint32_t)(v > 255.0f ? 255.0f : v) << shift;
+	}
+	return out;
+}
+
 int terrain_build(TerrainScene* s, const TerrainTypes* types, const uint32_t* palette,
 	int hueJitter, int lightnessJitter, int allLevelsVisible, int centralPlane) {
-	static int colors[SCENE_SIZE][SCENE_SIZE], light[SCENE_SIZE][SCENE_SIZE];
-	static int rowHue[SCENE_SIZE], rowSat[SCENE_SIZE], rowLight[SCENE_SIZE], rowChroma[SCENE_SIZE], rowCount[SCENE_SIZE];
+	int (*colors)[SCENE_SIZE] = tileColors, (*light)[SCENE_SIZE] = tileLight;
 	int lightShift = lightnessJitter >> 2 << 10, hueShift = hueJitter >> 1;
-	memset(colors, 0, sizeof(colors));
-	memset(light, 0, sizeof(light));
+	memset(tileColors, 0, sizeof(tileColors));
+	memset(tileLight, 0, sizeof(tileLight));
 	for (int level = 0; level < SCENE_LEVELS; level++) {
 		int8_t (*sh)[105] = s->shadow[level];
 		int32_t (*h)[105] = s->heights[level];
-		int root = (int)sqrt(5100.0), scale = root * 768 >> 8;
 		for (int y = 1; y < 103; y++) {
 			for (int x = 1; x < 103; x++) {
-				int dy = h[x][y + 1] - h[x][y - 1], dx = h[x + 1][y] - h[x - 1][y];
-				int len = (int)sqrt((double)(dx * dx + dy * dy + 65536));
-				int ny = (dy << 8) / len, nz = -65536 / len, nx = (dx << 8) / len;
 				int shade = (sh[x][y] >> 1) + (sh[x][y - 1] >> 2) + (sh[x + 1][y] >> 3) + (sh[x - 1][y] >> 2) + (sh[x][y + 1] >> 3);
-				light[x][y] = (ny * -50 + nx * -50 + nz * -10) / scale + 74 - shade;
+				light[x][y] = light_at(h[x + 1][y] - h[x - 1][y], h[x][y + 1] - h[x][y - 1], shade);
 			}
 		}
-		memset(rowHue, 0, sizeof(rowHue));
-		memset(rowSat, 0, sizeof(rowSat));
-		memset(rowLight, 0, sizeof(rowLight));
-		memset(rowChroma, 0, sizeof(rowChroma));
-		memset(rowCount, 0, sizeof(rowCount));
-		for (int i = -5; i < SCENE_SIZE; i++) {
-			for (int j = 0; j < SCENE_SIZE; j++) {
-				int add = i + 5;
-				if (add < SCENE_SIZE) {
-					int id = s->underlay[level][add][j];
-					if (id > 0 && (uint32_t)(id - 1) < types->fluCount) {
-						const FluDef* t = &types->flu[id - 1];
-						rowHue[j] += t->weightedHue;
-						rowSat[j] += t->saturation;
-						rowLight[j] += t->lightness;
-						rowChroma[j] += t->chroma;
-						rowCount[j]++;
-					}
-				}
-				int sub = i - 5;
-				if (sub >= 0) {
-					int id = s->underlay[level][sub][j];
-					if (id > 0 && (uint32_t)(id - 1) < types->fluCount) {
-						const FluDef* t = &types->flu[id - 1];
-						rowHue[j] -= t->weightedHue;
-						rowSat[j] -= t->saturation;
-						rowLight[j] -= t->lightness;
-						rowChroma[j] -= t->chroma;
-						rowCount[j]--;
-					}
-				}
-			}
-			if (i < 0) continue;
-			int hue = 0, lum = 0, sat = 0, chroma = 0, count = 0;
-			for (int p = -5; p < SCENE_SIZE; p++) {
-				int add = p + 5;
-				if (add < SCENE_SIZE) {
-					sat += rowSat[add];
-					count += rowCount[add];
-					hue += rowHue[add];
-					chroma += rowChroma[add];
-					lum += rowLight[add];
-				}
-				int sub = p - 5;
-				if (sub >= 0) {
-					sat -= rowSat[sub];
-					chroma -= rowChroma[sub];
-					hue -= rowHue[sub];
-					count -= rowCount[sub];
-					lum -= rowLight[sub];
-				}
-				if (p >= 0 && count > 0 && chroma != 0) colors[i][p] = pack_hsl(lum / count, sat / count, hue * 256 / chroma);
-			}
-		}
+		blend_underlay(s->underlay[level], types, colors);
 		for (int i = 1; i < 103; i++) {
 			for (int j = 1; j < 103; j++) {
 				if (!(allLevelsVisible || (s->flags[0][i][j] & 2) != 0 ||

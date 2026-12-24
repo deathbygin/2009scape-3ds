@@ -349,6 +349,7 @@ void loc_decode(LocDef* d, int id, const uint8_t* src, size_t size) {
 	d->multiLocVarbit = d->multiLocVarp = -1;
 	d->supportitems = -1;
 	d->mapscene = -1;
+	d->mapfunction = -1;
 	d->active = 1;
 	d->castshadow = 1;
 	int hasOps = 0;
@@ -444,7 +445,7 @@ void loc_decode(LocDef* d, int id, const uint8_t* src, size_t size) {
 			d->recolPaletteCount = count;
 			d->recolPalette = malloc((size_t)count + 1);
 			for (int i = 0; i < count; i++) d->recolPalette[i] = (int8_t)g1b(&b);
-		} else if (op == 60) g2(&b);
+		} else if (op == 60) d->mapfunction = g2(&b);
 		else if (op == 62) d->mirror = 1;
 		else if (op == 64) d->active = 0;
 		else if (op == 65) d->resizeX = g2(&b);
@@ -476,20 +477,24 @@ void loc_decode(LocDef* d, int id, const uint8_t* src, size_t size) {
 				if (d->multiLocs[i] == 65535) d->multiLocs[i] = -1;
 			}
 			d->multiLocs[len + 1] = fallback;
-		} else if (op == 78) {
-			g2(&b);
-			g1(&b);
-		} else if (op == 79) {
-			g2(&b);
-			g2(&b);
-			g1(&b);
-			int count = g1(&b);
-			for (int i = 0; i < count; i++) g2(&b);
+		} else if (op == 78 || op == 79) {
+			int always = op == 78 ? g2(&b) : -1, min = op == 79 ? g2(&b) : 0, max = op == 79 ? g2(&b) : 0;
+			int radius = g1(&b), count = op == 79 ? g1(&b) : 0;
+			ObjectSounds* made = calloc(1, sizeof(ObjectSounds) + sizeof(uint16_t) * (size_t)(count + 1));
+			if (made) *made = (ObjectSounds){always, radius, min, max, count};
+			for (int i = 0; i < count; i++) {
+				int id = g2(&b);
+				if (made) made->others[i] = (uint16_t)id;
+			}
+			if (made && d->sounds && op == 79) made->always = d->sounds->always;
+			free(d->sounds);
+			d->sounds = made;
 		} else if (op == 81) {
 			d->hillskewType = 2;
 			d->hillskewAmount = (int16_t)(g1(&b) * 256);
 		} else if (op == 82) d->render = 1;
 		else if (op == 88) d->castshadow = 0;
+		else if (op == 89) d->inStep = 1;
 		else if (op == 90) d->clipped = 1;
 		else if (op == 93) {
 			d->hillskewType = 3;
@@ -500,7 +505,8 @@ void loc_decode(LocDef* d, int id, const uint8_t* src, size_t size) {
 		else if (op == 99 || op == 100) {
 			g1(&b);
 			g2(&b);
-		} else if (op == 101) g1(&b);
+		} else if (op == 97) d->mapsceneTurns = 1;
+		else if (op == 101) d->mapsceneTurn = g1(&b);
 		else if (op == 102) d->mapscene = g2(&b);
 		else if (op == 249) {
 			int count = g1(&b);
@@ -511,7 +517,7 @@ void loc_decode(LocDef* d, int id, const uint8_t* src, size_t size) {
 				else b.pos += 4;
 			}
 		}
-		// 89, 91, 96 and 97 have no payload and no effect on the scene
+		// 91 and 96 have no payload and no effect on the scene
 	}
 	if (d->interactable == -1) {
 		d->interactable = 0;
@@ -530,7 +536,7 @@ void loc_free(LocDef* d) {
 	for (int i = 0; i < 5; i++) free(d->ops[i]);
 	free(d->models); free(d->shapes);
 	free(d->recolS); free(d->recolD); free(d->retexS); free(d->retexD);
-	free(d->recolPalette); free(d->multiLocs);
+	free(d->recolPalette); free(d->multiLocs); free(d->sounds);
 	memset(d, 0, sizeof(*d));
 }
 
@@ -646,7 +652,9 @@ void obj_decode(ObjDef* d, int id, const uint8_t* src, size_t size) {
 			b.pos += (size_t)count;
 		} else if (op == 78) d->manwear3 = g2(&b);
 		else if (op == 79) d->womanwear3 = g2(&b);
-		else if (op == 96 || op == 115) g1(&b);
+		else if (op == 65) d->market = 1;
+		else if (op == 96) d->dummy = (uint8_t)g1(&b);
+		else if (op == 115) d->team = (uint8_t)g1(&b);
 		else if (op == 97) d->certLink = g2(&b);
 		else if (op == 98) d->certTemplate = g2(&b);
 		else if (op >= 100 && op <= 109) {
@@ -672,16 +680,66 @@ void obj_decode(ObjDef* d, int id, const uint8_t* src, size_t size) {
 	}
 }
 
+void effect_decode(EffectDef* d, int id, const uint8_t* src, size_t size) {
+	memset(d, 0, sizeof(*d));
+	d->id = id;
+	d->model = d->seqId = -1;
+	d->resizeXZ = d->resizeY = 128;
+	Buf b = {src, src ? size : 0, 0};
+	while (src) {
+		int op = g1(&b);
+		if (op == 0 || b.pos > b.size) break;
+		if (op == 1) d->model = g2(&b);
+		else if (op == 2) d->seqId = g2(&b);
+		else if (op == 4) d->resizeXZ = g2(&b);
+		else if (op == 5) d->resizeY = g2(&b);
+		else if (op == 6) d->angle = g2(&b);
+		else if (op == 7) d->ambient = g1(&b);
+		else if (op == 8) d->contrast = g1(&b);
+		else if (op == 9) d->leans = 1;
+		else if (op == 40 || op == 41) {
+			int count = g1(&b);
+			int16_t *from = malloc(2 * (size_t)(count + 1)), *to = malloc(2 * (size_t)(count + 1));
+			for (int i = 0; i < count; i++) {
+				int a = g2(&b), c = g2(&b);
+				if (from) from[i] = (int16_t)a;
+				if (to) to[i] = (int16_t)c;
+			}
+			if (!from || !to) count = 0;
+			if (op == 40) {
+				free(d->recolS);
+				free(d->recolD);
+				d->recolS = from;
+				d->recolD = to;
+				d->recolCount = count;
+			} else {
+				free(d->retexS);
+				free(d->retexD);
+				d->retexS = from;
+				d->retexD = to;
+				d->retexCount = count;
+			}
+		}
+	}
+	if (d->seqId == 65535) d->seqId = -1;
+}
+
 void npc_decode(NpcDef* d, int id, const uint8_t* src, size_t size) {
 	memset(d, 0, sizeof(*d));
 	d->id = id;
 	d->size = 1;
 	d->combatLevel = -1;
 	d->rotationSpeed = 32;
+	d->headIcon = -1;
+	d->hitBar = d->iconHeight = -1;
+	d->shadowInner = -96;
+	d->shadowOuter = -16;
+	d->mapIcon = -1;
 	d->basId = -1;
 	d->resizeX = d->resizeY = 128;
 	d->multiVarbit = d->multiVarp = -1;
 	d->interactive = 1;
+	for (int i = 0; i < 4; i++) d->sounds[i] = -1;
 	Buf b = {src, src ? size : 0, 0};
 	char text[256];
 	while (src) {
@@ -733,14 +791,17 @@ void npc_decode(NpcDef* d, int id, const uint8_t* src, size_t size) {
 			d->headModels = malloc(sizeof(int32_t) * (size_t)(count + 1));
 			d->headModelCount = count;
 			for (int i = 0; i < count; i++) d->headModels[i] = g2(&b);
-		} else if (op == 93 || op == 99 || op == 109 || op == 111) {
-			// flags that do not affect the model
+		} else if (op == 93) d->offMap = 1;
+		else if (op == 99) d->top = 1;
+		else if (op == 109) d->turnsFreely = 1;
+		else if (op == 111) {
+			d->noShadow = 1;
 		} else if (op == 95) d->combatLevel = g2(&b);
 		else if (op == 97) d->resizeX = g2(&b);
 		else if (op == 98) d->resizeY = g2(&b);
 		else if (op == 100) d->ambient = g1b(&b);
 		else if (op == 101) d->contrast = g1b(&b) * 5;
-		else if (op == 102) g2(&b);
+		else if (op == 102) d->headIcon = g2(&b);
 		else if (op == 103) d->rotationSpeed = g2(&b);
 		else if (op == 106 || op == 118) {
 			int fallback = -1;
@@ -762,11 +823,14 @@ void npc_decode(NpcDef* d, int id, const uint8_t* src, size_t size) {
 			d->multiNpcs[count + 1] = fallback;
 		} else if (op == 107) d->interactive = 0;
 		else if (op == 113) {
-			g2(&b);
-			g2(&b);
+			d->shadowColour1 = (uint16_t)g2(&b);
+			d->shadowColour2 = (uint16_t)g2(&b);
 		} else if (op == 114 || op == 115) {
-			g1(&b);
-			g1(&b);
+			int inner = g1b(&b), outer = g1b(&b); // 115 is not known to do anything
+			if (op == 114) {
+				d->shadowInner = (int8_t)inner;
+				d->shadowOuter = (int8_t)outer;
+			}
 		} else if (op == 119 || op == 125 || op == 128) g1(&b);
 		else if (op == 121) {
 			int count = g1(&b);
@@ -782,14 +846,14 @@ void npc_decode(NpcDef* d, int id, const uint8_t* src, size_t size) {
 					d->offsets[j * 3 + 2] = z;
 				}
 			}
-		} else if (op == 122 || op == 123 || op == 126 || op == 137) g2(&b);
+		} else if (op == 122) d->hitBar = g2(&b);
+		else if (op == 123) d->iconHeight = g2(&b);
+		else if (op == 137) g2(&b);
+		else if (op == 126) d->mapIcon = g2(&b);
 		else if (op == 127) d->basId = g2(&b);
 		else if (op == 134) {
-			g2(&b);
-			g2(&b);
-			g2(&b);
-			g2(&b);
-			g1(&b);
+			for (int i = 0; i < 4; i++) d->sounds[i] = (int16_t)g2(&b); // 65535 is none
+			d->soundRadius = (uint8_t)g1(&b);
 		} else if (op == 135 || op == 136) {
 			g1(&b);
 			g2(&b);

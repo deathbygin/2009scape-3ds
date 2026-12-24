@@ -4,10 +4,12 @@
 
 #define CHAT_PARENT (752 << 16 | 12)
 #define DEFAULT_CHATBOX 137
+#define ITEM_SEARCH_CHATBOX 389 // the Grand Exchange page has its own
 #define DIALOG_MAX_ROWS 16
 #define DIALOG_TEXT 160
 #define DIALOG_BOTTOM SCREEN_H
 #define DIALOG_BUTTON_H 26
+#define DIALOG_LINE_H 14
 
 typedef struct {
 	int component; // the id sent when pressed, or -1 for plain text
@@ -164,6 +166,12 @@ static void dialogDropRow(int source) {
 	}
 }
 
+// The server empties a place by putting item -1 there.
+static const NetPicture* dialogPicture(int component) {
+	const NetPicture* p = net_component_picture(&net, component);
+	return p && p->kind == NET_PICTURE_ITEM && p->value < 0 ? NULL : p;
+}
+
 // Sorts pictures and presses out. A press belongs to the picture above or below it, or to the one it is paired
 // with by order, or to the line of text beside it, and otherwise it is a picture or a plain row of its own.
 static void rebuildTiles(void) {
@@ -173,7 +181,7 @@ static void rebuildTiles(void) {
 	for (int i = 0; i < f->count; i++) {
 		const IfaceComponent* c = &f->components[i];
 		if (c->type != COMP_MODEL || componentHidden(f, c)) continue;
-		const NetPicture* p = net_component_picture(&net, c->id);
+		const NetPicture* p = dialogPicture(c->id);
 		if (!p) continue;
 		int id = p->value, yaw = p->yaw;
 		if (f->id == PILLORY_SCREEN) {
@@ -196,7 +204,7 @@ static void rebuildTiles(void) {
 			const IfaceComponent* picture = &f->components[dialogTiles[t].component];
 			int px, py;
 			dialogPlace(picture, &px, &py);
-			if (net_component_picture(&net, f->components[i].id)) continue;
+			if (dialogPicture(f->components[i].id)) continue;
 			if (px + picture->width / 2 >= x && px + picture->width / 2 < x + c->width) owner = t;
 		}
 		if (named) {
@@ -349,7 +357,7 @@ static void updateDialog(void) {
 	dialogWaiting = false;
 	panelDirty = true;
 	int wanted = net_open_interface(&net, CHAT_PARENT);
-	if (wanted == DEFAULT_CHATBOX) wanted = -1;
+	if (wanted == DEFAULT_CHATBOX || wanted == ITEM_SEARCH_CHATBOX) wanted = -1;
 	for (size_t i = 0; i < sizeof(DIALOG_SCREENS) / sizeof(DIALOG_SCREENS[0]); i++) {
 		if (net_interface_is_open(&net, DIALOG_SCREENS[i])) wanted = DIALOG_SCREENS[i];
 	}
@@ -361,27 +369,29 @@ static void updateDialog(void) {
 	rebuildDialog();
 }
 
+// A message in the chat area with nothing to press, such as the tutorial's hints. The original leaves everything else
+// usable while it shows, so it goes over the game and not over the panel.
+static bool dialogIsHint(void) {
+	if (!dialogLoaded || dialogWaiting || dialogRowCount == 0 || dialogTileCount > 0 || headShown()) return false;
+	if (net_open_interface(&net, CHAT_PARENT) != dialogIface.id) return false;
+	for (int i = 0; i < dialogRowCount; i++) if (dialogRows[i].component != -1) return false;
+	return true;
+}
+
 static bool dialogActive(void) {
-	return dialogLoaded && (dialogRowCount > 0 || dialogTileCount > 0);
+	return dialogLoaded && (dialogRowCount > 0 || dialogTileCount > 0) && !dialogIsHint();
 }
 
 // Draws text wrapped to a width, and returns the y below it. With fb NULL it only measures.
 static int drawWrapped(u8* fb, int width, int x, int y, int maxWidth, const char* text, u8 r, u8 g, u8 b) {
-	int perLine = maxWidth / 8;
 	const char* at = text;
-	char line[64];
+	char line[96];
 	while (*at) {
-		int length = (int)strlen(at);
-		if (length > perLine) {
-			length = perLine;
-			while (length > 0 && at[length] != ' ') length--;
-			if (length == 0) length = perLine;
-		}
-		if (length > (int)sizeof(line) - 1) length = (int)sizeof(line) - 1;
+		int length = textFits(at, (int)strlen(at), maxWidth, (int)sizeof(line) - 1);
 		memcpy(line, at, (size_t)length);
 		line[length] = 0;
 		if (fb) drawText(fb, width, x, y, line, r, g, b);
-		y += 12;
+		y += DIALOG_LINE_H;
 		at += length;
 		while (*at == ' ') at++;
 	}
@@ -392,9 +402,8 @@ static int drawWrapped(u8* fb, int width, int x, int y, int maxWidth, const char
 #define TILE_ROW_H 36
 
 static void drawDialogButton(u8* fb, int width, int x, int y, int w, int h, const char* label) {
-	fillRect(fb, width, x, y, w, h, 110, 90, 60);
-	fillRect(fb, width, x + 2, y + 2, w - 4, h - 4, 84, 68, 46);
-	if (label) drawText(fb, width, x + (w - (int)strlen(label) * 8) / 2, y + (h - 8) / 2, label, 255, 255, 255);
+	skinButton(fb, width, x, y, w, h, SKIN_PLAIN);
+	if (label) drawText(fb, width, x + (w - textWidth(label)) / 2, y + (h - 8) / 2, label, 255, 255, 255);
 }
 
 static void drawDialogTiles(u8* fb, int width, int y) {
@@ -412,7 +421,7 @@ static void drawDialogTiles(u8* fb, int width, int y) {
 		drawDialogPicture(fb, width, tile, x, row, 36);
 		int left = x + 38, room = column - 42, each = room / tile->count;
 		if (tile->name[0]) {
-			drawText(fb, width, left, row + 1, tile->name, 255, 200, 60);
+			drawText(fb, width, left, row + 1, tile->name, 128, 0, 0);
 			for (int b = 0; b < tile->count; b++) {
 				tile->x[b] = left + b * each;
 				tile->y[b] = row + 11;
@@ -453,8 +462,14 @@ static void drawDialogTiles(u8* fb, int width, int y) {
 	}
 }
 
+// What someone says, and what is said beside a picture of an item, both in up to four lines.
+static bool dialogIsSpeech(void) {
+	int id = dialogIface.id;
+	return (id >= 64 && id <= 71) || (id >= 241 && id <= 248) || (id >= 210 && id <= 214);
+}
+
 static void drawDialog(u8* fb, int width) {
-	fillRect(fb, width, 0, 0, width, DIALOG_BOTTOM, 44, 37, 28);
+	skinPaper(fb, width, 0, 0, width, DIALOG_BOTTOM);
 	drawHead(fb, width);
 	int y = 8, margin = 10, room = width - margin * 2;
 	if (headShown()) {
@@ -481,16 +496,28 @@ static void drawDialog(u8* fb, int width) {
 			row->h = DIALOG_BUTTON_H;
 			row->x = margin + (choice % 2) * (row->w + 6);
 			row->y = y + 4;
-			fillRect(fb, width, row->x, row->y, row->w, row->h, 110, 90, 60);
-			fillRect(fb, width, row->x + 2, row->y + 2, row->w - 4, row->h - 4, 84, 68, 46);
+			skinButton(fb, width, row->x, row->y, row->w, row->h, SKIN_PLAIN);
 			drawText(fb, width, row->x + 6, row->y + 9, row->text, 255, 255, 255);
 			if (choice % 2 == 1 || choice == choices - 1) y = row->y + row->h;
 			choice++;
 			continue;
 		}
 		if (row->component == -1) {
-			if (row->title) y = drawWrapped(fb, width, margin, y, room, row->text, 255, 200, 60) + 4;
-			else y = drawWrapped(fb, width, margin, y, room, row->text, 255, 255, 255) + 2;
+			if (row->title && !dialogIsSpeech()) {
+				y = drawWrapped(fb, width, margin, y, room, row->text, 128, 0, 0) + 4;
+				continue;
+			}
+			if (row->title && headShown()) { // who is speaking
+				drawPlainFont(fb, width, &overheadFont, row->text, margin, y - 2, 128, 0, 0);
+				y += DIALOG_LINE_H + 4;
+				continue;
+			}
+			// The server breaks speech up to suit the original's wider box, so it is put together again first.
+			char whole[DIALOG_TEXT * 4];
+			int used = snprintf(whole, sizeof(whole), "%s", row->text);
+			while (dialogIsSpeech() && i + 1 < dialogRowCount && dialogRows[i + 1].component == -1 && !dialogRows[i + 1].title && used < (int)sizeof(whole) - DIALOG_TEXT - 2)
+				used += snprintf(whole + used, sizeof(whole) - (size_t)used, " %s", dialogRows[++i].text);
+			y = drawWrapped(fb, width, margin, y, room, whole, 0, 0, 0) + 3;
 			continue;
 		}
 		const char* text = dialogWaiting ? "Please wait..." : row->text;
@@ -500,9 +527,9 @@ static void drawDialog(u8* fb, int width) {
 		row->y = y + 4;
 		row->w = room;
 		row->h = height;
-		fillRect(fb, width, row->x, row->y, row->w, row->h, 110, 90, 60);
-		fillRect(fb, width, row->x + 2, row->y + 2, row->w - 4, row->h - 4, 84, 68, 46);
-		drawWrapped(fb, width, row->x + 6, row->y + (height - 12) / 2 + 2 - (height > DIALOG_BUTTON_H ? 4 : 0), row->w - 12, text, 255, 255, 120);
+		skinButton(fb, width, row->x, row->y, row->w, row->h, SKIN_PLAIN);
+		int lines = drawWrapped(NULL, width, 0, 0, row->w - 12, text, 0, 0, 0) / DIALOG_LINE_H, side = lines == 1 ? (row->w - 12 - textWidth(text)) / 2 : 0;
+		drawWrapped(fb, width, row->x + 6 + side, row->y + (height - lines * DIALOG_LINE_H) / 2 + 3, row->w - 12, text, 255, 255, 120);
 		y = row->y + height;
 	}
 	drawDialogTiles(fb, width, y + 6);

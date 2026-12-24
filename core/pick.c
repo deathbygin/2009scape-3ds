@@ -9,13 +9,7 @@ typedef struct {
 } Builder;
 
 static const LocDef* shown_def(Scene* s, int id) {
-	const LocDef* d = scene_get_loc(s, id);
-	if (d && d->multiLocs) {
-		// Without server state every variable reads 0.
-		int next = d->multiLocs[0] != -1 ? d->multiLocs[0] : d->multiLocs[d->multiLocCount - 1];
-		d = next == -1 ? NULL : scene_get_loc(s, next);
-	}
-	return d;
+	return scene_shown_loc(s, scene_get_loc(s, id));
 }
 
 static void grow(PickObject* p, const SceneEntity* e, int wx, int wy, int wz) {

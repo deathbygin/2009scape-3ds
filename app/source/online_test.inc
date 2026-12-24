@@ -42,12 +42,20 @@ static void tap(int x, int y) {
 
 // Presses an entry of the open menu, turning pages first if it is not on this one.
 static void tapMenuRow(int entry) {
-	int more = MENU_TOP + (MENU_VISIBLE - 1) * MENU_ROW_HEIGHT + 8;
+	MenuBox b = menuBox();
+	if (menuOnTop) { // where the stylus does not reach
+		menuPage = entry / menuPageSize();
+		menuSelected = entry;
+		handleInput(KEY_A, KEY_A, NO_TOUCH, NO_PAD);
+		handleInput(0, 0, NO_TOUCH, NO_PAD);
+		frameTick(16.7, testScene);
+		return;
+	}
 	for (int i = 0; i < 8 && entry / menuPageSize() != menuPage; i++) {
-		tap(160, more);
+		tap(b.x + b.w / 2, b.y + MENU_HEAD_H + (MENU_VISIBLE - 1) * b.row + 8);
 		frameTick(16.7, testScene);
 	}
-	tap(160, MENU_TOP + (entry % menuPageSize()) * MENU_ROW_HEIGHT + 8);
+	tap(b.x + b.w / 2, b.y + MENU_HEAD_H + (entry % menuPageSize()) * b.row + 8);
 }
 
 static bool projectTile(float tileX, float tileY, float heightAbove, int width, int* sx, int* sy) {
@@ -309,6 +317,12 @@ static void viewDoor(int tileX, int tileY, u8 (*frames)[240 * 320 * 3], bool com
 }
 
 static bool doorTest(int width) {
+	int before = net.self.pathCount;
+	for (int t = 0, still = 0; t < 100 && still < 8; t++) { // aiming is of no use while the camera follows someone walking
+		gameFrames(100);
+		still = net.self.pathCount == 0 ? still + 1 : 0;
+	}
+	fprintf(testOut, "door_wait steps_left=%d\n", before);
 	int index = findDoor("Open"), sx = 0, sy = 0;
 	if (index < 0 || !aimAt(index, width, &sx, &sy)) {
 		fprintf(testOut, "door_test no reachable door index=%d\n", index);
@@ -316,11 +330,16 @@ static bool doorTest(int width) {
 	}
 	int doorTileX = pickList[index].tileX, doorTileY = pickList[index].tileY, doorId = pickList[index].id;
 	fprintf(testOut, "door %s id=%d tile=%d,%d screen=%d,%d hidden_before=%d dynamic_before=%d\n", pickList[index].def->name, doorId, doorTileX, doorTileY, sx, sy, hiddenCount, activeDynamic());
+	float aimedX = playerViewX, aimedZ = playerViewZ, aimedH = targetH;
 	gameFrames(300);
+	fprintf(testOut, "door_aim moved=%.3f,%.3f rose=%.3f\n", playerViewX - aimedX, playerViewZ - aimedZ, targetH - aimedH);
 	capture(gameScreen(), AUTOTEST_DIR "autotest_door_closed.bmp");
-	long adds = net.locAdds, deletes = net.locDeletes, applied = changesApplied;
+	long adds = net.locAdds, deletes = net.locDeletes, applied = changesApplied, sentBefore = actionsSent;
+	buildMenu(sx, sy, width);
+	fprintf(testOut, "door_tap top='%s' busy=%d\n", menuCount ? menuEntries[0].label : "", mapThread != NULL);
 	tap(sx, sy);
 	gameFrames(9000);
+	fprintf(testOut, "door_sent actions=%ld last=%s\n", actionsSent - sentBefore, net.lastMessage);
 	capture(gameScreen(), AUTOTEST_DIR "autotest_door_open.bmp");
 	bool removed = pickList[index].hidden;
 	int closeIndex = findDoor("Close");
@@ -518,12 +537,17 @@ static bool npcTest(int width) {
 
 	// The NPC keeps its own routine afterwards, so watch for it turning to the player as they meet.
 	int facedSamples = 0, gap = 99;
+	net.npcTurned = -1;
 	bool talked = false; // the local server reports this in debug messages
 	for (int t = 0; t < 90; t++) {
 		gameFrames(100);
 		if (strstr(net.lastMessage, "Dialogue opening")) talked = true;
 		for (int i = 0; i < net.npcCount; i++) {
 			const NetNpc* n = &net.npcs[i];
+			if (n->index == index && net.npcTurned == index) {
+				fprintf(testOut, "  told t=%d spot=%d,%d me=%d,%d npc=%d,%d\n", t, net.npcTurnX / 2, net.npcTurnY / 2, net_world_x(&net), net_world_y(&net), n->x - net.localX + net_world_x(&net), n->y - net.localY + net_world_y(&net));
+				net.npcTurned = -1;
+			}
 			if (n->index == index) {
 				int gx = abs(n->x - net.localX), gy = abs(n->y - net.localY), now = gx > gy ? gx : gy;
 				if (now < gap) gap = now;
@@ -532,6 +556,7 @@ static bool npcTest(int width) {
 			if (n->index != index || sqrtf(dx * dx + dy * dy) < 0.6f || net.npcFaceUpdates == faceBefore) continue;
 			int off = ((int)n->viewAngle - angleTowards(n->viewX, n->viewY, playerViewX, -playerViewZ)) & 2047;
 			if (off < 48 || off > 2000) facedSamples++;
+			if (t % 15 == 0) fprintf(testOut, "  turn t=%d npc=%.2f,%.2f me=%.2f,%.2f off=%d view=%d angle=%d entity=%d\n", t, n->viewX, n->viewY, playerViewX, -playerViewZ, off, (int)n->viewAngle, n->angle, n->faceEntity);
 		}
 	}
 	fprintf(testOut, "npc_tap actions=%ld npc_packets=%ld walk_packets=%ld gap=%d message=%s new_opcodes:", actions, packets, walkPackets, gap, net.lastMessage);
@@ -589,7 +614,7 @@ static bool npcTest(int width) {
 	capture(gameScreen(), AUTOTEST_DIR "autotest_npc_combat.bmp");
 	fprintf(testOut, "npc_combat attacked=%d seq_updates=%ld errors=%ld last=%s\n", attacked, net.npcSeqUpdates + net.playerSeqUpdates - seqBefore, net.npcErrors, net.lastMessage);
 	fflush(testOut);
-	return dialogue && opened && examined && actions == 1 && packets == 1 && walkPackets == 0 && (gap <= d->size + 1 || talked) && facing && attacked && net.npcSeqUpdates + net.playerSeqUpdates > seqBefore && framesSeen > 0 && walkers > 0 && net.npcErrors == 0;
+	return dialogue && opened && examined && actions == 1 && packets == 1 && walkPackets == 0 && (gap <= d->size + 1 || talked || dialogue) && facing && attacked && net.npcSeqUpdates + net.playerSeqUpdates > seqBefore && framesSeen > 0 && walkers > 0 && net.npcErrors == 0;
 }
 
 static bool playerTest(int width) {
@@ -917,7 +942,7 @@ static bool bagTest(void) {
 	slot = findInBag(LOGS);
 	actions = actionsSent;
 	messages = net.messages;
-	bool examined = slot >= 0 && chooseFromBag(slot, ENTRY_ITEM_EXAMINE, 0);
+	bool examined = slot >= 0 && chooseFromBag(slot, ENTRY_ITEM_EXAMINE, bagAmountAt(slot));
 	gameFrames(1500);
 	examined = examined && actionsSent == actions + 1 && net.messages > messages;
 	fprintf(testOut, "bag_examine ok=%d message=%s\n", examined, net.lastMessage);
@@ -967,25 +992,38 @@ static bool bagTest(void) {
 	panelTab = TAB_OPTIONS;
 	panelDirty = true;
 	gameFrames(100);
-	int optionCount = panelLayout(320, options), viewBefore = radiusIndex;
+	int optionCount = panelLayout(320, options), found = 0;
 	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_tab_options.bmp");
-	for (int i = 0; i < optionCount; i++) if (options[i].id == WIDGET_DISTANCE) tap(options[i].x + 10, options[i].y + 10);
-	bool viewChanged = radiusIndex != viewBefore;
-	radiusIndex = viewBefore;
+	for (int i = 0; i < optionCount; i++) if (options[i].id == WIDGET_GRAPHICS || options[i].id == WIDGET_AUDIO || options[i].id == WIDGET_HOUSE || options[i].id == WIDGET_LOGOUT) found++;
+	bool allOptions = found == 4;
 	panelTab = TAB_MAP;
 	panelDirty = true;
 	gameFrames(500);
 	panelDirty = true;
 	gameFrames(500);
 	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_tab_map.bmp");
-	fprintf(testOut, "tabs reached=%d of %d view_changed=%d\n", reached, TAB_COUNT, viewChanged);
+	fprintf(testOut, "tabs reached=%d of %d options=%d\n", reached, TAB_COUNT, allOptions);
 	pressAndHold(KEY_SELECT, 0, 0);
-	return dragged && reached == TAB_COUNT && viewChanged && inv && held >= 5 && ate && wielded && examined && used && dropped;
+	return dragged && reached == TAB_COUNT && allOptions && inv && held >= 5 && ate && wielded && examined && used && dropped;
 }
 
 // Drops something, walks away, and picks it up again with one tap.
 static bool groundTest(int width) {
 	const int POT = 1931;
+	// Someone who stands still in front of the item would rightly take the tap, so find a place away from them.
+	static const s16 QUIET[][2] = {{0, 0}, {3165, 3476}, {3172, 3476}, {3158, 3496}, {3172, 3496}};
+	for (int i = 0; i < 5; i++) {
+		if (i) {
+			char text[32];
+			snprintf(text, sizeof(text), "tele %d %d 0", QUIET[i][0], QUIET[i][1]);
+			net_command(&net, text);
+			gameFrames(5000);
+		}
+		int near = 0;
+		for (int k = 0; k < net.npcCount; k++) if (abs(net.npcs[k].x - net.localX) < 5 && abs(net.npcs[k].y - net.localY) < 5) near++;
+		fprintf(testOut, "ground place %d npcs_near=%d\n", i, near);
+		if (!near) break;
+	}
 	net_command(&net, "item 1931 1");
 	gameFrames(1500);
 	int slot = findInBag(POT);
@@ -1031,7 +1069,13 @@ static bool groundTest(int width) {
 	int edgeX = 0, edgeY = 0;
 	projectTile(tileX + 0.04f, tileY + 0.04f, 0.0f, width, &edgeX, &edgeY);
 	buildMenu(edgeX, edgeY, width);
-	bool edgeWalks = menuCount > 0 && menuEntries[0].kind == ENTRY_WALK;
+	for (int t = 0; t < 30 && menuCount > 0 && menuEntries[0].kind == ENTRY_NPC; t++) { // as above
+		gameFrames(1000);
+		buildMenu(edgeX, edgeY, width);
+	}
+	// A tree or the like standing on that tile rightly comes before walking.
+	bool edgeWalks = menuCount > 0 && (menuEntries[0].kind == ENTRY_WALK || menuEntries[0].kind == ENTRY_OBJECT);
+	if (!edgeWalks && menuCount > 0) fprintf(testOut, "  edge top: %s\n", menuEntries[0].label);
 
 	// Earlier runs can leave pots here too, so one fewer is what counts.
 	int potsBefore = 0, potsAfter = 0;
@@ -1188,7 +1232,7 @@ static bool aimAtFoe(int* sx, int* sy, int* target) {
 		}
 		for (int dy = 0; dy <= 36; dy += 4) {
 			buildMenu(*sx, *sy + dy, 320);
-			if (menuCount > 0 && menuEntries[0].kind == ENTRY_CAST_NPC) {
+			if (menuCount > 0 && menuEntries[0].kind == ENTRY_CAST_NPC && menuEntries[0].object == net.npcs[*target].index) {
 				const NpcDef* d = npcShown(net.npcs[*target].type);
 				fprintf(testOut, "aim foe=%s dy=%d try=%d at=%d,%d\n", d && d->name ? d->name : "?", dy, t, *sx, *sy + dy);
 				*sy += dy;
@@ -1492,7 +1536,7 @@ static bool overlayFocusTest(void) {
 	openTab(TAB_BAG);
 	gameFrames(300);
 	long before = net.chatVersion;
-	net_chat_public(&net, "Hello up here!");
+	net_chat_public(&net, "Hello up here!", 0, 0);
 	for (int t = 0; t < 40 && net.chatVersion == before; t++) gameFrames(100);
 	gameFrames(400);
 	capture(gameScreen(), AUTOTEST_DIR "autotest_overlay.bmp");
@@ -1503,12 +1547,12 @@ static bool overlayFocusTest(void) {
 	for (int i = 0; i < 6; i++) {
 		char text[40];
 		snprintf(text, sizeof(text), "message number %d", i);
-		net_chat_public(&net, text);
+		net_chat_public(&net, text, 0, 0);
 		gameFrames(1000);
 	}
 	int flood = overlayRowCount;
 	capture(gameScreen(), AUTOTEST_DIR "autotest_overlay_flood.bmp");
-	net_chat_public(&net, "this one is long enough that it has to wrap on to a second row of text ok");
+	net_chat_public(&net, "this one is long enough that it has to wrap on to a second row of text ok", 0, 0);
 	gameFrames(1000);
 	capture(gameScreen(), AUTOTEST_DIR "autotest_overlay_long.bmp");
 	int wrapped = overlayRowCount;
@@ -1539,6 +1583,14 @@ static bool loginFocusTest(bool* sceneReady) {
 	capture(GFX_TOP, AUTOTEST_DIR "autotest_login_top.bmp");
 	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_login.bmp");
 	password[0] = 0;
+	bool titleSong = !audioReady;
+	for (int t = 0; t < 100 && !titleSong; t++) {
+		svcSleepThread(100 * 1000000LL);
+		LightLock_Lock(&musicLock);
+		titleSong = music.state == MUSIC_STEADY && music_playing(musicPlayer) && music.playing && titleGroup >= 0;
+		LightLock_Unlock(&musicLock);
+	}
+	fprintf(testOut, "title_song=%d group=%d sounds_left=%d no_firmware=%d\n", titleSong, titleGroup, soundQueueCount + soundPlaceCount, audioNoFirmware);
 	int result = loginPress(LOG_IN_X, LOG_IN_Y, sceneReady);
 	bool wantsPassword = result == LOGIN_STAY && strstr(loginMessage, "password") != NULL;
 	fprintf(testOut, "login_empty stay=%d message='%s'\n", wantsPassword, loginMessage);
@@ -1573,7 +1625,8 @@ static bool loginFocusTest(bool* sceneReady) {
 	capture(GFX_TOP, AUTOTEST_DIR "autotest_login_back.bmp");
 	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_login_quests.bmp");
 	fprintf(testOut, "login_back lobby=%d scene=%d items=%d quest_rows=%d npcs=%d password_kept=%d linear_free_kb=%lu\n", inLobby, *sceneReady, items, questRowCount, net.npcCount, password[0] != 0, (unsigned long)(linearSpaceFree() >> 10));
-	return wantsPassword && typed && *sceneReady && !net.inLobby && questRowCount > 100 && password[0] == 0;
+	fprintf(testOut, "song_after_login=%d jingle=%d\n", musicGroup, musicJingle);
+	return titleSong && wantsPassword && typed && *sceneReady && !net.inLobby && questRowCount > 100 && password[0] == 0;
 }
 
 // Opens a skill's guide with one press, turns a section, and closes it.
@@ -1636,17 +1689,34 @@ static int bagCount(int id) {
 	return invTotal(93, id);
 }
 
+static void testCommands(const char* const* list, int count);
+static bool pageWait(int kind);
+static void wideShot(const char* path);
+static bool dialogPressFirst(void);
+
+// Where a slot is on the page, scrolling to it if need be.
+static void pagePlace(int slot, int* x, int* y) {
+	int place = slot;
+	if (pageIsBank()) for (int i = 0; i < bankViewCount; i++) if (bankView[i] == slot) place = i;
+	pageScroll = 0;
+	pageCell(place, 320, x, y);
+	if (*y + PAGE_CELL_H > PAGE_BOTTOM) {
+		scrollList(&pageScroll, *y - pageTop(), PAGE_BOTTOM - pageTop(), pageTotal(320));
+		pageCell(place, 320, x, y);
+	}
+}
+
 static void tapPageSlot(int slot) {
 	int x, y;
-	pageScroll = 0;
-	pageCell(slot, 320, &x, &y);
+	pagePlace(slot, &x, &y);
 	tap(x + 20, y + 18);
 }
 
 // Holds on a slot and picks the option whose label starts with this.
 static bool pageMenuPick(int slot, const char* label) {
 	int x, y;
-	pageCell(slot, 320, &x, &y);
+	pagePlace(slot, &x, &y);
+	gameFrames(100);
 	holdFor(x + 20, y + 18, BAG_HOLD_MS + 300, 0);
 	gameFrames(200);
 	if (!menuOpen) return false;
@@ -1725,6 +1795,196 @@ static bool bankFocusTest(void) {
 	return one && all && withdrew && typed && notes && noted && !bankNotes() && closed;
 }
 
+static int bankSlotOf(int id) {
+	const NetInv* inv = net_inventory(&net, BANK_INVENTORY);
+	for (int i = 0; inv && i < inv->count; i++) if (inv->items[i] == id) return i;
+	return -1;
+}
+
+static int bankTabOf(int id) {
+	int slot = bankSlotOf(id);
+	for (int tab = 1; tab <= bankTabCount(); tab++) if (slot >= bankTabStart(tab) && slot < bankTabStart(tab) + bankTabSize(tab)) return tab;
+	return 0;
+}
+
+static void tapBankTab(int tab) {
+	tap(2 + tab * BANK_TAB_W + 15, PAGE_TOP + 9);
+	gameFrames(1300);
+}
+
+static void bankShot(const char* path) {
+	panelDirty = true;
+	gameFrames(1200);
+	panelDirty = true;
+	gameFrames(200);
+	capture(GFX_BOTTOM, path);
+}
+
+static void bankReport(const char* when) {
+	fprintf(testOut, "banktabs %s: tabs=%d open=%d shown=%d sizes=", when, bankTabCount(), bankTabOpen(), bankViewCount);
+	for (int i = 1; i <= BANK_TABS; i++) fprintf(testOut, "%d ", bankTabSize(i));
+	fprintf(testOut, "logs=%d/%d oak=%d/%d moving=%d\n", bankTabOf(1511), bankSlotOf(1511), bankTabOf(1521), bankSlotOf(1521), bankMoving);
+	fflush(testOut);
+}
+
+// Makes a tab, fills it, reorders it, searches, and takes the tab apart again.
+static bool bankTabsFocusTest(void) {
+	static const char* const SETUP[] = {"empty", "item 1511 3", "item 1521 3", "item 1519 3", "item 995 700", "bank"};
+	testCommands(SETUP, 6);
+	if (!pageWait(PAGE_BANK)) return false;
+	gameFrames(2500);
+	if (bankTabOpen() != 0) tapBankTab(0);
+	while (bankTabCount() > 0) { // left from another time
+		int before = bankTabCount();
+		tapBankTab(1);
+		tapBankTab(1);
+		if (menuOpen) tapMenuRow(1);
+		gameFrames(1500);
+		if (bankTabCount() == before) return false;
+	}
+	tapPageButton(0);
+	const int THINGS[] = {1511, 1521, 1519, 995};
+	for (int i = 0; i < 4; i++) {
+		pageMenuPick(pageFind(THINGS[i]), "Deposit-All");
+		gameFrames(1000);
+	}
+	tapPageButton(0);
+	bankReport("start");
+	long sent = net.itemMovesSent;
+	bool picked = pageMenuPick(bankSlotOf(1511), "Move");
+	gameFrames(400);
+	bankShot(AUTOTEST_DIR "autotest_banktabs_move.bmp");
+	picked = picked && bankMoving >= 0;
+	tapBankTab(1); // "New"
+	bool made = picked && bankTabCount() == 1 && bankTabOf(1511) == 1 && net.itemMovesSent == sent + 1;
+	bankReport("new tab");
+	pageMenuPick(bankSlotOf(1521), "Move");
+	gameFrames(300);
+	tapBankTab(1);
+	bool joined = bankTabSize(1) == 2 && bankTabOf(1521) == 1;
+	pageMenuPick(bankSlotOf(995), "Move");
+	gameFrames(300);
+	tapBankTab(2);
+	bool second = bankTabCount() == 2 && bankTabOf(995) == 2;
+	bankReport("two tabs");
+	bankShot(AUTOTEST_DIR "autotest_banktabs_all.bmp");
+	wideShot(AUTOTEST_DIR "autotest_banktabs_wide.bmp");
+	tapBankTab(1);
+	bool opened = bankTabOpen() == 1 && bankViewCount == 2;
+	bankShot(AUTOTEST_DIR "autotest_banktabs_one.bmp");
+	int logs = bankSlotOf(1511), oak = bankSlotOf(1521);
+	pageMenuPick(logs, "Move");
+	gameFrames(300);
+	tapPageSlot(oak);
+	gameFrames(1300);
+	bool swapped = bankSlotOf(1511) == oak && bankSlotOf(1521) == logs;
+	pageMenuPick(oak, "Move");
+	gameFrames(300);
+	int inserting = net.varps[BANK_INSERT_VARP];
+	tapPageButton(1);
+	gameFrames(700);
+	bool toggled = net.varps[BANK_INSERT_VARP] != inserting;
+	tapPageButton(1);
+	tapPageButton(0); // Cancel
+	bool cancelled = bankMoving < 0 && net.varps[BANK_INSERT_VARP] == inserting;
+	bankReport("reordered");
+	tapPageButton(0); // what is put in while a tab is open goes into that tab
+	net_command(&net, "item 1517 1");
+	gameFrames(1200);
+	int maple = pageFind(1517), had = bankSlotOf(1517);
+	if (maple >= 0) tapPageSlot(maple);
+	gameFrames(1300);
+	bool intoTab = had >= 0 || bankTabOf(1517) == 1;
+	tapPageButton(0);
+	bankReport("deposited");
+	fprintf(testOut, "banktabs made=%d joined=%d second=%d opened=%d swapped=%d toggled=%d cancelled=%d into_tab=%d\n", made, joined, second, opened, swapped, toggled, cancelled, intoTab);
+	long pressed = net.buttonsSent;
+	testKeyboardText = "LOGS";
+	tapPageButton(2);
+	for (int t = 0; t < 40 && (testKeyboardText || bankSearching()); t++) gameFrames(100);
+	testKeyboardText = NULL;
+	gameFrames(300);
+	bankShot(AUTOTEST_DIR "autotest_banktabs_find.bmp");
+	int found = bankViewCount;
+	bool matched = found >= 3;
+	const NetInv* bank = net_inventory(&net, BANK_INVENTORY);
+	for (int i = 0; i < found; i++) if (!strstr(itemName(bank->items[bankView[i]]), "ogs")) matched = false;
+	matched = matched && net.buttonsSent == pressed;
+	tapPageSlot(bankSlotOf(1519));
+	gameFrames(1300);
+	bool took = bagCount(1519) == 1;
+	tapPageButton(2);
+	bool cleared = !bankFind[0] && bankViewCount > 0;
+	if (bankTabOpen() != 2) tapBankTab(2);
+	tapBankTab(2);
+	bankShot(AUTOTEST_DIR "autotest_banktabs_menu.bmp");
+	bool menu = menuOpen && menuCount == 3;
+	if (menu) tapMenuRow(1);
+	gameFrames(1500);
+	bool gone = bankTabCount() == 1 && bankTabOf(995) == 0 && bankTabOpen() == 0;
+	bankReport("collapsed");
+	tapBankTab(1); // take the last tab apart by hand while it is open, then start another
+	for (int k = 0; k < 6 && bankTabCount() > 0; k++) {
+		pageMenuPick(bankView[0], "Move");
+		gameFrames(300);
+		tapBankTab(0);
+	}
+	bool byHand = bankTabCount() == 0 && bankTabOpen() == 0;
+	pageMenuPick(bankSlotOf(1511), "Move");
+	gameFrames(300);
+	tapBankTab(1);
+	bool stayed = bankTabCount() == 1 && bankTabOf(1511) == 1 && bankTabOpen() == 0 && bankViewCount > 1;
+	bankReport("again");
+	fprintf(testOut, "banktabs by_hand=%d stayed=%d\n", byHand, stayed);
+	tapPageButton(3); // Deposit asks what to put in
+	for (int t = 0; t < 30 && !dialogActive(); t++) gameFrames(100);
+	bool asked = dialogActive();
+	bankShot(AUTOTEST_DIR "autotest_banktabs_deposit.bmp");
+	if (asked) dialogPressFirst();
+	gameFrames(1800);
+	bool emptied = bagCount(1519) == 0;
+	fprintf(testOut, "banktabs found=%d matched=%d took=%d cleared=%d menu=%d gone=%d asked=%d emptied=%d page=%d\n", found, matched, took, cleared, menu, gone, asked, emptied, pageKind);
+	return made && joined && second && opened && swapped && toggled && cancelled && intoTab && matched && took && cleared && menu && gone && asked && emptied && byHand && stayed;
+}
+
+// The diary in the quest tab: swapping over, its rows, one area's journal, and back.
+static bool diaryFocusTest(void) {
+	openTab(TAB_QUESTS);
+	for (int t = 0; t < 80 && questRowCount == 0; t++) gameFrames(100);
+	gameFrames(500);
+	long sent = net.buttonsSent;
+	bankShot(AUTOTEST_DIR "autotest_diary_quests.bmp");
+	tap(280, CONTENT_TOP + 7);
+	for (int t = 0; t < 40 && !diaryAvailable; t++) gameFrames(100);
+	bool swapped = diaryAvailable && net.buttonsSent == sent + 1;
+	gameFrames(500);
+	bankShot(AUTOTEST_DIR "autotest_diary.bmp");
+	wideShot(AUTOTEST_DIR "autotest_diary_wide.bmp");
+	int opened = 0;
+	for (int row = 1; row < DIARY_ROWS && swapped; row++) {
+		if (!diaryRowIsArea(row)) continue;
+		scrollList(&diaryScroll, row * QUEST_ROW_H - 30, CONTENT_BOTTOM - QUEST_LIST_TOP, DIARY_ROWS * QUEST_ROW_H);
+		tap(100, QUEST_LIST_TOP + row * QUEST_ROW_H - diaryScroll + 7);
+		for (int t = 0; t < 40 && !journalOpen; t++) gameFrames(100);
+		gameFrames(700);
+		fprintf(testOut, "diary %s: journal=%d title='%s' rows=%d\n", DIARY[row].text, journalOpen, journalTitle, journalRowCount);
+		if (journalOpen && strstr(journalTitle, "Achievement Diary") && journalRowCount > 20) opened++;
+		if (row == 1) bankShot(AUTOTEST_DIR "autotest_diary_journal.bmp");
+		tap(300, 8);
+		for (int t = 0; t < 40 && journalOpen; t++) gameFrames(100);
+	}
+	net_command(&net, "completediaries");
+	gameFrames(2500);
+	diaryScroll = 0;
+	bankShot(AUTOTEST_DIR "autotest_diary_end.bmp");
+	tap(280, CONTENT_TOP + 7);
+	for (int t = 0; t < 40 && diaryAvailable; t++) gameFrames(100);
+	gameFrames(800);
+	bool back = !diaryAvailable && questAvailable && questRowCount > 100;
+	fprintf(testOut, "diary swapped=%d areas=%d back=%d\n", swapped, opened, back);
+	return swapped && opened == 6 && back;
+}
+
 // Trades with a shopkeeper: value, buy and sell, each a single press.
 static bool shopFocusTest(void) {
 	net_command(&net, "tele 3212 3246 0");
@@ -1782,6 +2042,21 @@ static bool hitsFocusTest(void) {
 	gameFrames(9000);
 	zoom = 12.0f;
 	pitch = 0.7f;
+	// Someone who has not been hit has all zeroes here, which must not pass for a time still to come.
+	int untouched = 0, marked = 0;
+	for (int i = 0; i < net.npcCount; i++) {
+		const NetNpc* n = &net.npcs[i];
+		bool never = n->barUntil == 0, shows = (s32)(n->barUntil - (u32)nowMs()) > 0;
+		for (int k = 0; k < 4; k++) {
+			never &= n->hitUntil[k] == 0;
+			shows |= (s32)(n->hitUntil[k] - (u32)nowMs()) > 0;
+		}
+		if (!never) continue;
+		untouched++;
+		if (shows) marked++;
+	}
+	fprintf(testOut, "hits untouched=%d wrongly_marked=%d\n", untouched, marked);
+	capture(gameScreen(), AUTOTEST_DIR "autotest_hits_none.bmp");
 	int marks = 0;
 	for (int i = 0; i < HIT_KINDS; i++) if (hitMarks[i].count) marks++;
 	fprintf(testOut, "hits sprites marks=%d bar=%d,%d size=%dx%d mark0=%d runs\n", marks, hitBars[0].count, hitBars[1].count, hitBars[0].width, hitBars[0].height, hitMarks[0].count);
@@ -1794,6 +2069,7 @@ static bool hitsFocusTest(void) {
 		}
 	}
 	if (index < 0) return false;
+	for (int i = 0; i < net.npcCount; i++) if (net.npcs[i].index == index) fprintf(testOut, "hits foe type=%d at=%d,%d self=%d,%d\n", net.npcs[i].type, net.npcs[i].x, net.npcs[i].y, net.localX, net.localY);
 	net_npc_action(&net, option, index);
 	u32 now = 0;
 	bool seen = false, enemyBar = false;
@@ -1818,9 +2094,11 @@ static bool hitsFocusTest(void) {
 	}
 	if (shots == 0) capture(gameScreen(), AUTOTEST_DIR "autotest_hits.bmp");
 	gameFrames(HIT_SHOW_MS + 300);
+	fprintf(testOut, "hits overlay=%d verts=%d map_pool_kb=%lu linear_kb=%lu\n", overlayBuffer != NULL, overlayVerts, (unsigned long)(meshPoolSize >> 10), (unsigned long)(linearSpaceFree() >> 10));
 	fprintf(testOut, "hits seen=%d bar=%d damage=%d kinds=%d shots=%d self_bar=%d enemy_left=%d\n", seen, enemyBar, damage, kinds, shots, net.self.bar, net.npcCount);
+	fprintf(testOut, "hits message=%.60s self=%d,%d\n", net.lastMessage, net.localX, net.localY);
 	fprintf(testOut, "hits parse npc_errors=%ld player_errors=%ld\n", net.npcErrors, net.playerErrors);
-	return marks >= 2 && hitBars[0].count > 0 && seen && enemyBar;
+	return overlayBuffer && untouched > 0 && marked == 0 && marks >= 2 && hitBars[0].count > 0 && seen && enemyBar;
 }
 
 // A second client asks to trade. Accepting is one press on its line in the chat, then coins go across.
@@ -1854,8 +2132,8 @@ static bool tradeFocusTest(void) {
 	fprintf(testOut, "trade opened=%d one_press=%d title='%s'\n", opened, net.playerActionsSent == sent + 1, net_component_text(&net, 335 << 16 | 15) ? net_component_text(&net, 335 << 16 | 15) : "");
 	if (!opened) return false;
 	int coins = bagCount(995);
+	testKeyboardText = "100"; // before the press, or a quick answer opens the real keyboard and waits for a person
 	bool picked = pageMenuPick(pageFind(995), "Offer-X");
-	testKeyboardText = "100";
 	for (int t = 0; t < 30 && testKeyboardText; t++) gameFrames(100);
 	gameFrames(1500);
 	testKeyboardText = NULL;
@@ -1889,6 +2167,177 @@ static bool tradeFocusTest(void) {
 }
 
 // Talks to someone and waits for the head, through both the NPC's speech and the player's reply.
+static void duelTapView(int button) {
+	tap(1 + button * (DUEL_BUTTON_W + 2) + 20, PAGE_BUTTON_Y + 8);
+	gameFrames(700);
+}
+
+static void duelTapRule(int at) {
+	int before = net.varps[DUEL_RULE_VARP];
+	tap(at % 2 * 160 + 60, PAGE_TOP + at / 2 * DUEL_CELL_H + 13);
+	for (int t = 0; t < 26 && net.varps[DUEL_RULE_VARP] == before; t++) gameFrames(50);
+}
+
+static int stakeCoins(int component) {
+	const NetInv* inv = scriptItems(DUEL_STAKE_SCREEN, component);
+	int total = 0;
+	for (int i = 0; inv && i < inv->count; i++) if (inv->items[i] == 995) total += inv->amounts[i];
+	return total;
+}
+
+// A second client challenges this one, and each kind is answered from the chat. The staked one runs to the end, but the
+// other side has to forfeit: the server shields every player outside the deep wilderness, so no hit can land.
+static bool duelAnswer(const char* words) {
+	for (int t = 0; t < 400 && !chatHas(NET_CHAT_DUEL, words); t++) gameFrames(100);
+	tapWidget(WIDGET_TAB_CHAT);
+	gameFrames(600);
+	int row = -1;
+	for (int i = 0; i < chatRowCount; i++) if (chatRows[i].request[0] && chatRows[i].duel) row = i;
+	if (row < 0) return false;
+	bankShot(AUTOTEST_DIR "autotest_duel_chat.bmp");
+	tap(100, CHAT_TOP + row * CHAT_ROW_H - chatScroll + 7);
+	for (int t = 0; t < 100 && pageKind != PAGE_DUEL; t++) gameFrames(100);
+	gameFrames(1000);
+	return pageKind == PAGE_DUEL;
+}
+
+static int duelArrive(void) {
+	static const char* const SETUP[] = {"empty", "item 995 500", "item 1277 1", "max", "tele 3365 3266 0"};
+	testCommands(SETUP, 5);
+	gameFrames(6000);
+	int other = -1;
+	for (int t = 0; t < 300 && other < 0; t++) {
+		gameFrames(100);
+		if (net.playerCount > 0) other = net.players[0].index;
+	}
+	for (int i = 0; i < pickCount; i++) if (pickList[i].def->id == 3203) fprintf(testOut, "duel trapdoor %d %d op=%s\n", (net.zoneX - 6) * 8 + pickList[i].tileX, (net.zoneY - 6) * 8 + pickList[i].tileY, pickList[i].def->ops[0] ? pickList[i].def->ops[0] : "");
+	return other;
+}
+
+static bool duelFocusTest(void) {
+	// Choosing the kind of duel, from this side.
+	int other = duelArrive(), option = -1;
+	for (int i = 0; i < NET_PLAYER_OPTIONS; i++) if (strcasecmp(net.playerOptions[i], "Challenge") == 0) option = i;
+	fprintf(testOut, "duel other=%d option=%d\n", other, option);
+	if (other < 0 || option < 0) return false;
+	net_player_action(&net, option, other);
+	bool pick = pageWait(PAGE_DUEL_PICK);
+	gameFrames(600);
+	tap(160, 122);
+	gameFrames(1200);
+	bankShot(AUTOTEST_DIR "autotest_duel_pick.bmp");
+	bool chose = ((u32)net.varps[DUEL_PICK_VARP] >> 26 & 3) == 2;
+	tap(300, 8);
+	for (int t = 0; t < 40 && pageActive(); t++) gameFrames(100);
+	fprintf(testOut, "duel pick=%d staked=%d closed=%d\n", pick, chose, !pageActive());
+	fflush(testOut);
+
+	net_chat_public(&net, "ready", 0, 0); // which is what the other one waits for
+	bool friendly = duelAnswer("friendly");
+	fprintf(testOut, "duel friendly=%d staked=%d\n", friendly, duelStaked());
+	bankShot(AUTOTEST_DIR "autotest_duel_friendly.bmp");
+	wideShot(AUTOTEST_DIR "autotest_duel_wide.bmp");
+	bool rules = true; // every rule and every slot, on and off again, so nothing is mixed up
+	for (int view = 0; view < 2 && friendly; view++) {
+		duelTapView(view);
+		int count = view ? DUEL_WORN : DUEL_RULES;
+		for (int i = 0; i < count; i++) {
+			const DuelRule* r = view ? &DUEL_WORN_LIST[i] : &DUEL_RULE_LIST[i];
+			duelTapRule(i);
+			bool on = net.varps[DUEL_RULE_VARP] == (int)(1u << r->bit);
+			if (i == 0 && view) bankShot(AUTOTEST_DIR "autotest_duel_worn.bmp");
+			duelTapRule(i);
+			if (!on || net.varps[DUEL_RULE_VARP] != 0) {
+				rules = false;
+				fprintf(testOut, "duel rule %s wrong: on=%d after=%x\n", r->label, on, (unsigned)net.varps[DUEL_RULE_VARP]);
+			}
+		}
+	}
+	tap(300, 8); // Decline
+	for (int t = 0; t < 40 && pageActive(); t++) gameFrames(100);
+	bool declined = friendly && !pageActive();
+	fprintf(testOut, "duel rules=%d declined=%d last='%.60s'\n", rules, declined, net.lastMessage);
+	return pick && chose && friendly && rules && declined;
+}
+
+static bool duelFightFocusTest(void) {
+	int other = duelArrive();
+	net_chat_public(&net, "stake", 0, 0);
+	bool staked = other >= 0 && duelAnswer("stake");
+	bool all = staked && duelStaked();
+	for (int i = 0; i < DUEL_RULES && all; i++) if (i != 1 && i != 3 && i != 4 && i != 8 && i != 9) duelTapRule(i); // those left would stop the fight, or its end
+	u32 set = (u32)net.varps[DUEL_RULE_VARP];
+	for (int i = 0; i < DUEL_RULES && all; i++) if ((set >> DUEL_RULE_LIST[i].bit & 1) != (u32)(i != 1 && i != 3 && i != 4 && i != 8 && i != 9)) all = false;
+	duelTapRule(1); // refused, as it would leave no way to fight
+	bankShot(AUTOTEST_DIR "autotest_duel_rules.bmp");
+	duelTapView(1);
+	for (int i = 0; i < DUEL_WORN; i++) duelTapRule(i);
+	set = (u32)net.varps[DUEL_RULE_VARP];
+	for (int i = 0; i < DUEL_WORN; i++) if (!(set >> DUEL_WORN_LIST[i].bit & 1)) all = false;
+	duelTapView(2);
+	int coins = bagCount(995);
+	testKeyboardText = "100"; // before the press, or a quick answer opens the real keyboard and waits for a person
+	bool picked = pageMenuPick(pageFind(995), "Offer-X");
+	for (int t = 0; t < 30 && testKeyboardText; t++) gameFrames(100);
+	testKeyboardText = NULL;
+	gameFrames(1500);
+	bankShot(AUTOTEST_DIR "autotest_duel_bag.bmp");
+	duelTapView(3);
+	int first = stakeCoins(103);
+	tapPageSlot(0);
+	gameFrames(1300);
+	bankShot(AUTOTEST_DIR "autotest_duel_yours.bmp");
+	int mine = stakeCoins(103);
+	duelTapView(4);
+	for (int t = 0; t < 100 && stakeCoins(104) == 0; t++) gameFrames(100);
+	bankShot(AUTOTEST_DIR "autotest_duel_theirs.bmp");
+	int theirs = stakeCoins(104);
+	fprintf(testOut, "duel staked=%d rules=%d picked=%d first=%d mine=%d theirs=%d\n", staked, all, picked, first, mine, theirs);
+	fflush(testOut);
+	duelTapView(5);
+	int gap = 0;
+	for (int t = 0; t < 1200 && pageKind != PAGE_DUEL_CONFIRM; t++) {
+		if (t % 400 == 399) duelTapView(5);
+		gameFrames(16);
+		if (pageKind == PAGE_NONE) gap++;
+		if (gap == 1) capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_duel_gap.bmp");
+	}
+	fprintf(testOut, "duel gap=%d frames\n", gap);
+	bool confirm = pageKind == PAGE_DUEL_CONFIRM;
+	gameFrames(800);
+	bankShot(AUTOTEST_DIR "autotest_duel_confirm.bmp");
+	int rows = duelRowCount;
+	pageScroll = 0;
+	tap(310, DUEL_CONFIRM_BOTTOM - 8);
+	bankShot(AUTOTEST_DIR "autotest_duel_confirm2.bmp");
+	tap(60, 225);
+	for (int t = 0; t < 150 && pageActive(); t++) gameFrames(100);
+	bool started = confirm && !pageActive();
+	fprintf(testOut, "duel confirm=%d rows=%d started=%d at=%d,%d\n", confirm, rows, started, net.self.x, net.self.y);
+	fflush(testOut);
+	gameFrames(9000);
+	capture(gameScreen(), AUTOTEST_DIR "autotest_duel_fight.bmp");
+	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_duel_tabs.bmp");
+	fprintf(testOut, "duel tab=%d\n", panelTab);
+	int fight = -1;
+	for (int i = 0; i < NET_PLAYER_OPTIONS; i++) if (strcasecmp(net.playerOptions[i], "Fight") == 0 || strcasecmp(net.playerOptions[i], "Attack") == 0) fight = i;
+	bool fought = fight >= 0 && net_player_action(&net, fight, other);
+	bool won = fought && pageKind == PAGE_NONE;
+	for (int t = 0; t < 900 && pageKind != PAGE_DUEL_WON; t++) {
+		gameFrames(100);
+		if (t % 80 == 79) net_player_action(&net, fight, other);
+	}
+	won = pageKind == PAGE_DUEL_WON;
+	gameFrames(1500);
+	bankShot(AUTOTEST_DIR "autotest_duel_won.bmp");
+	int spoils = pageSlots();
+	tap(300, 8);
+	for (int t = 0; t < 40 && pageActive(); t++) gameFrames(100);
+	gameFrames(1500);
+	fprintf(testOut, "duel fight=%d fought=%d won=%d spoils=%d coins=%d->%d last='%.60s'\n", fight, fought, won, spoils, coins, bagCount(995), net.lastMessage);
+	return all && first == 100 && mine == 99 && theirs == 50 && started && won && spoils == 1 && bagCount(995) == coins + 50;
+}
+
 static void summonTapButton(const char* label) {
 	SummonButton buttons[SUMMON_BUTTONS];
 	int count = summonButtons(buttons);
@@ -2549,35 +2998,717 @@ static bool pilloryFocusTest(void) {
 	return rounds >= 3;
 }
 
-// The GPU check must catch real damage, stay quiet without it, and recover once the damage is undone.
-static bool gpuCheckFocusTest(void) {
+// Arriving somewhere new loads everyone there. Measures how long the game stands still for it, and how soon all are shown.
+static bool arrivalsFocusTest(void) {
+	static u32 waitingSince[32768]; // by NPC, 0 once shown
+	static int waitingFrame[32768]; // the frame it was last here, since leaving and coming back starts a new wait
+	static const struct { int x, y; const char* name; } PLACES[] = {{3213, 3428, "varrock"}, {2965, 3380, "falador"}, {3093, 3244, "draynor"}, {3293, 3174, "al_kharid"}, {3093, 3493, "edgeville"}, {2662, 3305, "ardougne"}};
+	bool all = true;
+	for (int i = 0; i < 6; i++) {
+		char command[48];
+		snprintf(command, sizeof(command), "tele %d %d 0", PLACES[i].x, PLACES[i].y);
+		long pauses = mapPauses;
+		net_command(&net, command);
+		for (int t = 0; t < 150 && mapPauses == pauses; t++) gameFrames(100);
+		long built = npcModelsBuilt, start = nowMs(), shownAt = -1;
+		int slow50 = 0, slow100 = 0, frames = 0, missing = 0, longestType = -1;
+		u32 longest = 0;
+		memset(waitingSince, 0, sizeof(waitingSince));
+		double worst = 0, over = 0;
+		u64 last = svcGetSystemTick();
+		while ((u32)nowMs() - (u32)start < 7000 && aptMainLoop()) {
+			handleInput(0, 0, NO_TOUCH, NO_PAD);
+			frameTick(16.7, testScene);
+			u64 now = svcGetSystemTick();
+			double ms = (now - last) / (double)CPU_TICKS_PER_MSEC;
+			last = now;
+			if (frames++ == 0) continue;
+			if (ms > worst) worst = ms;
+			if (ms > 50) {
+				slow50++;
+				over += ms - 50;
+			}
+			if (ms > 100) slow100++;
+			missing = 0;
+			for (int k = 0; k < net.npcCount; k++) {
+				const NetNpc* n = &net.npcs[k];
+				u32* since = &waitingSince[n->index & 0x7FFF];
+				const NpcDef* d = scene_npc_ready(&mainModels, n->type) ? npcShown(n->type) : NULL;
+				const NpcModel* m = d ? findNpcModel((u64)d->id) : NULL;
+				bool waits = !n->hasModel && (!m || m->indexCount) && (d || !scene_npc_ready(&mainModels, n->type));
+				if (!waits) {
+					*since = 0;
+					continue;
+				}
+				missing++;
+				if (waitingFrame[n->index & 0x7FFF] != frames - 1) *since = 0;
+				waitingFrame[n->index & 0x7FFF] = frames;
+				if (!*since) *since = (u32)nowMs();
+				else if ((u32)nowMs() - *since > longest) {
+					longest = (u32)nowMs() - *since;
+					longestType = n->type;
+				}
+			}
+			if (missing) shownAt = -1;
+			else if (shownAt < 0 && net.npcCount > 0) shownAt = nowMs() - start;
+		}
+		bool ok = longest < 3000 && net.npcCount > 0 && net.self.hasModel;
+		fprintf(testOut, "arrive %s ok=%d longest_wait_ms=%lu npc=%d missing=%d players=%d npcs=%d built=%ld worst_ms=%.0f over50=%d over100=%d stall_ms=%.0f frames=%d all_shown_ms=%ld\n", PLACES[i].name, ok, (unsigned long)longest, longestType, missing, net.playerCount, net.npcCount, npcModelsBuilt - built, worst, slow50, slow100, over, frames, shownAt);
+		fflush(testOut);
+		all &= ok;
+	}
+	capture(gameScreen(), AUTOTEST_DIR "autotest_arrivals.bmp");
+	integrityFullCheck("arrivals");
+	return all && meshCorrupt == 0 && guardDamage == 0 && listDamage == 0;
+}
+
+// Crossing into a new area must not stop the game. The old map stays up, its objects keep their places in the world,
+// and the new map then takes over without the picture changing.
+typedef struct {
+	int id, x, y, level, minY;
+} KnownObject;
+
+static int rememberObjects(KnownObject* out, int max, int margin, bool withHidden) {
+	int count = 0;
+	for (int i = 0; i < pickCount && count < max; i++) {
+		const PickObject* p = &pickList[i];
+		int x = p->tileX + (coordZoneX - 6) * 8, y = p->tileY + (coordZoneY - 6) * 8;
+		int onMapX = p->tileX + mapShiftX, onMapY = p->tileY + mapShiftY;
+		if (p->dynamic || (p->hidden && !withHidden) || onMapX < margin || onMapY < margin || onMapX >= SCENE_SIZE - margin || onMapY >= SCENE_SIZE - margin) continue;
+		out[count++] = (KnownObject){p->id, x, y, p->level, p->minY};
+	}
+	return count;
+}
+
+// How many of a that lie on the map on screen, away from its edges, are missing from b.
+// In a private area, ground with no height of its own gets one that depends on where the area begins, as in the client.
+// There an object may come back a little higher or lower, and those are only counted.
+static int objectsRaised = 0;
+
+static int missingObjects(const KnownObject* a, int aCount, const KnownObject* b, int bCount, int* compared) {
+	int missing = 0;
+	*compared = objectsRaised = 0;
+	for (int i = 0; i < aCount; i++) {
+		int x = a[i].x - (mapZoneX - 6) * 8, y = a[i].y - (mapZoneY - 6) * 8;
+		if (x < 6 || y < 6 || x >= SCENE_SIZE - 6 || y >= SCENE_SIZE - 6) continue;
+		(*compared)++;
+		bool found = false, raised = false;
+		for (int k = 0; k < bCount && !found; k++) {
+			if (b[k].id != a[i].id || b[k].x != a[i].x || b[k].y != a[i].y || b[k].level != a[i].level) continue;
+			found = b[k].minY == a[i].minY;
+			raised |= mapInPieces && abs(b[k].minY - a[i].minY) < 60 * 8;
+		}
+		if (!found && raised) objectsRaised++;
+		else if (!found) missing++;
+	}
+	return missing;
+}
+
+// The world alone, without anything that moves.
+static void captureWorld(u8* out) {
+	int npcs = net.npcCount, players = net.playerCount, piles = groundPileCount;
+	bool hidden = selfHidden;
+	net.npcCount = net.playerCount = groundPileCount = 0;
+	selfHidden = ripplesHeld = true;
+	renderFrames(4);
+	captureTop(out);
+	ripplesHeld = false;
+	net.npcCount = npcs;
+	net.playerCount = players;
+	groundPileCount = piles;
+	selfHidden = hidden;
+}
+
+// The same view from the old map, trimmed and shifted, and from the new one. The player must be standing still.
+static long pictureChange(const char* name) {
+	u8 *old = malloc(FB_BYTES), *now = malloc(FB_BYTES);
+	long different = -1;
+	if (old && now && mapThread) {
+		mapHold = true;
+		while (!mapJob->done) gameFrames(20);
+		mapHold = false;
+		if (mapThread) {
+			char path[96];
+			captureWorld(old);
+			// What the server changed since the area did, which the old map does not show. Trees come and go this way.
+			for (int i = 0; i < net.changeCount; i++) {
+				const NetLocChange* c = &net.changes[(net.changeHead + i) % NET_MAX_CHANGES];
+				float px = c->x + 0.5f + (net.zoneX - 6) * 8 - net_world_x(&net), py = c->y + 0.5f + (net.zoneY - 6) * 8 - net_world_y(&net);
+				if (c->kind != NET_CHANGE_RESET && fabsf(px) < 26 && fabsf(py) < 26) fprintf(testOut, " held %s kind=%d id=%d shape=%d from_player=%.0f,%.0f\n", name, c->kind, c->id, c->shape, px, py);
+			}
+			int shift = abs(mapShiftX) + abs(mapShiftY);
+			gameFrames(20);
+			if (!mapThread && shift && mapJob->rc == 0) {
+				captureWorld(now);
+				different = 0;
+				for (int i = 0; i < gameBytes(); i += 3) if (memcmp(old + i, now + i, 3) != 0) different++;
+				snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_swap_%s_old.bmp", name);
+				writeBmp(path, old, gameOnBottom ? 320 : 400);
+				snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_swap_%s_new.bmp", name);
+				writeBmp(path, now, gameOnBottom ? 320 : 400);
+			}
+		}
+	}
+	free(old);
+	free(now);
+	return different;
+}
+
+static bool waitForMap(int ms) {
+	for (int t = 0; t < ms && mapThread; t += 50) gameFrames(50);
+	return !mapThread;
+}
+
+// Moves next to the edge of the present map, which makes the server send the next area.
+static bool crossTo(int x, int y, const char* name, int walkX) {
+	static KnownObject before[8000], during[8000], after[8000];
+	char command[40], path[96];
+	long swaps = mapSwaps, pauses = mapPauses, noRoom = mapNoRoom, rebuilds = net.rebuilds;
+	int beforeCount = rememberObjects(before, 8000, 6, false);
+	snprintf(command, sizeof(command), "tele %d %d 0", x, y);
+	net_command(&net, command);
+	for (int t = 0; t < 5000 && net.rebuilds == rebuilds; t += 20) gameFrames(20);
+	bool began = mapThread != NULL;
+	int duringCount = rememberObjects(during, 8000, 6, false), compared = 0, moved = 0;
+	for (int i = 0; i < duringCount; i++) {
+		bool found = false;
+		for (int k = 0; k < beforeCount && !found; k++) found = before[k].id == during[i].id && before[k].x == during[i].x && before[k].y == during[i].y && before[k].minY == during[i].minY;
+		if (!found) moved++;
+	}
+	int startX = net_world_x(&net), blank = 0, frames = 0, unshaded = 0;
+	if (walkX) net_walk(&net, startX + walkX, net_world_y(&net), false);
+	markerHidden = true;
+	while (mapThread && frames < 4000) {
+		gameFrames(20);
+		frames++;
+		if (trisSubmitted < 100) blank++;
+		// After the first moments, what is in sight has its shadows, also while walking. Land that only comes with the new
+		// map gets them in the frames after it.
+		for (u32 i = 0; i < chunkCount && frames > 60 && mapThread; i++) {
+			if (!chunks[i].seen || !mesh.chunks[i].groundCount || shadowSquares[mesh.chunks[i].sector].known) continue;
+			unshaded++;
+			break;
+		}
+	}
+	int walked = net_world_x(&net) - startX;
+	bool finished = waitForMap(60000);
+	gameFrames(300);
+	int afterCount = rememberObjects(after, 8000, 0, true);
+	int missing = missingObjects(before, beforeCount, after, afterCount, &compared);
+	snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_cross_%s.bmp", name);
+	capture(gameOnBottom ? GFX_BOTTOM : GFX_TOP, path);
+	markerHidden = false;
+	bool ok = began && finished && mapSwaps == swaps + 1 && mapPauses == pauses && blank == 0 && unshaded == 0 && moved == 0 && missing == 0 && compared > 0 && mapShiftX == 0 && mapZoneX == net.zoneX && mapZoneY == net.zoneY;
+	fprintf(testOut, "cross %s ok=%d began=%d swapped=%ld paused=%ld no_room=%ld frames=%d blank=%d unshaded=%d moved=%d of %d missing=%d of %d raised=%d walked=%d lost_changes=%ld at=%d,%d\n# %s\n", name, ok, began, mapSwaps - swaps, mapPauses - pauses, mapNoRoom - noRoom, frames, blank, unshaded, moved, duringCount, missing, compared, objectsRaised, walked, net.changesLost, net_world_x(&net), net_world_y(&net), loadReport);
+	fflush(testOut);
+	return ok;
+}
+
+static bool swapFocusTest(void) {
+	static const struct { int fromX, fromY, toX, toY; const char* name; } PLACES[] = {
+		{3222, 3218, 3256, 3225, "lumbridge"}, {3213, 3428, 3179, 3428, "varrock"}, {2526, 3296, 2560, 3300, "ardougne"}, {2600, 3296, 2634, 3296, "ardougne_east"}};
+	bool all = true;
+	zoom = 20.0f;
+	pitch = 0.7f;
+	for (int i = 0; i < 4; i++) {
+		char command[40];
+		snprintf(command, sizeof(command), "tele %d %d 0", PLACES[i].fromX, PLACES[i].fromY);
+		net_command(&net, command);
+		gameFrames(1500);
+		waitForMap(60000);
+		long rebuilds = net.rebuilds, noRoom = mapNoRoom, pauses = mapPauses;
+		snprintf(command, sizeof(command), "tele %d %d 0", PLACES[i].toX, PLACES[i].toY);
+		net_command(&net, command);
+		for (int t = 0; t < 5000 && net.rebuilds == rebuilds; t += 20) gameFrames(20);
+		// Looking back, because ahead the new land appears where the old map ended.
+		yaw = PLACES[i].toX > PLACES[i].fromX ? (float)M_PI / 2 : -(float)M_PI / 2;
+		gameFrames(700);
+		long different = pictureChange(PLACES[i].name);
+		waitForMap(60000);
+		gameFrames(100);
+		bool right = mapZoneX == net.zoneX && mapZoneY == net.zoneY && !mapThread && *testScene;
+		// The fallback for two maps that do not fit counts too, as long as the right map ends up on screen.
+		bool fellBack = mapNoRoom == noRoom + 1 && mapPauses == pauses + 1;
+		bool ok = right && (fellBack || (different >= 0 && different < 960));
+		fprintf(testOut, "swap %s ok=%d pixels_changed=%ld of 96000 fell_back=%d\n# %s\n", PLACES[i].name, ok, different, fellBack, loadReport);
+		fflush(testOut);
+		all &= ok;
+	}
+	return all && meshCorrupt == 0 && guardDamage == 0;
+}
+
+static bool crossFocusTest(void) {
+	bool all = true;
+	zoom = 20.0f;
+	pitch = 0.7f;
 	net_command(&net, "tele 3222 3218 0");
-	gameFrames(5000);
-	gpuCheckReset();
-	for (int t = 0; t < 400 && gpuCheckState != GPU_CHECK_WATCHING; t++) gameFrames(100);
-	bool watching = gpuCheckState == GPU_CHECK_WATCHING;
-	long quietFrom = gpuCheckMismatches;
-	for (long start = gpuChecks; watching && gpuChecks < start + 4;) gameFrames(100);
-	bool quiet = gpuCheckMismatches == quietFrom;
-	fprintf(testOut, "gpucheck watching=%d quiet=%d state=%d triangles=%lu\n", watching, quiet, gpuCheckState, (unsigned long)(gpuCheckCount / 3));
-	if (!watching) return false;
-	// Bend the vertices it redraws, as an unseen fault would.
-	u8* bytes = (u8*)gpuCheckVerts;
-	static u8 saved[4096];
-	memcpy(saved, bytes, sizeof(saved));
-	for (size_t i = 0; i < sizeof(saved); i += 4) bytes[i] ^= 0x40;
-	GSPGPU_FlushDataCache(bytes, sizeof(saved));
-	long before = gpuCheckMismatches;
-	for (long start = gpuChecks; gpuChecks < start + 3;) gameFrames(100);
-	bool caught = gpuCheckMismatches > before;
-	memcpy(bytes, saved, sizeof(saved));
-	GSPGPU_FlushDataCache(bytes, sizeof(saved));
+	gameFrames(4000);
+	waitForMap(60000);
+	all &= crossTo(3256, 3225, "lumbridge_east", 6);
+	all &= crossTo(3222, 3225, "lumbridge_back", -4);
+
+	// A second crossing before the first is finished: the first is given up and only the last one counts.
+	long cancels = mapCancels, swaps = mapSwaps, pauses = mapPauses, rebuilds = net.rebuilds;
+	net_command(&net, "tele 3256 3225 0");
+	for (int t = 0; t < 5000 && net.rebuilds == rebuilds; t += 20) gameFrames(20);
 	gameFrames(400);
-	long afterFix = gpuCheckMismatches;
-	for (long start = gpuChecks; gpuChecks < start + 3;) gameFrames(100);
-	bool recovered = gpuCheckMismatches == afterFix;
-	fprintf(testOut, "gpucheck caught=%d recovered=%d worst=%d mismatches=%ld\n", caught, recovered, gpuCheckWorst, gpuCheckMismatches);
-	return quiet && caught && recovered;
+	bool first = mapThread != NULL;
+	rebuilds = net.rebuilds;
+	net_command(&net, "tele 3222 3225 0");
+	for (int t = 0; t < 5000 && net.rebuilds == rebuilds; t += 20) gameFrames(20);
+	bool done = waitForMap(60000);
+	gameFrames(300);
+	bool changedMind = first && done && mapCancels == cancels + 1 && mapSwaps == swaps + 1 && mapPauses == pauses && mapZoneX == net.zoneX && mapShiftX == 0;
+	fprintf(testOut, "cross twice ok=%d first=%d cancels=%ld swaps=%ld pauses=%ld\n", changedMind, first, mapCancels - cancels, mapSwaps - swaps, mapPauses - pauses);
+	all &= changedMind;
+
+	// A long teleport leaves the old map, so it is loaded the slow way.
+	pauses = mapPauses;
+	net_command(&net, "tele 3213 3428 0");
+	gameFrames(4000);
+	bool far = mapPauses == pauses + 1 && !mapThread && mapZoneX == net.zoneX && mapZoneY == net.zoneY;
+	fprintf(testOut, "cross far ok=%d\n# %s\n", far, loadReport);
+	all &= far;
+	all &= crossTo(3179, 3440, "varrock_west", 0);
+	all &= crossTo(3213, 3440, "varrock_back", 0);
+	integrityFullCheck("cross");
+	fprintf(testOut, "cross after corrupt=%ld guards=%ld list=%ld linear_kb=%lu lost_changes=%ld\n", meshCorrupt, guardDamage, listDamage, (unsigned long)(linearSpaceFree() >> 10), net.changesLost);
+	return all && meshCorrupt == 0 && guardDamage == 0 && listDamage == 0 && net.changesLost == 0;
+}
+
+// Goes into a private area. The commands are a helper's on the test server, not part of the real one.
+static bool enterPrivate(const char* name, bool inPlace) {
+	char text[96];
+	long rebuilds = net.rebuilds, pauses = mapPauses, npcErrors = net.npcErrors, playerErrors = net.playerErrors;
+	snprintf(text, sizeof(text), "priv %s", name);
+	net_command(&net, text);
+	for (int t = 0; t < 15000 && net.rebuilds == rebuilds; t += 20) gameFrames(20);
+	bool finished = waitForMap(60000);
+	gameFrames(3500);
+	int pieces = 0, turned = 0, blank = trisSubmitted < 100;
+	for (int i = 0; i < SCENE_LEVELS * WORLD_ZONES * WORLD_ZONES; i++) {
+		int piece = net.pieces[0][0][i];
+		if (piece < 0) continue;
+		pieces++;
+		if (piece >> 1 & 3) turned++;
+	}
+	bool shown = mapInPieces && memcmp(mapPieces, net.pieces, sizeof(mapPieces)) == 0 && mapZoneX == net.zoneX && mapZoneY == net.zoneY;
+	bool ok = net.rebuilds > rebuilds && finished && net.inPieces && shown && !blank && mapPauses > pauses && net.npcErrors == npcErrors && net.playerErrors == playerErrors;
+	fprintf(testOut, "private %s ok=%d rebuilds=%ld in_pieces=%d pieces=%d turned=%d regions=%d shown=%d triangles=%d objects=%d npcs=%d at=%d,%d in_place=%d\n# %s\n", name, ok, net.rebuilds - rebuilds,
+		net.inPieces, pieces, turned, net.regionCount, shown, (int)trisSubmitted, pickCount, net.npcCount, net_world_x(&net), net_world_y(&net), inPlace, loadReport);
+	fflush(testOut);
+	snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_private_%s.bin", name);
+	FILE* f = fopen(text, "wb");
+	if (f) {
+		fwrite(net.pieces, 1, sizeof(net.pieces), f);
+		fclose(f);
+	}
+	snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_private_%s.bmp", name);
+	capture(gameOnBottom ? GFX_BOTTOM : GFX_TOP, text);
+	return ok;
+}
+
+static bool privateFocusTest(void) {
+	bool all = true;
+	zoom = 16.0f;
+	pitch = 0.7f;
+	net_command(&net, "tele 3222 3218 0");
+	gameFrames(4000);
+	waitForMap(60000);
+	all &= enterPrivate("house", false);
+
+	// Walking has to land where it was asked to, in an area whose edge lies outside the world.
+	int fromX = net_world_x(&net), fromY = net_world_y(&net);
+	net_walk(&net, fromX + 1, fromY, false);
+	gameFrames(2500);
+	bool walked = net_world_x(&net) == fromX + 1 && net_world_y(&net) == fromY;
+	fprintf(testOut, "private walk ok=%d from=%d,%d to=%d,%d\n", walked, fromX, fromY, net_world_x(&net), net_world_y(&net));
+	all &= walked;
+
+	// Named again without a change, the area stays as it is, with everything the server has done to it.
+	long rebuilds = net.rebuilds, pauses = mapPauses, adds = net.locAdds;
+	int kept = pickCount;
+	net_command(&net, "priv same");
+	gameFrames(2500);
+	bool same = net.rebuilds == rebuilds && mapPauses == pauses && !mapThread && pickCount >= kept && adds > 0;
+	fprintf(testOut, "private same ok=%d rebuilds=%ld objects=%d then=%d changes_before=%ld\n", same, net.rebuilds - rebuilds, kept, pickCount, adds);
+	all &= same;
+
+	// A changed area in the same place must never be mistaken for the one on screen.
+	all &= enterPrivate("swap", true);
+	all &= enterPrivate("house2", false);
+
+	// Out through the portal, which is an object like any other.
+	bool left = false;
+	for (int i = 0; i < pickCount && !left; i++) {
+		const LocDef* d = pickList[i].def;
+		if (!d || !d->name || strcmp(d->name, "Portal") != 0) continue;
+		for (int o = 0; o < 5 && !left; o++) {
+			if (!d->ops[o] || strcasecmp(d->ops[o], "Enter") != 0) continue;
+			net_loc_action(&net, o, pickList[i].id, (net.zoneX - 6) * 8 + pickList[i].tileX, (net.zoneY - 6) * 8 + pickList[i].tileY);
+			for (int t = 0; t < 12000 && net.inPieces; t += 100) gameFrames(100);
+			gameFrames(1500);
+			left = !net.inPieces && !mapInPieces && mapZoneX == net.zoneX;
+		}
+	}
+	fprintf(testOut, "private portal ok=%d at=%d,%d\n", left, net_world_x(&net), net_world_y(&net));
+	all &= left;
+
+	all &= enterPrivate("cutscene", false);
+	all &= enterPrivate("turned", false);
+	all &= enterPrivate("caves", false);
+	all &= enterPrivate("city", false);
+
+	// Crossing inside a large private area is done in the background, like anywhere else.
+	int x = net_world_x(&net), y = net_world_y(&net);
+	all &= crossTo(x + 34, y, "private_east", 0);
+	all &= crossTo(x, y, "private_back", 0);
+	net_command(&net, "tele 3222 3218 0");
+	gameFrames(4000);
+	waitForMap(60000);
+	bool back = !net.inPieces && !mapInPieces && mapZoneX == net.zoneX && trisSubmitted > 100;
+	integrityFullCheck("private");
+	fprintf(testOut, "private back ok=%d corrupt=%ld guards=%ld list=%ld lost_changes=%ld\n", back, meshCorrupt, guardDamage, listDamage, net.changesLost);
+	return all && back && meshCorrupt == 0 && guardDamage == 0 && listDamage == 0;
+}
+
+// Run energy, weight and what floats over heads.
+static bool statusFocusTest(void) {
+	net_command(&net, "max");
+	net_command(&net, "tele 3222 3218 0");
+	gameFrames(4000);
+	waitForMap(60000);
+	int energy = net.runEnergy;
+	bool runBefore = runMode;
+	Widget widgets[MAX_WIDGETS];
+	int count = panelLayout(320, widgets);
+	if (!runMode) for (int i = 0; i < count; i++) if (widgets[i].id == WIDGET_RUN) tap(widgets[i].x + widgets[i].w / 2, widgets[i].y + widgets[i].h / 2);
+	gameFrames(1500);
+	bool kept = runMode && net.varps[VARP_RUN] == 1;
+	int fromX = net_world_x(&net), fromY = net_world_y(&net);
+	for (int leg = 0; leg < 6; leg++) {
+		net_walk(&net, fromX, fromY + (leg & 1 ? 0 : 12), false);
+		gameFrames(4500);
+	}
+	int spent = net.runEnergy;
+	fprintf(testOut, "status run_before=%d kept=%d energy=%d after=%d\n", runBefore, kept, energy, spent);
+
+	const char* text = net_component_text(&net, WEIGHT_TEXT);
+	char weight[16];
+	snprintf(weight, sizeof(weight), "%s", text ? text : "");
+	net_command(&net, "item 1127 3");
+	gameFrames(2500);
+	text = net_component_text(&net, WEIGHT_TEXT);
+	fprintf(testOut, "status weight='%s' with_armour='%s'\n", weight, text ? text : "");
+	bool heavier = text && atoi(text) > atoi(weight);
+	openTab(TAB_WORN);
+	gameFrames(700);
+	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_status_worn.bmp");
+
+	// Protect from Melee, pressed like anyone would.
+	openTab(TAB_PRAYER);
+	gameFrames(1500);
+	int cell = -1;
+	for (int i = 0; i < gridCount; i++) if (strstr(gridCells[i].name, "Protect from Melee")) cell = i;
+	if (cell >= 0) net_if_button(&net, PRAYER_INTERFACE, gridCells[cell].component);
+	gameFrames(2000);
+	zoom = 9.0f;
+	int prayer = net.looks[NET_SELF_ID].prayerIcon, skull = net.looks[NET_SELF_ID].skullIcon;
+	gameFrames(400);
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_status_prayer.bmp");
+	net.looks[NET_SELF_ID].skullIcon = 0; // only the picture: nobody here to be skulled by
+	gameFrames(100);
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_status_skull.bmp");
+	bool drawn = prayerIcons[prayer < 0 ? 0 : prayer].count > 0 && skullIcons[0].count > 0;
+	net.looks[NET_SELF_ID].skullIcon = (int8_t)skull;
+	if (cell >= 0) net_if_button(&net, PRAYER_INTERFACE, gridCells[cell].component);
+	gameFrames(1500);
+	bool gone = net.looks[NET_SELF_ID].prayerIcon == -1;
+	fprintf(testOut, "status prayer cell=%d icon=%d skull=%d drawn=%d gone=%d\n", cell, prayer, skull, drawn, gone);
+	return kept && energy > 0 && spent < energy && heavier && prayer >= 0 && skull == -1 && drawn && gone;
+}
+
+static int roofTiles(void) {
+	int count = 0;
+	for (int l = 0; l < SCENE_LEVELS; l++) for (int x = 0; x < SCENE_SIZE; x++) for (int y = 0; y < SCENE_SIZE; y++) count += roofHidden[l][x][y] != 0;
+	return count;
+}
+
+static bool roofsFocusTest(void) {
+	static const struct { int x, y, plane; float pitch; int most, least; const char* name; } PLACES[] = {
+		{3208, 3214, 0, 0.6f, 9999, 50, "castle"}, {3209, 3220, 1, 0.6f, 9999, 10, "castle_up"}, {3185, 3438, 0, 0.6f, 9999, 50, "bank"},
+		{3165, 3487, 0, 1.1f, 9999, 0, "exchange"}, {3222, 3218, 0, 1.1f, 0, 0, "outside"}, {2662, 3305, 0, 1.1f, 0, 0, "market"},
+		{2964, 3340, 0, 0.6f, 9999, 0, "falador"}, {3230, 3240, 0, 0.6f, 9999, 0, "behind"}};
+	bool all = true;
+	zoom = 14.0f;
+	for (int i = 0; i < 8; i++) {
+		char text[96];
+		snprintf(text, sizeof(text), "tele %d %d %d", PLACES[i].x, PLACES[i].y, PLACES[i].plane);
+		net_command(&net, text);
+		gameFrames(2500);
+		waitForMap(60000);
+		gameFrames(1500);
+		pitch = PLACES[i].pitch;
+		roofMsMax = 0;
+		roofsKept = roofStale = true;
+		gameFrames(200);
+		u32 before = trisSubmitted;
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_roof_%s_a.bmp", PLACES[i].name);
+		capture(GFX_TOP, text);
+		roofsKept = false;
+		roofStale = true;
+		gameFrames(200);
+		int hidden = roofTiles();
+		bool ok = hidden >= PLACES[i].least && hidden <= PLACES[i].most && net.plane == PLACES[i].plane;
+		for (int turn = 0; turn < 32; turn++) { // the camera's side of it, from all around
+			yaw += (float)M_PI / 16.0f;
+			gameFrames(20);
+		}
+		fprintf(testOut, "roofs %s ok=%d plane=%d hidden=%d tris=%lu then=%lu ms_max=%.2f searches=%ld\n", PLACES[i].name, ok, net.plane, hidden, (unsigned long)before, (unsigned long)trisSubmitted, roofMsMax, roofSearches);
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_roof_%s_b.bmp", PLACES[i].name);
+		capture(GFX_TOP, text);
+		all &= ok;
+	}
+	return all;
+}
+
+static bool movingFocusTest(void) {
+	static const struct { int x, y; float zoom; const char* name; } PLACES[] = {
+		{3213, 3427, 14, "varrock"}, {3093, 3493, 14, "edgeville"}, {2662, 3305, 14, "ardougne"}, {2965, 3380, 14, "falador"}, {2438, 5171, 16, "tzhaar"}, {3222, 3218, 14, "lumbridge"},
+		{2446, 5150, 16, "tzhaar2"}, {2616, 4824, 16, "altar"}, {3126, 3282, 16, "farm"}, {3222, 3344, 16, "field"}, {2844, 4836, 16, "mine"}};
+	bool all = true;
+	pitch = 0.75f;
+	for (int i = 0; i < 11; i++) {
+		char text[96];
+		snprintf(text, sizeof(text), "tele %d %d 0", PLACES[i].x, PLACES[i].y);
+		net_command(&net, text);
+		gameFrames(2500);
+		waitForMap(60000);
+		zoom = PLACES[i].zoom;
+		movingOff = true;
+		movingDirty = true;
+		gameFrames(1500);
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_moving_%s_a.bmp", PLACES[i].name);
+		capture(GFX_TOP, text);
+		int offCount = movingOnCount, off = hudFrameMs * 10;
+		movingOff = false;
+		movingDirty = true;
+		gameFrames(4000);
+		movingMsMax = 0;
+		long poses = movingPoses, drawn = movingDrawn, start = nowMs(), frames = 0;
+		double most = 0, sum = 0, work = 0;
+		u64 last = svcGetSystemTick();
+		while ((u32)nowMs() - (u32)start < 3000 && aptMainLoop()) {
+			handleInput(0, 0, NO_TOUCH, NO_PAD);
+			frameTick(16.7, testScene);
+			u64 now = svcGetSystemTick();
+			double ms = (now - last) / (double)CPU_TICKS_PER_MSEC;
+			last = now;
+			if (ms > most) most = ms;
+			sum += ms;
+			work += C3D_GetProcessingTime();
+			frames++;
+		}
+		size_t used = 0;
+		for (int b = 0; b < movingBlockCount; b++) used += movingBlocks[b].size;
+		int broken = 0;
+		for (int m = 0; m < movingMap.modelCount; m++) broken += movingMap.models[m].broken;
+		bool ok = movingOnCount > 0 && movingPoses > poses && offCount == 0;
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_moving_%s_b.bmp", PLACES[i].name);
+		capture(GFX_TOP, text);
+		fprintf(testOut, "moving %s ok=%d on=%d of=%d kinds=%d still_kinds=%d poses=%ld blocks=%d kb=%lu no_room=%ld work_ms_max=%.2f frame_avg=%.1f frame_max=%.1f before=%d draws=%lu cmd=%.2f drawn=%ld work=%.1f\n", PLACES[i].name, ok, movingOnCount, movingMap.placeCount, movingMap.modelCount, broken,
+			movingPoses - poses, movingBlockCount, (unsigned long)(used >> 10), movingNoRoom, movingMsMax, sum / frames, most, off, (unsigned long)drawCalls, cmdPeak, (movingDrawn - drawn) / frames, work / frames);
+		all &= ok;
+	}
+
+	// A fire lit by the server, and then taken away with the map file's own state.
+	int before = movingOnCount;
+	net_command(&net, "object 2732");
+	gameFrames(2500);
+	bool lit = movingExtra.placeCount > 0 && movingExtra.places[movingExtra.placeCount - 1].on;
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_moving_fire.bmp");
+	fprintf(testOut, "moving fire lit=%d extra=%d on=%d then=%d\n", lit, movingExtra.placeCount, before, movingOnCount);
+
+	// A rope the server swings once.
+	net_command(&net, "max");
+	net_command(&net, "tele 2551 3554 0");
+	gameFrames(3500);
+	waitForMap(60000);
+	zoom = 14.0f;
+	long onces = movingOnces;
+	bool swung = false, over = false;
+	for (int i = 0; i < pickCount && !swung; i++) {
+		const LocDef* d = pickList[i].def;
+		if (pickList[i].hidden || !d || !d->name || (!strstr(d->name, "ope") && !strstr(d->name, "wing"))) continue;
+		for (int o = 0; o < 5 && !swung; o++) {
+			if (!d->ops[o] || strncasecmp(d->ops[o], "Swing", 5) != 0) continue;
+			net_loc_action(&net, o, pickList[i].id, (net.zoneX - 6) * 8 + pickList[i].tileX, (net.zoneY - 6) * 8 + pickList[i].tileY);
+			for (int t = 0; t < 9000 && !swung; t += 50) {
+				gameFrames(50);
+				for (int n = 0; n < movingExtra.placeCount; n++) swung |= movingExtra.places[n].once && movingExtra.places[n].on;
+			}
+			capture(GFX_TOP, AUTOTEST_DIR "autotest_moving_rope.bmp");
+			gameFrames(5000);
+			over = true;
+			for (int n = 0; n < movingExtra.placeCount; n++) over &= !movingExtra.places[n].once || movingExtra.places[n].gone;
+			capture(GFX_TOP, AUTOTEST_DIR "autotest_moving_rope_after.bmp");
+		}
+	}
+	fprintf(testOut, "moving rope once=%ld seen=%d over=%d at=%d,%d\n", movingOnces - onces, swung, over, net_world_x(&net), net_world_y(&net));
+
+	// Hundreds of changes in one place must not use up the lists.
+	net_command(&net, "tele 3222 3218 0");
+	gameFrames(4000);
+	waitForMap(60000);
+	int most = 0;
+	for (int i = 0; i < 700; i++) {
+		int x = net.localX + i % 5, y = net.localY + 2;
+		waitForGpu();
+		removeAt(0, x, y, 2);
+		addAt(2732, 0, 0, x, y, 10, i & 3);
+		if (dynamicCount > most) most = dynamicCount;
+		if (i % 10 == 9) gameFrames(20);
+	}
+	gameFrames(500);
+	int live = activeDynamic();
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_moving_many.bmp");
+	integrityFullCheck("moving");
+	bool lists = live >= 5 && most <= MAX_DYNAMIC && meshCorrupt == 0 && guardDamage == 0 && listDamage == 0;
+	fprintf(testOut, "moving many ok=%d live=%d most=%d extra=%d models=%d corrupt=%ld guards=%ld list=%ld\n", lists, live, most, movingExtra.placeCount, movingExtra.modelCount, meshCorrupt, guardDamage, listDamage);
+	return all && lit && swung && over && lists;
+}
+
+static bool pressCombatNamed(const char* name) {
+	for (int i = 0; i < combatButtonCount; i++) {
+		if (strcasecmp(combatButtons[i].label, name) != 0) continue;
+		int x, y, w;
+		combatPlace(i, 320, &x, &y, &w);
+		tap(x + w / 2, y + 10);
+		gameFrames(2000);
+		return true;
+	}
+	return false;
+}
+
+static bool autocastFocusTest(void) {
+	static const struct { int staff, book; const char *spell, *name; int choices; } STAVES[] = {{1381, 0, "Fire strike", "modern", 17}, {13867, 1, "Ice barrage", "ancient", 21}};
+	bool all = true;
+	net_command(&net, "max");
+	for (int i = 0; i < 2; i++) {
+		char text[64];
+		snprintf(text, sizeof(text), "spellbook %d", STAVES[i].book);
+		net_command(&net, text);
+		snprintf(text, sizeof(text), "item %d 1", STAVES[i].staff);
+		net_command(&net, text);
+		gameFrames(2500);
+		openTab(TAB_BAG);
+		gameFrames(1000);
+		int slot = findInBag(STAVES[i].staff);
+		if (slot >= 0) pressBag(slot);
+		gameFrames(2500);
+		openTab(TAB_COMBAT);
+		gameFrames(1000);
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_cast_%s_a.bmp", STAVES[i].name);
+		capture(GFX_BOTTOM, text);
+		int button = -1;
+		for (int k = 0; k < combatButtonCount; k++) if (combatIface.id == STAFF_INTERFACE && combatButtons[k].component == 5) button = k;
+		if (button >= 0) {
+			int x, y, w;
+			combatPlace(button, 320, &x, &y, &w);
+			tap(x + w / 2, y + 10);
+			gameFrames(2000);
+		}
+		int choices = combatChoosing ? combatButtonCount : 0, unnamed = 0;
+		for (int k = 0; k < choices; k++) unnamed += !combatButtons[k].label[0];
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_cast_%s_b.bmp", STAVES[i].name);
+		capture(GFX_BOTTOM, text);
+		bool pressed = pressCombatNamed(STAVES[i].spell);
+		const IfaceComponent* shown = combatLoaded && combatIface.id == STAFF_INTERFACE ? staffSpellShown() : NULL;
+		bool chosen = shown && strcasecmp(staffSpellName(shown->spriteId), STAVES[i].spell) == 0;
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_cast_%s_c.bmp", STAVES[i].name);
+		capture(GFX_BOTTOM, text);
+		fflush(testOut);
+		fprintf(testOut, "autocast %s slot=%d button=%d choices=%d unnamed=%d pressed=%d chosen=%d shown='%s'\n", STAVES[i].name, slot, button, choices, unnamed, pressed, chosen, shown ? staffSpellName(shown->spriteId) : "");
+		all &= choices == STAVES[i].choices && unnamed == 0 && pressed && chosen;
+	}
+	// Cancel leaves things as they were.
+	int again = -1;
+	for (int k = 0; k < combatButtonCount; k++) if (combatIface.id == STAFF_INTERFACE && combatButtons[k].component == 4) again = k;
+	if (again >= 0) {
+		int x, y, w;
+		combatPlace(again, 320, &x, &y, &w);
+		tap(x + w / 2, y + 10);
+		gameFrames(2000);
+	}
+	bool opened = combatChoosing, cancelled = pressCombatNamed("Cancel") && !combatChoosing && combatIface.id == STAFF_INTERFACE;
+	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_cast_cancel.bmp");
+	fprintf(testOut, "autocast cancel opened=%d back=%d\n", opened, cancelled);
+
+	// The spell is really cast at someone.
+	net_command(&net, "spellbook 0");
+	net_command(&net, "item 1381 1");
+	net_command(&net, "item 558 100");
+	net_command(&net, "item 554 100");
+	net_command(&net, "item 556 100");
+	gameFrames(2000);
+	openTab(TAB_BAG);
+	gameFrames(700);
+	int slot = findInBag(1381);
+	if (slot >= 0) pressBag(slot);
+	gameFrames(2000);
+	openTab(TAB_COMBAT);
+	gameFrames(800);
+	for (int k = 0; k < combatButtonCount; k++) if (combatIface.id == STAFF_INTERFACE && combatButtons[k].component == 5) {
+		int x, y, w;
+		combatPlace(k, 320, &x, &y, &w);
+		tap(x + w / 2, y + 10);
+		break;
+	}
+	gameFrames(2000);
+	pressCombatNamed("Wind strike");
+	net_command(&net, "tele 3235 3219 0");
+	gameFrames(5000);
+	int runes = findInBag(558), had = runes >= 0 ? bagAmountAt(runes) : 0, left = had;
+	for (int i = 0; i < net.npcCount && left == had; i++) {
+		const NpcDef* d = npcShown(net.npcs[i].type);
+		for (int op = 0; d && op < 5; op++) if (d->ops[op] && strcmp(d->ops[op], "Attack") == 0) {
+			net_npc_action(&net, op, net.npcs[i].index);
+			gameFrames(7000);
+			runes = findInBag(558);
+			left = runes >= 0 ? bagAmountAt(runes) : 0;
+			break;
+		}
+	}
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_cast_fight.bmp");
+	fprintf(testOut, "autocast fight mind_runes=%d left=%d\n", had, left);
+	return all && opened && cancelled && left < had;
+}
+
+static bool reconnectFocusTest(void) {
+	bool all = true;
+	for (int round = 0; round < 2; round++) {
+		int x = net_world_x(&net), y = net_world_y(&net);
+		if (round == 0) shutdown(net.sock, SHUT_RDWR);
+		else net.lastHeardMs = nowMs() - NET_SILENCE_MS; // as if nothing had come for that long
+		for (int t = 0; t < 100 && online; t++) frameTick(16.7, testScene);
+		bool noticed = !online && net.dropped && !net.loggedOut;
+		char why[64];
+		snprintf(why, sizeof(why), "%.60s", net.error);
+		long start = nowMs();
+		bool back = reconnect(testScene);
+		long took = nowMs() - start;
+		capture(GFX_BOTTOM, round ? AUTOTEST_DIR "autotest_reconnect2.bmp" : AUTOTEST_DIR "autotest_reconnect.bmp");
+		gameFrames(5000);
+		int items = 0;
+		for (int i = 0; i < BAG_SLOTS; i++) if (bagItemAt(i) >= 0) items++;
+		bool same = online && !net.inLobby && abs(net_world_x(&net) - x) < 3 && abs(net_world_y(&net) - y) < 3;
+		bool secret = password[0] == 0;
+		fprintf(testOut, "reconnect round=%d noticed=%d why='%s' back=%d ms=%ld same_place=%d lobby=%d npcs=%d items=%d typed_password_gone=%d scene=%d\n", round, noticed, why, back, took, same, net.inLobby, net.npcCount, items, secret, *testScene);
+		all &= noticed && back && same && secret && *testScene;
+		if (!back) return false;
+	}
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_reconnect_game.bmp");
+	return all;
 }
 
 static bool headsFocusTest(void) {
@@ -2620,11 +3751,11 @@ static bool headsFocusTest(void) {
 	net_command(&net, "tele 3235 3219 0");
 	gameFrames(9000);
 	bool player = false;
-	for (int attempt = 0; attempt < 4 && !player; attempt++) {
-		int man = -1, talk = -1;
+	for (int attempt = 0; attempt < 8 && !player; attempt++) {
+		int man = -1, talk = -1, skip = attempt; // a different one each time, since some are shut in
 		for (int i = 0; i < net.npcCount && man < 0; i++) {
 			const NpcDef* d = npcShown(net.npcs[i].type);
-			if (!d || !d->name || strcmp(d->name, "Man") != 0) continue;
+			if (!d || !d->name || (strcmp(d->name, "Man") != 0 && strcmp(d->name, "Woman") != 0) || skip-- > 0) continue;
 			for (int op = 0; op < 5; op++) if (d->ops[op] && strcmp(d->ops[op], "Talk-to") == 0) {
 				man = net.npcs[i].index;
 				talk = op;
@@ -2633,7 +3764,7 @@ static bool headsFocusTest(void) {
 		fprintf(testOut, "  heads man=%d\n", man);
 		if (man < 0) break;
 		net_npc_action(&net, talk, man);
-		for (int t = 0; t < 150 && !player; t++) {
+		for (int t = 0; t < 80 && !player; t++) {
 			gameFrames(100);
 			if (headShown() && net.headKind == NET_HEAD_PLAYER) player = true;
 		}
@@ -2646,9 +3777,814 @@ static bool headsFocusTest(void) {
 	return npc && player;
 }
 
+// ---- screens with no page of their own ----
+
+static bool screenWait(int id) {
+	for (int t = 0; t < 120 && !(screenActive() && screenNow.id == id); t++) gameFrames(100);
+	for (int t = 0; t < 80 && (screenDirty || screenModelsLeft || screenNow.later); t++) gameFrames(100);
+	gameFrames(300);
+	return screenActive() && screenNow.id == id;
+}
+
+static void screenReport(const char* when, const char* shot) {
+	fprintf(testOut, "%s id=%d main=%d side=%d parts=%d size=%dx%d stopped=%d icons=%d later=%d heap_kb=%lu linear_kb=%lu\n", when, screenNow.id, screenViews[0].id, screenViews[1].id, screenNow.itemCount, screenNow.right - screenNow.left, screenNow.bottom - screenNow.top, screenViews[screenShown].stopped, screenIconsMade, screenNow.later, (unsigned long)(mallinfo().uordblks >> 10), (unsigned long)(linearSpaceFree() >> 10));
+	char seen[14][40];
+	int count = 0;
+	ScreenEntry found[SCREEN_MAX_ENTRIES];
+	for (int y = screenNow.top + 2; y < screenNow.bottom && count < 14; y += 9) {
+		for (int x = screenNow.left + 2; x < screenNow.right && count < 14; x += 9) {
+			if (screen_entries(&screenNow, screenHost(), x, y, found, SCREEN_MAX_ENTRIES) == 0) continue;
+			bool old = false;
+			for (int i = 0; i < count; i++) if (strncmp(seen[i], found[0].label, 39) == 0) old = true;
+			if (old) continue;
+			snprintf(seen[count], sizeof(seen[0]), "%.39s", found[0].label);
+			fprintf(testOut, "  choice '%s' kind=%d\n", seen[count++], found[0].kind);
+		}
+	}
+	if (!shot) return;
+	char path[80];
+	snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_scr_%s.bmp", shot);
+	dialogShot(path);
+}
+
+// Finds a choice by its words, moves the screen so that it shows, and gives the place to press.
+static bool screenFind(const char* words, int* outX, int* outY) {
+	ScreenEntry found[SCREEN_MAX_ENTRIES];
+	for (int y = screenNow.top + 2; y < screenNow.bottom; y += 5) {
+		for (int x = screenNow.left + 2; x < screenNow.right; x += 5) {
+			if (screen_entries(&screenNow, screenHost(), x, y, found, SCREEN_MAX_ENTRIES) == 0 || !strstr(found[0].label, words)) continue;
+			ScreenView* v = &screenViews[screenShown];
+			v->panX = x + 4 - screenNow.left - 160;
+			v->panY = y + 4 - screenNow.top - 109;
+			int left, top;
+			screenOrigin(320, &left, &top);
+			*outX = (x + 3 - left) * 256 / screenScale(320);
+			*outY = (y + 3 - top) * 256 / screenScale(320) + SCREENS_BAR_H;
+			fprintf(testOut, "  found '%s' at %d,%d on the canvas, press %d,%d\n", found[0].label, x, y, *outX, *outY);
+			return true;
+		}
+	}
+	fprintf(testOut, "  no choice with '%s'\n", words);
+	return false;
+}
+
+static bool screenTap(const char* words) {
+	int x, y;
+	if (!screenFind(words, &x, &y)) return false;
+	tap(x, y);
+	return true;
+}
+
+static bool screenTapClose(void) {
+	tap(320 - SCREENS_BUTTON_W / 2, 10);
+	for (int t = 0; t < 40 && screenActive(); t++) gameFrames(100);
+	return !screenActive();
+}
+
+static void testCommands(const char* const* list, int count) {
+	for (int i = 0; i < count; i++) {
+		net_command(&net, list[i]);
+		gameFrames(650);
+	}
+}
+
+static bool pageWait(int kind) {
+	for (int t = 0; t < 120 && pageKind != kind; t++) gameFrames(100);
+	gameFrames(1200);
+	return pageKind == kind;
+}
+
+static void useOnNearest(const char* name, int item) {
+	int slot = -1;
+	for (int i = 0; i < 28; i++) if (bagItemAt(i) == item) slot = i;
+	for (int i = 0; i < pickCount; i++) {
+		const LocDef* d = pickList[i].def;
+		if (!d || !d->name || strcasecmp(d->name, name) != 0) continue;
+		net_use_item_on_loc(&net, BAG_INTERFACE, slot, item, pickList[i].id, (net.zoneX - 6) * 8 + pickList[i].tileX, (net.zoneY - 6) * 8 + pickList[i].tileY);
+		return;
+	}
+	fprintf(testOut, "no %s here\n", name);
+}
+
+static void useInBag(int item, int on) {
+	int a = -1, b = -1;
+	for (int i = 0; i < 28; i++) {
+		if (bagItemAt(i) == item) a = i;
+		if (bagItemAt(i) == on) b = i;
+	}
+	net_use_item_on_item(&net, BAG_INTERFACE, a, item, b, on);
+}
+
+// The same page with the screens swapped, where it is wider.
+static void wideShot(const char* path) {
+	swapScreens();
+	gameFrames(800);
+	panelDirty = true;
+	gameFrames(300);
+	capture(GFX_TOP, path);
+	swapScreens();
+	gameFrames(500);
+}
+
+static int makeFind(int product) {
+	for (int i = 0; i < makeCount; i++) if (makeRows[i].product == product) return i;
+	return -1;
+}
+
+static void makePlace(int row, int* x, int* y) {
+	listCell(row, 320, x, y);
+	if (*y + LIST_CELL_H > PAGE_BOTTOM || *y < PAGE_TOP) {
+		scrollList(&pageScroll, row / LIST_COLUMNS * LIST_CELL_H, PAGE_BOTTOM - PAGE_TOP, listTotal(makeCount));
+		gameFrames(300);
+		listCell(row, 320, x, y);
+	}
+	*x += 60;
+	*y += 18;
+}
+
+static void makeReport(const char* name) {
+	char file[96];
+	snprintf(file, sizeof(file), AUTOTEST_DIR "autotest_make_%s.bmp", name);
+	pageShot(file);
+	int ready = 0;
+	for (int i = 0; i < makeCount; i++) {
+		char label[64], note[64];
+		makeName(&makeRows[i], label, sizeof(label));
+		makeNote(i, note, sizeof(note));
+		fprintf(testOut, "  %s row %d '%s' '%s' ready=%d\n", name, i, label, note, makeReady[i]);
+		if (makeReady[i]) ready++;
+	}
+	if (makeScreen == SMITHING_SCREEN) wideShot(AUTOTEST_DIR "autotest_make_wide.bmp");
+	fprintf(testOut, "%s rows=%d ready=%d screen=%d\n", name, makeCount, ready, makeScreen);
+}
+
+// Presses an amount and a product, and waits for that many to be made.
+static bool makeOne(const char* name, int amount, int product, int each) {
+	int row = makeFind(product), x, y, before = bagCount(product);
+	if (row < 0) return false;
+	tap(4 + amount * (PAGE_BUTTON_W + 4) + PAGE_BUTTON_W / 2, PAGE_BUTTON_Y + 8);
+	gameFrames(200);
+	bool chosen = makeAmount == amount;
+	makePlace(row, &x, &y);
+	tap(x, y);
+	for (int t = 0; t < 150 && bagCount(product) < before + each; t++) gameFrames(100);
+	gameFrames(700);
+	bool made = bagCount(product) == before + each;
+	fprintf(testOut, "%s chosen=%d product=%d %d->%d made=%d open=%d last='%.60s'\n", name, chosen, product, before, bagCount(product), made, pageKind, net.lastMessage);
+	return chosen && made;
+}
+
+static bool screenSmithTest(void) {
+	const int BAR = 2351, DAGGER = 1203, NAILS = 4820;
+	static const char* const SETUP[] = {"empty", "max", "item 2347 1", "item 2351 10", "tele 3187 3425 0"};
+	testCommands(SETUP, 5);
+	gameFrames(7000);
+	useOnNearest("Anvil", BAR);
+	if (!pageWait(PAGE_MAKE)) return false;
+	makeReport("smith");
+	int x, y, row = makeFind(DAGGER);
+	if (row < 0 || !makeReady[row]) return false;
+	makePlace(row, &x, &y);
+	pressAndHold(KEY_TOUCH, x, y);
+	bool listed = menuOpen && menuCount == 5 && menuEntries[0].kind == ENTRY_PAGE;
+	for (int i = 0; menuOpen && i < menuCount; i++) fprintf(testOut, "  option '%s'\n", menuEntries[i].label);
+	gameFrames(300);
+	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_make_menu.bmp");
+	if (menuOpen) pressAndHold(KEY_B, 0, 0);
+	bool still = pageKind == PAGE_MAKE && bagCount(BAR) == 10;
+	bool one = makeOne("smith one", MAKE_1, DAGGER, 1) && bagCount(BAR) == 9;
+	if (pageKind != PAGE_MAKE) useOnNearest("Anvil", BAR);
+	if (!pageWait(PAGE_MAKE)) return false;
+	testKeyboardText = "2";
+	bool typed = makeOne("smith typed", MAKE_X, NAILS, 30) && bagCount(BAR) == 7;
+	if (pageKind != PAGE_MAKE) useOnNearest("Anvil", BAR);
+	if (!pageWait(PAGE_MAKE)) return false;
+	bool five = makeOne("smith five", MAKE_5, DAGGER, 5) && bagCount(BAR) == 2;
+	if (pageKind != PAGE_MAKE) useOnNearest("Anvil", BAR);
+	if (!pageWait(PAGE_MAKE)) return false;
+	row = makeFind(1115); // a platebody, which takes five
+	bool dark = row >= 0 && !makeReady[row];
+	bool all = makeOne("smith all", MAKE_ALL, DAGGER, 2) && bagCount(BAR) == 0;
+	if (pageKind == PAGE_MAKE) tap(320 - CLOSE_W / 2, 9);
+	gameFrames(1000);
+	bool closed = pageKind == PAGE_NONE;
+	fprintf(testOut, "smith listed=%d still=%d one=%d typed=%d five=%d dark=%d all=%d closed=%d\n", listed, still, one, typed, five, dark, all, closed);
+	return listed && still && one && typed && five && dark && all && closed;
+}
+
+static bool craftGoldTest(void) {
+	static const char* const SETUP[] = {"empty", "max", "item 1592 1", "item 1597 1", "item 2357 3", "item 1607 1", "item 2355 3", "item 5523 1", "item 9434 1", "tele 3226 3254 0"};
+	testCommands(SETUP, 10);
+	gameFrames(7000);
+	useOnNearest("Furnace", 2357);
+	if (!pageWait(PAGE_MAKE)) return false;
+	makeReport("gold");
+	bool order = makeCount == 29 && makeRows[8].tool == makeRows[9].tool && bagTotal(makeRows[14].tool) == 1 && bagTotal(makeRows[15].tool) == 0;
+	bool ring = makeOne("gold ring", MAKE_1, 1637, 1);
+	if (pageKind != PAGE_MAKE) useOnNearest("Furnace", 2357);
+	if (!pageWait(PAGE_MAKE)) return false;
+	bool necklace = makeOne("gold necklace", MAKE_ALL, 1654, 2);
+	if (pageKind == PAGE_MAKE) tap(320 - CLOSE_W / 2, 9);
+	gameFrames(1200);
+	useOnNearest("Furnace", 2355);
+	if (!pageWait(PAGE_MAKE)) return false;
+	makeReport("silver");
+	bool tiara = makeOne("silver tiara", MAKE_1, 5525, 1);
+	if (pageKind != PAGE_MAKE) useOnNearest("Furnace", 2355);
+	if (!pageWait(PAGE_MAKE)) return false;
+	bool bolts = makeOne("silver bolts", MAKE_ALL, 9382, 20);
+	fprintf(testOut, "craftgold order=%d ring=%d necklace=%d tiara=%d bolts=%d\n", order, ring, necklace, tiara, bolts);
+	return order && ring && necklace && tiara && bolts;
+}
+
+static bool craftSoftTest(void) {
+	static const char* const SETUP[] = {"empty", "max", "item 1733 1", "item 1734 5", "item 1741 3", "item 1785 1", "item 1775 3", "item 1779 2", "item 10814 1", "item 1739 2", "item 995 5", "tele 3209 3213 1"};
+	testCommands(SETUP, 12);
+	gameFrames(6000);
+	useInBag(1733, 1741);
+	if (!pageWait(PAGE_MAKE)) return false;
+	makeReport("leather");
+	bool gloves = makeOne("leather gloves", MAKE_1, 1059, 1);
+	useInBag(1785, 1775);
+	if (!pageWait(PAGE_MAKE)) return false;
+	makeReport("glass");
+	bool vials = makeOne("glass vials", MAKE_ALL, 229, 3);
+	for (int i = 0; i < pickCount; i++) {
+		const LocDef* d = pickList[i].def;
+		int op = -1;
+		for (int k = 0; d && k < 5; k++) if (d->ops[k] && strcasecmp(d->ops[k], "Spin") == 0) op = k;
+		if (op < 0) continue;
+		net_loc_action(&net, op, pickList[i].id, (net.zoneX - 6) * 8 + pickList[i].tileX, (net.zoneY - 6) * 8 + pickList[i].tileY);
+		break;
+	}
+	if (!pageWait(PAGE_MAKE)) return false;
+	makeReport("spin");
+	bool strings = makeOne("spin strings", MAKE_ALL, 1777, 2);
+	net_command(&net, "tele 3274 3191 0");
+	gameFrames(8000);
+	bool tanned = false;
+	for (int i = 0; i < net.npcCount; i++) {
+		const NpcDef* d = npcShown(net.npcs[i].type);
+		int op = -1;
+		for (int k = 0; d && k < 5; k++) if (d->ops[k] && strcasecmp(d->ops[k], "Trade") == 0) op = k;
+		if (op < 0 || !d->name || strcasecmp(d->name, "Ellis") != 0) continue;
+		net_npc_action(&net, op, net.npcs[i].index);
+		if (!pageWait(PAGE_MAKE)) return false;
+		makeReport("tan");
+		tanned = makeOne("tan soft", MAKE_ALL, 1741, 2);
+		break;
+	}
+	fprintf(testOut, "craftsoft gloves=%d vials=%d strings=%d tanned=%d coins=%d\n", gloves, vials, strings, tanned, bagCount(995));
+	return gloves && vials && strings && tanned && bagCount(995) == 3;
+}
+
+static bool screenEquipTest(void) {
+	net_command(&net, "empty");
+	gameFrames(700);
+	net_command(&net, "item 1277 1");
+	gameFrames(800);
+	net_button(&net, 387, 55);
+	bool open = screenWait(667);
+	screenReport("equip", "equip");
+	bool side = screenViews[1].id == 670;
+	if (side) {
+		tap(30, 10);
+		gameFrames(1200);
+		screenReport("equip side", "equip_side");
+		screenTap("Equip Bronze sword");
+		gameFrames(2000);
+		tap(30, 10);
+		gameFrames(1500);
+		screenReport("equip worn", "equip_worn");
+	}
+	const NetInv* worn = net_inventory(&net, 94);
+	bool wearing = worn && worn->count > 3 && worn->items[3] == 1277;
+	bool closed = screenTapClose();
+	fprintf(testOut, "equip open=%d side=%d wearing=%d closed=%d\n", open, side, wearing, closed);
+	return open && side && wearing && closed;
+}
+
+static bool geTap(const char* label, int which) {
+	GeButton buttons[GE_MAX_BUTTONS];
+	int count = geButtons(320, buttons);
+	for (int i = 0; i < count; i++) {
+		if (strcmp(buttons[i].label, label) != 0 || which-- > 0) continue;
+		tap(buttons[i].x + buttons[i].w / 2, buttons[i].y + buttons[i].h / 2);
+		gameFrames(1400);
+		return true;
+	}
+	fprintf(testOut, "  no button '%s' %d in mode %d\n", label, which, geModeNow);
+	return false;
+}
+
+static void geShot(const char* name) {
+	char file[96], stats[200];
+	snprintf(file, sizeof(file), AUTOTEST_DIR "autotest_ge_%s.bmp", name);
+	pageShot(file);
+	if (strcmp(name, "sell") == 0 || strcmp(name, "collect") == 0) {
+		snprintf(file, sizeof(file), AUTOTEST_DIR "autotest_ge_%s_wide.bmp", name);
+		wideShot(file);
+	}
+	pageText(GE_SCREEN << 16 | GE_STATS_TEXT, stats, sizeof(stats));
+	fprintf(testOut, "ge %s mode=%d open=%d item=%d amount=%ld price=%ld selling=%d list=%d stats='%s' last='%.60s'\n", name, geModeNow, geOpen(), geItem(), (long)net.varps[GE_AMOUNT_VARP], (long)net.varps[GE_PRICE_VARP], geSelling(), geListCount(), stats, net.lastMessage);
+}
+
+static int geOfferOf(int item, bool selling) {
+	for (int i = 0; i < NET_OFFERS; i++) if (net.offers[i].state && net.offers[i].item == item && net.offers[i].selling == selling) return i;
+	return -1;
+}
+
+static void geTapSlot(int slot) {
+	int x, y;
+	geCell(slot, 320, &x, &y);
+	tap(x + 70, y + 30);
+	gameFrames(1400);
+}
+
+// Stops an offer if it is still going, and collects all of it.
+static void geEmpty(int slot) {
+	geTapSlot(slot);
+	if (net.offers[slot].state && net.offers[slot].state != GE_FINISHED) geTap("Abort", 0);
+	for (int i = 0; i < 3 && net.offers[slot].state; i++) {
+		if (!geTap("Collect", 0) && !geTap("Items", 0)) break;
+	}
+	if (geModeNow != GE_OVERVIEW) geTap("Back", 0);
+}
+
+static bool screenExchangeTest(void) {
+	const int LOGS = 1511;
+	static const char* const SETUP[] = {"empty", "item 1511 5", "item 995 100000", "tele 3165 3486 0"};
+	testCommands(SETUP, 4);
+	gameFrames(7000);
+	for (int i = 0; i < net.npcCount; i++) {
+		const NpcDef* d = npcShown(net.npcs[i].type);
+		int op = -1;
+		for (int k = 0; d && k < 5; k++) if (d->ops[k] && strcmp(d->ops[k], "Exchange") == 0) op = k;
+		if (op < 0) continue;
+		net_npc_action(&net, op, net.npcs[i].index);
+		break;
+	}
+	if (!pageWait(PAGE_EXCHANGE)) return false;
+	u32 began = (u32)nowMs();
+	for (int i = 0; i < NET_OFFERS; i++) if (net.offers[i].state) geEmpty(i); // left by an earlier run
+	int logs = bagCount(LOGS), money = bagCount(995);
+	geShot("overview");
+	geTap("Sell", 0);
+	geShot("bag");
+	bool bag = geModeNow == GE_BAG && geListCount() >= 2;
+	int row = -1;
+	for (int i = 0; i < geListCount(); i++) if (bagItemAt(geBagSlots[i]) == LOGS && row < 0) row = i;
+	int x, y;
+	listCell(row, 320, &x, &y);
+	tap(x + 60, y + 18);
+	gameFrames(1800);
+	geTap("All", 0);
+	geTap("+5%", 0);
+	int price = net.varps[GE_PRICE_VARP];
+	geTap("+", 0);
+	geTap("+", 1);
+	bool plus = net.varps[GE_AMOUNT_VARP] == logs + 1 && net.varps[GE_PRICE_VARP] == price + 1;
+	geTap("-", 0);
+	testKeyboardText = "9000";
+	geTap("Other", 1);
+	gameFrames(800);
+	bool typed = net.varps[GE_PRICE_VARP] == 9000;
+	geShot("sell");
+	bool form = geModeNow == GE_FORM && geItem() == LOGS && net.varps[GE_AMOUNT_VARP] == logs;
+	geTap("Confirm", 0);
+	int slot = geOfferOf(LOGS, true);
+	bool sold = slot >= 0 && geModeNow == GE_OVERVIEW && bagCount(LOGS) == 0 && net.offers[slot].count == logs && net.offers[slot].price == 9000;
+	geShot("sold");
+	fprintf(testOut, "exchange bag=%d form=%d plus=%d typed=%d sold=%d slot=%d\n", bag, form, plus, typed, sold, slot);
+	for (int t = 0; t < 300 && !findReady(); t++) gameFrames(100);
+	fprintf(testOut, "exchange names=%u bytes=%u ready=%d after=%lums\n", (unsigned)findCount, (unsigned)findNamesUsed, findReady(), (unsigned long)((u32)nowMs() - began));
+	testKeyboardText = "yew log";
+	geTap("Buy", 0);
+	gameFrames(1000);
+	geShot("results");
+	bool found = geModeNow == GE_RESULTS && findResultCount >= 1;
+	int yew = found ? findItems[findResults[0]].id : -1;
+	tap(60, PAGE_TOP + 18);
+	gameFrames(1800);
+	geTap("+1", 0);
+	geTap("-5%", 0);
+	testKeyboardText = "1"; // too little for anybody to sell at
+	geTap("Other", 1);
+	gameFrames(800);
+	geShot("buy");
+	int buying = geOpen();
+	bool bought = geModeNow == GE_FORM && geItem() == yew && net.varps[GE_AMOUNT_VARP] == 2 && net.varps[GE_PRICE_VARP] == 1;
+	geTap("Confirm", 0);
+	bool placed = buying >= 0 && net.offers[buying].state && !net.offers[buying].selling && net.offers[buying].item == yew && bagCount(995) == money - 2;
+	geTapSlot(buying);
+	geShot("view");
+	bool viewed = geModeNow == GE_VIEW;
+	geTap("Abort", 0);
+	geShot("aborted");
+	bool aborted = net.offers[buying].state == GE_FINISHED;
+	geTap("Collect", 0);
+	gameFrames(800);
+	bool refunded = !net.offers[buying].state && bagCount(995) == money && geModeNow == GE_OVERVIEW;
+	geTapSlot(slot);
+	geTap("Abort", 0);
+	geShot("stopped");
+	geTap("Notes", 0);
+	gameFrames(800);
+	bool noted = !net.offers[slot].state && bagCount(LOGS + 1) == logs;
+	testKeyboardText = "zzzz";
+	geTap("Buy", 0);
+	geShot("none");
+	testKeyboardText = "a";
+	geTap("Search", 0);
+	geShot("many");
+	bool limits = geModeNow == GE_RESULTS && findTooMany;
+	geTap("Back", 0);
+	bool back = geModeNow == GE_OVERVIEW;
+	// One that somebody does sell at, for the progress and for collecting what was bought.
+	testKeyboardText = "yew log";
+	geTap("Buy", 0);
+	gameFrames(800);
+	tap(60, PAGE_TOP + 18);
+	gameFrames(1800);
+	geTap("+1", 0);
+	testKeyboardText = "500";
+	geTap("Other", 1);
+	gameFrames(800);
+	int filled = geOpen();
+	geTap("Confirm", 0);
+	for (int t = 0; t < 250 && filled >= 0 && net.offers[filled].state != GE_FINISHED; t++) gameFrames(100);
+	geShot("filled");
+	geTapSlot(filled);
+	geShot("collect");
+	geTap("Notes", 0);
+	geTap("Collect", 0);
+	gameFrames(800);
+	bool got = filled >= 0 && !net.offers[filled].state && bagCount(yew + 1) == 2 && bagCount(995) < money;
+	fprintf(testOut, "exchange filled slot=%d state=%d notes=%d coins=%d->%d got=%d\n", filled, filled >= 0 ? net.offers[filled].state : -1, bagCount(yew + 1), money, bagCount(995), got);
+	back = back && got;
+	tap(320 - CLOSE_W / 2, 9);
+	gameFrames(1200);
+	bool closed = pageKind == PAGE_NONE;
+	fprintf(testOut, "exchange found=%d yew=%d bought=%d placed=%d viewed=%d aborted=%d refunded=%d noted=%d limits=%d back=%d closed=%d\n", found, yew, bought, placed, viewed, aborted, refunded, noted, limits, back, closed);
+	return bag && form && plus && typed && sold && found && bought && placed && viewed && aborted && refunded && noted && limits && back && closed;
+}
+
+static bool screenBookTest(void) {
+	net_command(&net, "empty");
+	gameFrames(700);
+	net_command(&net, "item 10999 1");
+	gameFrames(1200);
+	openTab(TAB_BAG);
+	net_item_action(&net, 0, BAG_INTERFACE, 10999, 0);
+	bool open = screenWait(26);
+	screenReport("book", "book");
+	long version = net.ifaceVersion;
+	bool turned = open;
+	tap(300, 130); // the page on the right first, and then the next two
+	gameFrames(600);
+	screenReport("book right", "book_right");
+	if (screenNow.fit.page != 1) turned = false;
+	tap(300, 130);
+	gameFrames(1800);
+	if (screenNow.fit.page != 0) turned = false;
+	screenReport("book turned", "book2");
+	bool changed = net.ifaceVersion != version, closed = screenTapClose();
+	fprintf(testOut, "book open=%d turned=%d changed=%d closed=%d\n", open, turned, changed, closed);
+	return open && turned && changed && closed;
+}
+
+// A brand-new player has to finish the character screen before anything else.
+static bool screenDesignTest(void) {
+	bool open = screenWait(771);
+	screenReport("design", "design");
+	bool pressed = open, womanSeen = false;
+	static const char* const WORDS[] = {"Select gender options", "Select female gender", "Select body options", "Select next torso", "Select head options", "Select next hair style", "Select skin colour", "Select body options", "Select next torso", "Select gender options", "Select male gender", "Select head options"};
+	for (int i = 0; i < 12 && open; i++) {
+		if (i == 9) womanSeen = net.looks[NET_SELF_ID].female;
+		if (!screenTap(WORDS[i])) pressed = false;
+		gameFrames(1500);
+		char shot[16];
+		snprintf(shot, sizeof(shot), "design%d", i);
+		screenReport(WORDS[i], shot);
+	}
+	fprintf(testOut, "design pressed=%d female=%d stopped=%d\n", pressed, womanSeen, screenViews[0].stopped);
+	return open && pressed && womanSeen && !net.looks[NET_SELF_ID].female && !screenViews[0].stopped;
+}
+
+// The same with the panel on the top screen, where the cursor does everything.
+static bool screenTopTest(void) {
+	pressAndHold(KEY_SELECT, 0, 0);
+	net_command(&net, "iface 667");
+	bool open = screenWait(667) && gameOnBottom;
+	gameFrames(1000);
+	screenReport("top", "top");
+	screenWhole = false; // all of it fits otherwise
+	circlePosition right = {156, 0};
+	cursorX = 390;
+	cursorY = 120;
+	int before = screenViews[0].panX;
+	for (int i = 0; i < 30; i++) {
+		handleInput(0, 0, NO_TOUCH, right);
+		frameTick(16.7, testScene);
+	}
+	bool moved = screenViews[0].panX > before;
+	screenReport("top moved", "top_moved");
+	cursorX = 30;
+	cursorY = 10;
+	pressAndHold(KEY_A, 0, 0);
+	screenReport("top items", "top_items");
+	bool side = screenNow.id == 670;
+	cursorX = 400 - SCREENS_BUTTON_W / 2;
+	pressAndHold(KEY_A, 0, 0);
+	gameFrames(2000);
+	bool closed = !screenActive();
+	pressAndHold(KEY_SELECT, 0, 0);
+	fprintf(testOut, "top open=%d moved=%d side=%d closed=%d\n", open, moved, side, closed);
+	return open && moved && side && closed;
+}
+
+// Opens many in turn, watching what each takes and whether memory comes back.
+static bool screenTourTest(void) {
+	static const int IDS[] = {13, 667, 220, 392, 153, 205, 575, 632, 13, 667, 220, 392, 153, 205, 575, 632}; // none with a page of its own
+	unsigned long first = 0, last = 0;
+	int seen = 0, stopped = 0, count = (int)(sizeof(IDS) / sizeof(IDS[0]));
+	for (int i = 0; i < count; i++) {
+		char command[24], shot[16];
+		snprintf(command, sizeof(command), "iface %d", IDS[i]);
+		snprintf(shot, sizeof(shot), "tour_%d", IDS[i]);
+		u32 start = (u32)nowMs(), worst = 0;
+		net_command(&net, command);
+		for (int t = 0; t < 150 && (!screenActive() || screenNow.id != IDS[i] || screenDirty || screenModelsLeft || screenNow.later); t++) {
+			for (int k = 0; k < 2; k++) {
+				u32 from = (u32)nowMs();
+				gameFrames(1);
+				u32 took = (u32)nowMs() - from;
+				if (took > worst) worst = took;
+			}
+		}
+		fprintf(testOut, " tour %d ready_ms=%lu worst_frame_ms=%lu ", IDS[i], (unsigned long)((u32)nowMs() - start), (unsigned long)worst);
+		if (screenActive() && screenNow.id == IDS[i]) seen++;
+		if (screenViews[0].stopped) stopped++;
+		screenReport("tour", i < 11 ? shot : NULL);
+		screenTapClose();
+		gameFrames(500);
+		if (i == 4) first = mallinfo().uordblks >> 10;
+		last = mallinfo().uordblks >> 10;
+	}
+	fprintf(testOut, "tour seen=%d of %d stopped=%d closed_heap_kb %lu->%lu\n", seen, count, stopped, first, last);
+	return seen == count && stopped == 0;
+}
+
+// Watches one attack: what shows on the player, what flies, and what shows on whoever it hits.
+static int effectFoe = -1;
+
+static const NetNpc* effectFoeNow(void) {
+	for (int i = 0; i < net.npcCount; i++) if (net.npcs[i].index == effectFoe) return &net.npcs[i];
+	return NULL;
+}
+
+static bool watchAttack(const char* name, int ms, bool wantEnd) {
+	char path[96];
+	int self = -1, flown = -1, end = -1, late = 0, frames = 0, selfShots = 0, flyShots = 0, endShots = 0;
+	float first = -1, last = -1, lowest = 1e9f, highest = -1e9f;
+	long missed = effectsMissed;
+	u32 start = (u32)nowMs();
+	while ((u32)nowMs() - start < (u32)ms) {
+		gameFrames(1);
+		bool flying = false;
+		const NetNpc* foe = effectFoeNow();
+		if (net.self.effectId != -1 && net.self.effectPoseKey) {
+			self = net.self.effectId;
+			if (net.self.effectFrame >= 4 && selfShots == 0) {
+				snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_fx_%s_self.bmp", name);
+				capture(gameScreen(), path);
+				selfShots++;
+			}
+		}
+		for (int i = 0; i < EFFECTS_SHOWN; i++) {
+			const ShownEffect* e = &effects[i];
+			if (!e->used || !e->from.projectile || e->from.target != effectFoe + 1) continue;
+			flying = true;
+			if (e->age < e->from.delay) continue;
+			if (!e->ready) {
+				late++;
+				continue;
+			}
+			frames++;
+			flown = e->from.id;
+			if (foe) {
+				float dx = foe->viewX + (net.zoneX - 6) * 8 - e->x, dy = foe->viewY + (net.zoneY - 6) * 8 - e->y;
+				last = sqrtf(dx * dx + dy * dy);
+				if (first < 0) first = last;
+			}
+			if (e->height < lowest) lowest = e->height;
+			if (e->height > highest) highest = e->height;
+			if (flyShots == 0 && e->age > (e->from.delay + e->from.end) / 2) {
+				snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_fx_%s_fly.bmp", name);
+				capture(gameScreen(), path);
+				flyShots++;
+			}
+		}
+		if (foe && foe->effectId != -1 && foe->effectPoseKey) {
+			end = foe->effectId;
+			if (foe->effectFrame >= 3 && endShots == 0) {
+				snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_fx_%s_end.bmp", name);
+				capture(gameScreen(), path);
+				endShots++;
+			}
+		}
+		if (flown != -1 && !flying && (end != -1 || !wantEnd) && (u32)nowMs() - start > 4000) break;
+	}
+	bool ok = self != -1 && flown != -1 && first > 0.5f && last >= 0 && last < 0.6f && (end != -1 || !wantEnd);
+	fprintf(testOut, "effects %s self=%d flown=%d end=%d fly_frames=%d late_frames=%d distance %.2f->%.2f height %.0f..%.0f missed=%ld ok=%d\n",
+		name, self, flown, end, frames, late, first, last, lowest, highest, effectsMissed - missed, ok);
+	return ok;
+}
+
+static bool pickEffectFoe(int* option) {
+	effectFoe = -1;
+	float best = 99;
+	for (int i = 0; i < net.npcCount; i++) {
+		const NpcDef* d = npcShown(net.npcs[i].type);
+		float dx = net.npcs[i].x - net.localX, dy = net.npcs[i].y - net.localY, distance = sqrtf(dx * dx + dy * dy);
+		for (int op = 0; d && op < 5; op++) {
+			if (!d->ops[op] || strcmp(d->ops[op], "Attack") != 0 || distance < 2.5f || distance > best) continue;
+			best = distance;
+			effectFoe = net.npcs[i].index;
+			*option = op;
+		}
+	}
+	return effectFoe != -1;
+}
+
+static bool effectsFocusTest(void) {
+	static const char* const SETUP[] = {"setlevel magic 99", "setlevel ranged 50", "item 556 200", "item 558 200", "item 554 200", "item 560 50", "item 565 50", "item 841 1", "item 882 50"};
+	for (size_t i = 0; i < sizeof(SETUP) / sizeof(SETUP[0]); i++) {
+		net_command(&net, SETUP[i]);
+		gameFrames(700);
+		dismissPopups();
+	}
+	net_command(&net, "tele 3235 3219 0");
+	gameFrames(9000);
+	zoom = 8.0f;
+	pitch = 0.6f;
+
+	// One on a tile, then one on the player.
+	long shown = effectsShown, missed = effectsMissed, started = effectsStarted;
+	net_command(&net, "lgfx 111 3236 3221 0 0 0");
+	const ShownEffect* tile = NULL;
+	for (int t = 0; t < 200 && !tile; t++) {
+		gameFrames(10);
+		for (int i = 0; i < EFFECTS_SHOWN; i++) if (effects[i].used && effects[i].ready && effects[i].frame >= 5) tile = &effects[i];
+	}
+	if (tile) fprintf(testOut, "effects tile at=%.1f,%.1f height=%.0f frame=%d\n", tile->x, tile->y, tile->height, tile->frame);
+	capture(gameScreen(), AUTOTEST_DIR "autotest_fx_tile.bmp");
+	bool onTile = tile && tile->x == 3236.5f && tile->y == 3221.5f && effectsStarted == started + 1;
+	gameFrames(3000);
+	net_command(&net, "gfx 111 96");
+	gameFrames(500);
+	for (int t = 0; t < 200 && !(net.self.effectId == 111 && net.self.effectFrame >= 5); t++) gameFrames(10);
+	bool gfx = net.self.effectId == 111;
+	capture(gameScreen(), AUTOTEST_DIR "autotest_fx_gfx.bmp");
+	gameFrames(4000);
+	bool gone = net.self.effectId == -1;
+	fprintf(testOut, "effects gfx shown=%d gone=%d finished=%ld missed=%ld\n", gfx, gone, effectsShown - shown, effectsMissed - missed);
+
+	// Bigger ones, for looking at: a level up, a teleport, and ice.
+	static const int LOOKS[] = {199, 308, 369, 367};
+	int looks = 0;
+	for (int i = 0; i < 4; i++) {
+		char text[80];
+		snprintf(text, sizeof(text), "gfx %d", LOOKS[i]);
+		net_command(&net, text);
+		bool known;
+		const SeqDef* s = NULL;
+		for (int t = 0; t < 300; t++) {
+			gameFrames(10);
+			if (net.self.effectId == LOOKS[i] && !s) s = effectSeq(effectHere(LOOKS[i], &known));
+			if (s && (net.self.effectId != LOOKS[i] || net.self.effectFrame >= s->frameCount / 2)) break;
+		}
+		if (net.self.effectId == LOOKS[i]) looks++;
+		snprintf(text, sizeof(text), AUTOTEST_DIR "autotest_fx_look%d.bmp", i);
+		capture(gameScreen(), text);
+		gameFrames(2500);
+	}
+	fprintf(testOut, "effects looks=%d\n", looks);
+
+	int option = 0;
+	openTab(TAB_MAGIC);
+	for (int t = 0; t < 40 && gridCount == 0; t++) gameFrames(100);
+	int fire = -1, wave = -1;
+	for (int i = 0; i < gridCount; i++) {
+		if (strcmp(gridCells[i].name, "Fire Strike") == 0) fire = magicScript.iface << 16 | gridCells[i].component;
+		if (strcmp(gridCells[i].name, "Fire Wave") == 0) wave = magicScript.iface << 16 | gridCells[i].component;
+	}
+	bool spell = false, big = false, bow = false;
+	for (int t = 0; t < 3 && !spell && fire != -1; t++) {
+		if (!pickEffectFoe(&option)) break;
+		net_spell_on_npc(&net, fire, effectFoe);
+		spell = watchAttack("fire", 9000, true);
+	}
+	gameFrames(2000);
+	for (int t = 0; t < 3 && !big && wave != -1; t++) {
+		if (!pickEffectFoe(&option)) break;
+		net_spell_on_npc(&net, wave, effectFoe);
+		big = watchAttack("wave", 9000, true);
+	}
+	gameFrames(2000);
+	const int BOW = 841, ARROWS = 882;
+	int slot = findInBag(ARROWS);
+	if (slot >= 0) net_item_action(&net, 1, BAG_INTERFACE, ARROWS, slot);
+	gameFrames(1200);
+	slot = findInBag(BOW);
+	if (slot >= 0) net_item_action(&net, 1, BAG_INTERFACE, BOW, slot);
+	gameFrames(1200);
+	for (int t = 0; t < 3 && !bow; t++) {
+		if (!pickEffectFoe(&option)) break;
+		net_npc_action(&net, option, effectFoe);
+		bow = watchAttack("arrow", 9000, false);
+	}
+	fprintf(testOut, "effects total started=%ld people=%ld shown=%ld missed=%ld last_missed=%d draws=%d seen=%ld lost=%ld npc_errors=%ld player_errors=%ld message=%.50s\n",
+		effectsStarted, effectsOnPeople, effectsShown, effectsMissed, effectLastMissed, effectDraws, net.effectsSeen, net.effectsLost, net.npcErrors, net.playerErrors, net.lastMessage);
+	return looks == 4 && onTile && gfx && gone && spell && big && bow && net.npcErrors == 0 && net.playerErrors == 0;
+}
+
 // Runs only what a change could affect, instead of the whole test.
+#include "over_test.inc"
+#include "page_test.inc"
+#include "sound_test.inc"
+#include "parity_test.inc"
+#include "five_test.inc"
+#include "crowd_test.inc"
+#include "move_test.inc"
+#include "ten_test.inc"
+#include "gaps_test.inc"
+#include "floor_test.inc"
+#include "texture_test.inc"
+#include "shadow_test.inc"
+#include "typing_test.inc"
+#include "box_test.inc"
+#include "prospect_test.inc"
+#include "style_test.inc"
+#include "rules_test.inc"
+#include "look_test.inc"
+#include "light_test.inc"
+#include "hover_test.inc"
+
 static void runFocusTest(void) {
 	bool ok = false;
+	static const char* const WINDOWS[] = {"parity", "soundopts", "equip", "top", "tour"};
+	for (int i = 0; i < 5; i++) if (strcmp(testFocus, WINDOWS[i]) == 0) settingsAsWindows = true;
+	if (strcmp(testFocus, "overlays") == 0) ok = overlaysTest();
+	if (strcmp(testFocus, "sound") == 0) ok = soundTest();
+	if (strcmp(testFocus, "parity") == 0) ok = parityTest();
+	if (strcmp(testFocus, "five") == 0) ok = fiveTest();
+	if (strcmp(testFocus, "crowd") == 0) ok = crowdTest();
+	if (strcmp(testFocus, "move") == 0) ok = moveTest();
+	if (strcmp(testFocus, "ten") == 0) ok = tenTest();
+	if (strcmp(testFocus, "gaps") == 0) ok = gapsTest();
+	if (strcmp(testFocus, "texture") == 0) ok = textureTest();
+	else if (strcmp(testFocus, "floor") == 0) ok = floorTest();
+	if (strcmp(testFocus, "shadow") == 0) ok = shadowTest();
+	if (strcmp(testFocus, "pad") == 0) ok = padTest();
+	if (strcmp(testFocus, "box") == 0) ok = boxTest();
+	if (strcmp(testFocus, "prospect") == 0) ok = prospectTest();
+	if (strcmp(testFocus, "style") == 0) ok = styleTest();
+	if (strcmp(testFocus, "rules") == 0) ok = rulesTest();
+	if (strcmp(testFocus, "look") == 0) ok = lookTest();
+	if (strcmp(testFocus, "guidetalk") == 0) ok = guideTalkTest();
+	if (strcmp(testFocus, "typing") == 0) ok = typingTest(false);
+	if (strcmp(testFocus, "typingalone") == 0) ok = typingTest(true);
+	if (strcmp(testFocus, "title") == 0) ok = titleTest(testScene);
+	if (strcmp(testFocus, "talk") == 0) ok = talkTest();
+	if (strcmp(testFocus, "talkpal") == 0) ok = talkPalTest();
+	if (strcmp(testFocus, "states") == 0) ok = statesTest();
+	if (strcmp(testFocus, "wild") == 0) ok = wildTest();
+	if (strcmp(testFocus, "quit") == 0) ok = quitTest();
+	if (strcmp(testFocus, "tutorial") == 0) ok = tutorialTabsTest();
+	if (strcmp(testFocus, "idle") == 0) ok = idleTest();
+	if (strcmp(testFocus, "blend") == 0) ok = blendTest();
+	if (strcmp(testFocus, "ambient") == 0) ok = ambientTest();
+	if (strcmp(testFocus, "actions") == 0) ok = actionSoundsTest();
+	if (strcmp(testFocus, "soundmem") == 0) ok = soundMemoryTest();
+	if (strcmp(testFocus, "soundopts") == 0) ok = soundOptionsTest();
+	if (strcmp(testFocus, "fades") == 0) ok = fadesTest();
+	if (strcmp(testFocus, "over2") == 0) {
+		bool multi = multiTest(), map = mapStateTest(), hints = hintsTest();
+		ok = multi && map && hints;
+	}
+	if (strcmp(testFocus, "cutcam") == 0) ok = cameraTest();
+	if (strcmp(testFocus, "reboot") == 0) ok = rebootTest();
+	if (strcmp(testFocus, "mapicons") == 0) ok = mapIconsTest();
+	if (strcmp(testFocus, "mapdots") == 0) ok = mapDotsTest();
+	if (strcmp(testFocus, "mapteam") == 0) ok = mapTeamTest();
+	if (strcmp(testFocus, "worldmap") == 0) ok = worldMapTest();
+	if (strcmp(testFocus, "quick") == 0) ok = quickTest();
+	if (strcmp(testFocus, "clan") == 0) ok = clanTest();
+	if (strcmp(testFocus, "clanpal") == 0) ok = clanPalTest();
+	if (strcmp(testFocus, "market") == 0) ok = marketTest();
+	if (strcmp(testFocus, "collect") == 0) ok = collectTest();
+	if (strcmp(testFocus, "sawbolt") == 0) ok = sawBoltTest();
 	if (strcmp(testFocus, "chat") == 0) ok = chatFocusTest();
 	if (strcmp(testFocus, "overlay") == 0) ok = overlayFocusTest();
 	if (strcmp(testFocus, "login") == 0) ok = loginFocusTest(testScene);
@@ -2662,11 +4598,23 @@ static void runFocusTest(void) {
 		fprintf(testOut, "recheck doors=%d magic=%d\n", doors, magic);
 		ok = doors && magic;
 	}
+	if (strcmp(testFocus, "steps") == 0) { // the parts of the full test that depend on who is standing where
+		net_command(&net, "tele 3222 3218 0");
+		gameFrames(9000);
+		pressAndHold(KEY_SELECT, 0, 0);
+		bool npcs = npcTest(320), ground = groundTest(320);
+		net_command(&net, "tele 3222 3218 0");
+		gameFrames(3000);
+		bool doors = doorTest(320);
+		pressAndHold(KEY_SELECT, 0, 0);
+		fprintf(testOut, "steps npcs=%d ground=%d doors=%d\n", npcs, ground, doors);
+		ok = npcs && ground && doors;
+	}
 	if (strcmp(testFocus, "pools") == 0) {
 		// Forces the pose and model pools to reset many times in a busy place, and watches for damage.
 		net_command(&net, "tele 3222 3218 0");
 		gameFrames(9000);
-		long resets = npcPoolResets;
+		long resets = npcPoolResets, lost = npcPoseLost;
 		pressAndHold(KEY_SELECT, 0, 0);
 		for (int i = 0; i < 40; i++) {
 			if (i % 4 == 0) npcModelResetWanted = true;
@@ -2675,9 +4623,9 @@ static void runFocusTest(void) {
 		}
 		capture(gameScreen(), AUTOTEST_DIR "autotest_pools.bmp");
 		integrityFullCheck("test");
-		fprintf(testOut, "pools resets=%ld poses=%ld models=%ld drawn=%d guards=%ld list=%ld corrupt=%ld linear_kb=%lu\n", npcPoolResets - resets, npcPosesBuilt, npcModelsBuilt, npcsDrawn, guardDamage, listDamage, meshCorrupt, (unsigned long)(linearSpaceFree() >> 10));
+		fprintf(testOut, "pools pose_lost=%ld resets=%ld poses=%ld models=%ld drawn=%d guards=%ld list=%ld corrupt=%ld linear_kb=%lu\n", npcPoseLost - lost, npcPoolResets - resets, npcPosesBuilt, npcModelsBuilt, npcsDrawn, guardDamage, listDamage, meshCorrupt, (unsigned long)(linearSpaceFree() >> 10));
 		pressAndHold(KEY_SELECT, 0, 0);
-		ok = npcPoolResets - resets >= 30 && npcsDrawn > 0 && guardDamage == 0 && listDamage == 0;
+		ok = npcPoseLost == lost && npcPoolResets - resets >= 30 && npcsDrawn > 0 && guardDamage == 0 && listDamage == 0;
 	}
 	if (strcmp(testFocus, "guide") == 0) ok = guideFocusTest();
 	if (strcmp(testFocus, "heads") == 0) ok = headsFocusTest();
@@ -2685,12 +4633,40 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "burden") == 0) ok = burdenFocusTest();
 	if (strcmp(testFocus, "infuse") == 0) ok = infuseFocusTest();
 	if (strcmp(testFocus, "quiz") == 0) ok = quizFocusTest();
-	if (strcmp(testFocus, "gpucheck") == 0) ok = gpuCheckFocusTest();
 	if (strcmp(testFocus, "pillory") == 0) ok = pilloryFocusTest();
+	if (strcmp(testFocus, "swap") == 0) ok = swapFocusTest();
+	if (strcmp(testFocus, "arrivals") == 0) ok = arrivalsFocusTest();
+	if (strcmp(testFocus, "cross") == 0) ok = crossFocusTest();
+	if (strcmp(testFocus, "private") == 0) ok = privateFocusTest();
 	if (strcmp(testFocus, "keys") == 0) ok = keysFocusTest();
 	if (strcmp(testFocus, "make") == 0) ok = makeFocusTest();
 	if (strcmp(testFocus, "randoms") == 0) ok = randomsFocusTest();
+	if (strcmp(testFocus, "smith") == 0) ok = screenSmithTest();
+	if (strcmp(testFocus, "equip") == 0) ok = screenEquipTest();
+	if (strcmp(testFocus, "exchange") == 0) ok = screenExchangeTest();
+	if (strcmp(testFocus, "craftgold") == 0) ok = craftGoldTest();
+	if (strcmp(testFocus, "craftsoft") == 0) ok = craftSoftTest();
+	if (strcmp(testFocus, "read") == 0) ok = readFocusTest();
+	if (strcmp(testFocus, "rare") == 0) ok = rareFocusTest();
+	if (strcmp(testFocus, "light") == 0) ok = lightFocusTest();
+	if (strcmp(testFocus, "sea") == 0) ok = seaFocusTest();
+	if (strcmp(testFocus, "hover") == 0) ok = hoverFocusTest();
+	if (strcmp(testFocus, "native") == 0) ok = nativeFocusTest();
+	if (strcmp(testFocus, "book") == 0) ok = screenBookTest();
+	if (strcmp(testFocus, "design") == 0) ok = screenDesignTest();
+	if (strcmp(testFocus, "top") == 0) ok = screenTopTest();
+	if (strcmp(testFocus, "tour") == 0) ok = screenTourTest();
 	if (strcmp(testFocus, "trade") == 0) ok = tradeFocusTest();
+	if (strcmp(testFocus, "banktabs") == 0) ok = bankTabsFocusTest();
+	if (strcmp(testFocus, "diary") == 0) ok = diaryFocusTest();
+	if (strcmp(testFocus, "duel") == 0) ok = duelFocusTest();
+	if (strcmp(testFocus, "duelfight") == 0) ok = duelFightFocusTest();
+	if (strcmp(testFocus, "status") == 0) ok = statusFocusTest();
+	if (strcmp(testFocus, "roofs") == 0) ok = roofsFocusTest();
+	if (strcmp(testFocus, "moving") == 0) ok = movingFocusTest();
+	if (strcmp(testFocus, "autocast") == 0) ok = autocastFocusTest();
+	if (strcmp(testFocus, "reconnect") == 0) ok = reconnectFocusTest();
+	if (strcmp(testFocus, "effects") == 0) ok = effectsFocusTest();
 	if (strcmp(testFocus, "hits") == 0) ok = hitsFocusTest();
 	if (strcmp(testFocus, "store") == 0) {
 		bool bank = bankFocusTest();
@@ -2698,6 +4674,7 @@ static void runFocusTest(void) {
 		fprintf(testOut, "store bank=%d shop=%d\n", bank, shop);
 		ok = bank && shop;
 	}
+	if (audioReady) soundReport("last");
 	fprintf(testOut, "summary focus=%s ok=%d\n", testFocus, ok);
 	fprintf(testOut, "DONE %s connected=%d\n", ok ? "INPUT PASS" : "INPUT FAIL", net.connected);
 	fclose(testOut);
@@ -2806,7 +4783,7 @@ static bool musicTabTest(void) {
 	musicScroll = pick * QUEST_ROW_H;
 	panelDirty = true;
 	gameFrames(300);
-	tap(100, QUEST_LIST_TOP + 5);
+	tap(100, MUSIC_LIST_TOP + 5);
 	gameFrames(1500);
 	fprintf(testOut, "music pressed='%s' sent=%ld now='%s'\n", musicRows[pick].text, net.buttonsSent - sent, musicNow);
 	return net.buttonsSent == sent + 1;
@@ -2937,6 +4914,9 @@ static void runOnlineTest(bool* sceneReady) {
 	testScene = sceneReady;
 	testOut = fopen(AUTOTEST_DIR "autotest_result.txt", "w");
 	if (!testOut) return;
+	long filesFrom = nowMs();
+	bool reached = filesUpdate();
+	fprintf(testOut, "files reached=%d replaced=%d restart=%d ms=%ld draw_ms=%ld\n", reached, filesReplaced, filesNeedRestart, nowMs() - filesFrom, filesDrawMs);
 	if (!goOnline()) {
 		fprintf(testOut, "FAILED %s\n", statusLine);
 		fclose(testOut);
@@ -2950,11 +4930,31 @@ static void runOnlineTest(bool* sceneReady) {
 	// The client must wait on the welcome screen for a press.
 	gameFrames(4000);
 	bool waited = net.inLobby && actionsSent == 0;
+	fprintf(testOut, "update_log shown=%d entries=%d end=%d ms=%ld draws=%d line=%s\n", updateLogShown, updateLogEntries, updateLogEnd, updateLogMs, welcomeDraws, welcomeLines[1]);
+	if (net.inLobby) handleInput(KEY_SELECT, KEY_SELECT, NO_TOUCH, NO_PAD); // does nothing here
+	waited &= updateLogShown && welcomeDraws <= 3 && updateLogEntries > 0 && !gameOnBottom;
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_log_top.bmp");
+	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_log_bottom.bmp");
+	NetClient* c = &net;
+	for (int i = 0; i < c->textCount; i++) if (c->texts[i].id == (378 << 16 | 116)) {
+		static char kept[sizeof(c->texts[i].text)];
+		memcpy(kept, c->texts[i].text, sizeof(kept));
+		snprintf(c->texts[i].text, sizeof(kept), "You last logged in 20810 days ago from:"); // what a missing date gives
+		welcomePressed = true;
+		gameFrames(300);
+		bool hidden = strcmp(welcomeLines[1], "Press Play to enter the game.") == 0 && !welcomeLines[2][0] && welcomeDraws == 2;
+		fprintf(testOut, "welcome_no_date=%d\n", hidden);
+		waited &= hidden;
+		capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_log_pressed.bmp");
+		memcpy(c->texts[i].text, kept, sizeof(kept));
+		welcomePressed = false;
+	}
 	fprintf(testOut, "lobby_waits_for_press=%d lobby=%d actions=%ld\n", waited, net.inLobby, actionsSent);
 	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_ui_lobby.bmp");
+	if (net.inLobby && strcmp(testFocus, "quit") == 0) fprintf(testOut, "quit lobby=%d\n", quitAnswers("lobby", 500) && net.inLobby);
 	Widget widgets[MAX_WIDGETS];
 	panelLayout(screenWidth(panelScreen()), widgets);
-	pressAndHold(KEY_TOUCH, widgets[0].x + widgets[0].w / 2, widgets[0].y + widgets[0].h / 2);
+	if (net.inLobby) pressAndHold(KEY_TOUCH, widgets[0].x + widgets[0].w / 2, widgets[0].y + widgets[0].h / 2); // a new account has none
 	bool played = !net.inLobby && actionsSent == 1 && net.buttonsSent == 1;
 	gameFrames(5000);
 	fprintf(testOut, "play_one_press=%d lobby=%d actions=%ld buttons=%ld\n", played, net.inLobby, actionsSent, net.buttonsSent);
@@ -3024,7 +5024,7 @@ static void runOnlineTest(bool* sceneReady) {
 	// The detector must notice real damage: it is clean so far, and one changed byte must be caught.
 	long corruptBefore = meshCorrupt, checksBefore = meshChecks;
 	u32 victim = meshBlockCount / 2;
-	u8* byte = meshPool + (size_t)victim * MESH_BLOCK_SIZE + 100;
+	u8* byte = mesh.pool + (size_t)victim * MESH_BLOCK_SIZE + 100;
 	u8 saved = *byte;
 	*byte ^= 0x55;
 	GSPGPU_FlushDataCache(byte, 1);

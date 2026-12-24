@@ -9,7 +9,7 @@
 #define GUIDE_ARROW_W 40
 #define GUIDE_MADE_LIMIT 1024
 #define GUIDE_SECTION_VARBIT 3289
-#define FONT_SLOTS 8
+#define FONT_SLOTS 24
 #define GUIDE_RIGHT (320 - SCROLL_W - 2) // where a page must stop on the narrower screen
 
 enum { PIECE_TEXT, PIECE_ITEM, PIECE_SPRITE, PIECE_RECT };
@@ -226,7 +226,7 @@ static void updateGuide(void) {
 }
 
 static void drawGuide(u8* fb, int width) {
-	fillRect(fb, width, 0, 0, width, SCREEN_H, 214, 190, 140);
+	skinPaper(fb, width, 0, 0, width, SCREEN_H);
 	for (int i = 0; i < guidePieceCount; i++) {
 		const GuidePiece* p = &guidePieces[i];
 		int x = GUIDE_LEFT + p->x, y = GUIDE_TOP + p->y - guideScroll;
@@ -242,21 +242,21 @@ static void drawGuide(u8* fb, int width) {
 			fillRect(fb, width, x, y, p->w, p->h, p->r, p->g, p->b);
 		}
 	}
-	fillRect(fb, width, 0, 0, width, GUIDE_TOP - 1, 200, 174, 120);
+	skinPaper(fb, width, 0, 0, width, GUIDE_TOP - 1);
+	fillRect(fb, width, 4, GUIDE_TOP - 2, width - 8, 1, 120, 96, 56);
 	drawPlainFont(fb, width, &overheadFont, guideTitle, 6, 3, 70, 50, 10);
 	drawPlainFont(fb, width, &smallFont, guideXp[0] ? guideXp : guideSubtitle, 8 + font_width(&overheadFont, guideTitle), 5, 70, 50, 10);
 	if (guideKind->firstSection >= 0) {
-		fillRect(fb, width, 2, 20, GUIDE_ARROW_W, 17, 110, 90, 60);
-		fillRect(fb, width, width - CLOSE_W - 6 - GUIDE_ARROW_W, 20, GUIDE_ARROW_W, 17, 110, 90, 60);
+		skinButton(fb, width, 2, 20, GUIDE_ARROW_W, 17, SKIN_PLAIN);
+		skinButton(fb, width, width - CLOSE_W - 6 - GUIDE_ARROW_W, 20, GUIDE_ARROW_W, 17, SKIN_PLAIN);
 		drawText(fb, width, 2 + GUIDE_ARROW_W / 2 - 4, 25, "<", 255, 255, 255);
 		drawText(fb, width, width - CLOSE_W - 6 - GUIDE_ARROW_W / 2 - 4, 25, ">", 255, 255, 255);
 		int room = width - CLOSE_W - 6 - GUIDE_ARROW_W, textWidth = font_width(&smallFont, guideSection);
 		drawPlainFont(fb, width, &smallFont, guideSection, (GUIDE_ARROW_W + room - textWidth) / 2, 23, 70, 50, 10);
 	}
 	int closeX = width - CLOSE_W - 2;
-	fillRect(fb, width, closeX, 2, CLOSE_W, CLOSE_H + 14, 110, 90, 60);
-	fillRect(fb, width, closeX + 2, 4, CLOSE_W - 4, CLOSE_H + 10, 84, 68, 46);
-	drawText(fb, width, closeX + 6, 15, "Close", 255, 255, 255);
+	skinButton(fb, width, closeX, 2, CLOSE_W, CLOSE_H + 14, SKIN_PLAIN);
+	skinIconMiddle(fb, width, closeX, 2, CLOSE_W, CLOSE_H + 14, "Close");
 	drawScrollBar(fb, width, GUIDE_TOP, GUIDE_BOTTOM, guideScroll, guideTotal);
 }
 

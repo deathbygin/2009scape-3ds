@@ -8,6 +8,13 @@
 #define SECTOR_SIZE 520
 #define SECTOR_DATA 512
 #define SECTOR_HEADER 8
+#define MAX_UNPACKED (16u * 1024 * 1024) // far more than any real group
+
+void (*js5_lock_hook)(int lock) = NULL;
+
+static void lock_files(int lock) {
+	if (js5_lock_hook) js5_lock_hook(lock);
+}
 
 static uint32_t crcTable[256];
 static int crcReady = 0;
@@ -26,10 +33,10 @@ uint32_t js5_crc32(const uint8_t* data, size_t size) {
 	return ~crc;
 }
 
-int js5_open(Js5Cache* cache, const char* dir) {
+static int open_files(Js5Cache* cache) {
 	char path[512];
-	memset(cache, 0, sizeof(*cache));
-	snprintf(cache->dir, sizeof(cache->dir), "%s", dir);
+	const char* dir = cache->dir;
+	cache->master = NULL;
 	snprintf(path, sizeof(path), "%s/main_file_cache.dat2", dir);
 	cache->data = fopen(path, "rb");
 	if (!cache->data) {
@@ -47,6 +54,12 @@ int js5_open(Js5Cache* cache, const char* dir) {
 		return -2;
 	}
 	return 0;
+}
+
+int js5_open(Js5Cache* cache, const char* dir) {
+	memset(cache, 0, sizeof(*cache));
+	snprintf(cache->dir, sizeof(cache->dir), "%s", dir);
+	return open_files(cache);
 }
 
 static FILE* index_file(Js5Cache* cache, int archive) {
@@ -74,7 +87,10 @@ static FILE* index_file(Js5Cache* cache, int archive) {
 }
 
 int js5_has_archive(Js5Cache* cache, int archive) {
-	return index_file(cache, archive) != NULL;
+	lock_files(1);
+	int found = index_file(cache, archive) != NULL;
+	lock_files(0);
+	return found;
 }
 
 void js5_free_index(Js5Index* index) {
@@ -99,7 +115,7 @@ void js5_close(Js5Cache* cache) {
 
 static int read_from(Js5Cache* cache, FILE* idx, int archive, uint32_t group, Js5Buffer* out) {
 	uint8_t entry[6];
-	if (!idx || fseek(idx, (long)group * 6, SEEK_SET) != 0 || fread(entry, 1, 6, idx) != 6) return -1;
+	if (!idx || !cache->data || fseek(idx, (long)group * 6, SEEK_SET) != 0 || fread(entry, 1, 6, idx) != 6) return -1;
 	uint32_t size = entry[0] << 16 | entry[1] << 8 | entry[2];
 	uint32_t sector = entry[3] << 16 | entry[4] << 8 | entry[5];
 	if (size == 0 || sector == 0 || (long)sector > cache->sectors) return -2;
@@ -136,7 +152,9 @@ static int read_from(Js5Cache* cache, FILE* idx, int archive, uint32_t group, Js
 
 int js5_read_raw(Js5Cache* cache, int archive, uint32_t group, Js5Buffer* out, uint32_t* versionOut) {
 	if (archive < 0 || archive >= JS5_MAX_ARCHIVES) return -1;
+	lock_files(1);
 	int rc = read_from(cache, index_file(cache, archive), archive, group, out);
+	lock_files(0);
 	if (rc != 0) return rc;
 	if (out->size < 2) {
 		free(out->data);
@@ -192,6 +210,11 @@ int js5_decompress(const Js5Buffer* raw, const int32_t* key, Js5Buffer* out) {
 		if (raw->size < 9 || (size_t)len + 9 > raw->size) rc = -3;
 		else {
 			uint32_t outLen = be32(in + 5);
+			// A group read with the wrong key gives a nonsense length, which must not take the memory others need.
+			if (outLen > MAX_UNPACKED) {
+				free(copy);
+				return -6;
+			}
 			if (!(out->data = malloc(outLen ? outLen : 1))) rc = -2;
 			else {
 				if (type == 1) rc = js5_bunzip2(in + 9, len, out->data, outLen);
@@ -243,14 +266,9 @@ static uint32_t g4(Reader* r) {
 	return v;
 }
 
-int js5_load_index(Js5Cache* cache, int archive) {
-	Js5Index* index = &cache->index[archive];
-	if (index->groups) return 0;
-	Js5Buffer raw, data;
-	int rc = read_from(cache, cache->master, 255, (uint32_t)archive, &raw);
-	if (rc != 0) return rc;
-	rc = js5_decompress(&raw, NULL, &data);
-	free(raw.data);
+int js5_parse_index(const Js5Buffer* raw, Js5Index* index) {
+	Js5Buffer data;
+	int rc = js5_decompress(raw, NULL, &data);
 	if (rc != 0) return rc;
 
 	Reader r = {data.data, data.data + data.size, 0};
@@ -314,6 +332,137 @@ int js5_load_index(Js5Cache* cache, int archive) {
 	free(ids);
 	free(data.data);
 	return r.bad ? -12 : 0;
+}
+
+static int load_index(Js5Cache* cache, int archive) {
+	if (cache->index[archive].groups) return 0;
+	Js5Buffer raw;
+	int rc = read_from(cache, cache->master, 255, (uint32_t)archive, &raw);
+	if (rc != 0) return rc;
+	rc = js5_parse_index(&raw, &cache->index[archive]);
+	free(raw.data);
+	return rc;
+}
+
+int js5_reload_index(Js5Cache* cache, int archive) {
+	lock_files(1);
+	js5_free_index(&cache->index[archive]);
+	int rc = load_index(cache, archive);
+	lock_files(0);
+	return rc;
+}
+
+// ---- replacing groups ----
+
+size_t js5_container_size(const uint8_t* data, size_t size) {
+	if (size < 5 || data[0] > 2) return 0;
+	size_t whole = (size_t)be32(data + 1) + (data[0] ? 9 : 5);
+	return be32(data + 1) > MAX_UNPACKED || whole > size ? 0 : whole;
+}
+
+uint32_t js5_index_crc(Js5Cache* cache, int archive) {
+	if (archive < 0 || archive >= JS5_MAX_ARCHIVES) return 0;
+	if (cache->indexCrcKnown[archive]) return cache->indexCrc[archive];
+	Js5Buffer raw;
+	lock_files(1);
+	int rc = read_from(cache, cache->master, 255, (uint32_t)archive, &raw);
+	lock_files(0);
+	uint32_t crc = 0;
+	if (rc == 0) {
+		size_t size = js5_container_size(raw.data, raw.size);
+		if (size) crc = js5_crc32(raw.data, size);
+		free(raw.data);
+	}
+	cache->indexCrc[archive] = crc;
+	cache->indexCrcKnown[archive] = 1;
+	return crc;
+}
+
+int js5_read_table(Js5Cache* cache, int archive, Js5Buffer* out) {
+	lock_files(1);
+	int rc = read_from(cache, cache->master, 255, (uint32_t)archive, out);
+	lock_files(0);
+	return rc;
+}
+
+static int write_groups(Js5Cache* cache, const Js5Patch* patches, int count, uint32_t* starts) {
+	char path[300];
+	uint8_t block[SECTOR_SIZE];
+	snprintf(path, sizeof(path), "%s/main_file_cache.dat2", cache->dir);
+	FILE* f = fopen(path, "rb+");
+	if (!f) return -1;
+	setvbuf(f, NULL, _IOFBF, 32768); // a card takes about as long over a little as over a lot
+	int bad = fseek(f, 0, SEEK_END) != 0;
+	long end = ftell(f);
+	memset(block, 0, sizeof(block));
+	if (end < SECTOR_SIZE) bad = 1;
+	// The last sector may be a short one.
+	size_t rest = (size_t)(end % SECTOR_SIZE);
+	if (!bad && rest) bad = fwrite(block, 1, SECTOR_SIZE - rest, f) != SECTOR_SIZE - rest;
+	uint32_t sector = (uint32_t)((end + SECTOR_SIZE - 1) / SECTOR_SIZE);
+	for (int i = 0; i < count && !bad; i++) {
+		const Js5Patch* p = &patches[i];
+		starts[i] = sector;
+		size_t done = 0;
+		for (uint32_t chunk = 0; done < p->data.size && !bad; chunk++) {
+			size_t want = p->data.size - done > SECTOR_DATA ? SECTOR_DATA : p->data.size - done;
+			uint32_t next = done + want < p->data.size ? sector + 1 : 0;
+			block[0] = (uint8_t)(p->group >> 8); block[1] = (uint8_t)p->group;
+			block[2] = (uint8_t)(chunk >> 8); block[3] = (uint8_t)chunk;
+			block[4] = (uint8_t)(next >> 16); block[5] = (uint8_t)(next >> 8); block[6] = (uint8_t)next;
+			block[7] = (uint8_t)p->archive;
+			memcpy(block + SECTOR_HEADER, p->data.data + done, want);
+			memset(block + SECTOR_HEADER + want, 0, SECTOR_DATA - want);
+			bad = fwrite(block, 1, SECTOR_SIZE, f) != SECTOR_SIZE;
+			done += want;
+			sector++;
+		}
+	}
+	if (sector > 0xFFFFFF) bad = 1;
+	if (fclose(f) != 0) bad = 1;
+	for (int i = 0; i < count && !bad; i++) {
+		const Js5Patch* p = &patches[i];
+		uint32_t size = (uint32_t)p->data.size;
+		uint8_t entry[6] = {(uint8_t)(size >> 16), (uint8_t)(size >> 8), (uint8_t)size, (uint8_t)(starts[i] >> 16), (uint8_t)(starts[i] >> 8), (uint8_t)starts[i]};
+		snprintf(path, sizeof(path), "%s/main_file_cache.idx%d", cache->dir, p->archive);
+		f = fopen(path, "rb+");
+		if (!f) return -2;
+		static const uint8_t none[6] = {0};
+		long at = (long)p->group * 6;
+		bad = fseek(f, 0, SEEK_END) != 0;
+		for (long have = ftell(f) / 6 * 6; have < at && !bad; have += 6) bad = fseek(f, have, SEEK_SET) != 0 || fwrite(none, 1, 6, f) != 6;
+		if (!bad) bad = fseek(f, at, SEEK_SET) != 0 || fwrite(entry, 1, 6, f) != 6;
+		if (fclose(f) != 0) bad = 1;
+	}
+	return bad ? -3 : 0;
+}
+
+int js5_write_groups(Js5Cache* cache, const Js5Patch* patches, int count) {
+	for (int i = 0; i < count; i++) if (patches[i].group > 0xFFFF || !patches[i].data.size || patches[i].data.size > 0xFFFFFF) return -10;
+	uint32_t* starts = malloc(sizeof(uint32_t) * (size_t)(count ? count : 1));
+	if (!starts) return -11;
+	lock_files(1);
+	// A file that is open for reading may not be written on the 3DS.
+	for (int i = 0; i < JS5_MAX_ARCHIVES; i++) {
+		if (cache->idx[i]) fclose(cache->idx[i]);
+		cache->idx[i] = NULL;
+	}
+	cache->openCount = cache->openNext = 0;
+	if (cache->master) fclose(cache->master);
+	if (cache->data) fclose(cache->data);
+	int rc = write_groups(cache, patches, count, starts);
+	free(starts);
+	if (open_files(cache) != 0) rc = -12;
+	for (int i = 0; i < count; i++) if (patches[i].archive == 255 && patches[i].group < JS5_MAX_ARCHIVES) cache->indexCrcKnown[patches[i].group] = 0;
+	lock_files(0);
+	return rc;
+}
+
+int js5_load_index(Js5Cache* cache, int archive) {
+	lock_files(1);
+	int rc = load_index(cache, archive);
+	lock_files(0);
+	return rc;
 }
 
 int js5_group_file(const Js5Index* index, uint32_t group, const Js5Buffer* unpacked, uint32_t fileId, Js5Buffer* out) {

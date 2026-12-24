@@ -14,6 +14,7 @@ typedef struct {
 	uint32_t first[257]; // where each glyph's runs start, so first[c + 1] is where they end
 	FontRun* runs;
 	int lineHeight;
+	int topPad, bottomPad; // what the client leaves above and below a paragraph
 } GameFont;
 
 // Loads a font by name, such as p11_full. Returns 0 on success.

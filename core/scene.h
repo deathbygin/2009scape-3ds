@@ -19,6 +19,7 @@ typedef struct SceneBase {
 	int16_t* textures;
 	int8_t *info, *alpha, *textureIndex;
 	uint8_t* textureTypes;
+	int16_t *faceP, *faceM, *faceN; // the vertices a texture is laid over, NULL if there are none
 	VertexNormal* normals;
 	TriangleNormal* triangleNormals;
 	int ambient, contrast;
@@ -26,6 +27,7 @@ typedef struct SceneBase {
 	int32_t *fa, *fb, *fc; // lit colours, when not shareLight
 	int16_t* litTextures;
 	int32_t* vertexBones; // NPC models only, NULL if the model has none
+	int32_t* triangleBones; // of what is animated, for its transparency
 } SceneBase;
 
 enum { ENTITY_LIT = 1, ENTITY_RAW = 2, ENTITY_DYNAMIC = 3 };
@@ -40,6 +42,7 @@ typedef struct {
 	int16_t* textures;
 	uint8_t kind, ownsXZ, ownsY, ownsInfo, ownsLit;
 	int locId, shape, rotation, level, tileX, tileY;
+	int anim; // what it plays by itself, -1 if nothing
 } SceneEntity;
 
 typedef struct {
@@ -62,6 +65,7 @@ typedef struct {
 typedef struct {
 	SceneEntity* entity;
 	int xFine, yFine, zFine, locId;
+	uint8_t orientation;
 } SceneGround;
 
 typedef struct {
@@ -81,6 +85,45 @@ typedef struct SceneModel {
 	struct SceneModel* next;
 } SceneModel;
 
+// What characters, items and heads are built from. Each thread that builds them has its own, holding the models it
+// has decoded, so they never wait for each other. It needs only cache and types set.
+typedef struct {
+	Js5Cache* cache;
+	const TerrainTypes* types;
+	SceneModel* models[SCENE_MODEL_BUCKETS];
+	const int32_t* varps; // the server's variables, which decide how some NPCs look. All 0 when NULL
+} ModelSource;
+
+// Drops the decoded models.
+void scene_free_source(ModelSource* s);
+
+// An object that makes a sound by itself, and the tiles it covers.
+typedef struct SceneSound {
+	const ObjectSounds* sounds; // stays for the life of the program
+	uint8_t level, x, y, width, length, layer;
+} SceneSound;
+
+// An object that looks different as the server's variables change.
+typedef struct {
+	int32_t id, shown; // shown is the variant it was built as, or -1 if it cannot be seen
+	int32_t built; // the same, but stays as the map was built
+	uint8_t level, x, y, shape, rotation;
+	uint8_t extra, gone; // the game's own
+} SceneState;
+
+// The objects under water, in a list for each tile.
+typedef struct {
+	SceneEntity* entity;
+	int xFine, yFine, zFine;
+	uint16_t next; // one more than the place of the next one on the tile
+} SunkObject;
+
+typedef struct SceneSunk {
+	uint16_t first[SCENE_SIZE][SCENE_SIZE]; // one more than the place in objects, 0 if there is none
+	SunkObject* objects;
+	int count, room;
+} SceneSunk;
+
 typedef struct {
 	TerrainScene terrain;
 	SceneTile tiles[SCENE_LEVELS][SCENE_SIZE][SCENE_SIZE];
@@ -91,6 +134,14 @@ typedef struct {
 	long entityCount, baseCount;
 	uint8_t placeShape, placeOrientation, placeInteractable, placeMapscene;
 	int placeLocId;
+	struct SceneSound* sounds; // the objects that can be heard. scene_free drops these
+	int soundCount, soundRoom;
+	SceneState* states; // the objects with variants. scene_free drops these
+	int stateCount, stateRoom;
+	const int32_t* varps; // the server's variables, which choose the variants. All 0 when NULL
+	int keepBones; // set when an object is about to be animated that does not move by itself
+	struct SceneSunk* sunk; // the objects under water, NULL if there are none. scene_free drops them
+	const volatile int* cancel; // when set and nonzero, building stops early and the scene is only good for freeing
 } Scene;
 
 void scene_init(Scene* s, Js5Cache* cache, const TerrainTypes* types, int originX, int originY);
@@ -98,28 +149,72 @@ void scene_free(Scene* s);
 
 // Adds one placement, as SceneGraph.addLoc does. Terrain must already be read.
 void scene_add_loc(Scene* s, const LocPlacement* p);
+const LocDef* scene_get_loc(Scene* s, int id);
+
+// After a server's own definitions have replaced those on disk.
+void scene_forget_locs(void);
+
+// Reads part of a variable, from cs2.c. Must work on any thread.
+extern int (*scene_varbit_hook)(int id, const int32_t* varps);
+
+// The variant of an object that is shown now, which is itself for most, or NULL if it cannot be seen.
+const LocDef* scene_shown_loc(Scene* s, const LocDef* d);
 
 // Blends lighting between neighbouring objects and finishes them. Run after terrain_build.
 void scene_merge(Scene* s);
+
+// Adds an object on the bottom of the sea. heights are those of the bottom. After scene_merge.
+void scene_add_sunk(Scene* s, const LocPlacement* p, int32_t (*heights)[105]);
 
 // Gives animated and state-changing objects their default, unanimated model.
 // Their real appearance depends on the server and on animation time.
 void scene_resolve_dynamic(Scene* s);
 
-// NPC definitions are cached for the life of the program. Returns NULL for an unknown id.
-const NpcDef* scene_get_npc(Scene* s, int id);
+// Fills in the footing and shelf of the terrain, from the finished objects.
+void scene_find_floors(Scene* s);
 
-// The definition actually shown for an NPC, or NULL if it is invisible. Variable states are not tracked yet, so state 0 is used.
-const NpcDef* scene_shown_npc(Scene* s, const NpcDef* d);
+// Turns and settles the vertices of an animated object, which are posed facing north on flat ground. d is the definition
+// shown, and the rest is how its entity was placed.
+void scene_place_pose(const LocDef* d, int shape, int rotation, int32_t* vx, int32_t* vy, int32_t* vz, int count, int32_t (*heights)[105], int32_t (*above)[105], int xFine, int zFine, int base);
+void scene_unplace_pose(int shape, int rotation, int32_t* vx, int32_t* vz, int count);
+
+// Frees the decoded models once everything is placed. The few that scene_resolve_dynamic needs are read again.
+void scene_drop_models(Scene* s);
+
+// Frees what only the steps above need, before the mesh is made. The scene can still be drawn and picked from.
+void scene_drop_sources(Scene* s);
+
+// NPC definitions are cached for the life of the program. Only one thread may ask for them. Returns NULL for an unknown id.
+const NpcDef* scene_get_npc(ModelSource* s, int id);
+
+// NPCs are stored 128 to a group. False if getting this one would read its group from the SD card. The group can be
+// read elsewhere and given here instead, and then belongs to the cache.
+#define SCENE_NPC_ARCHIVE 18
+int scene_npc_ready(ModelSource* s, int id);
+void scene_give_npc_group(uint32_t group, Js5Buffer data);
+
+// The one shown for an NPC, which the server's variables can decide, or -1 if it is invisible.
+int scene_shown_npc_id(const ModelSource* s, const NpcDef* d);
+const NpcDef* scene_shown_npc(ModelSource* s, const NpcDef* d);
 
 // Builds a lit NPC model in its default pose, before resizing. Free with scene_free_base. Returns NULL if it has no model.
-SceneBase* scene_build_npc(Scene* s, const NpcDef* d);
+SceneBase* scene_build_npc(ModelSource* s, const NpcDef* d);
+
+// Effects work the same way as NPCs, with 256 to a group.
+#define SCENE_EFFECT_ARCHIVE 21
+const EffectDef* scene_get_effect(ModelSource* s, int id);
+int scene_effect_ready(int id);
+void scene_give_effect_group(uint32_t group, Js5Buffer data);
+SceneBase* scene_build_effect(ModelSource* s, const EffectDef* d);
+
+// Scales and turns an effect, which comes after its animation.
+void scene_shape_effect(int32_t* vx, int32_t* vy, int32_t* vz, int count, const EffectDef* d);
 
 // Builds the head shown beside dialogue. Free with scene_free_base. NULL if there is none.
-SceneBase* scene_build_npc_head(Scene* s, const NpcDef* d);
+SceneBase* scene_build_npc_head(ModelSource* s, const NpcDef* d);
 
 // Builds a model by its own number, for a picture on an interface. Free with scene_free_base.
-SceneBase* scene_build_raw(Scene* s, int model);
+SceneBase* scene_build_raw(ModelSource* s, int model);
 
 // A player's look. identikit holds 0, or 0x80000000 | body part, or 0x40000000 | item.
 typedef struct {
@@ -129,18 +224,19 @@ typedef struct {
 } PlayerLook;
 
 // Builds a lit player model in its default pose. Free with scene_free_base. Returns NULL if it has no parts.
-SceneBase* scene_build_player(Scene* s, const PlayerLook* look);
-SceneBase* scene_build_player_head(Scene* s, const PlayerLook* look);
+SceneBase* scene_build_player(ModelSource* s, const PlayerLook* look);
+SceneBase* scene_build_player_head(ModelSource* s, const PlayerLook* look);
 
-// Item definitions are cached for the life of the program. Returns NULL for an unknown id.
-const ObjDef* scene_get_obj(Scene* s, int id);
+// Item definitions are cached for the life of the program, and may be asked for from any thread. Returns NULL for an unknown id.
+const ObjDef* scene_get_obj(ModelSource* s, int id);
+int scene_obj_ready(int id); // false if getting it would read the SD card
 
 // Builds a lit item model for an icon, as ObjType.getInvModel does. Free with scene_free_base.
-SceneBase* scene_build_item(Scene* s, const ObjDef* d);
+SceneBase* scene_build_item(ModelSource* s, const ObjDef* d);
 
 // Lists every wearable item in id order. The server names worn items by position in this list.
 // Slow, since it reads every item. Returns the count, or -1. Free *out with free().
-int scene_wear_table(Scene* s, int32_t** out);
+int scene_wear_table(ModelSource* s, int32_t** out);
 
 // Applies an NPC's size scaling, which the client does last, after any animation.
 void scene_resize_npc(int32_t* vx, int32_t* vy, int32_t* vz, int count, const NpcDef* d);

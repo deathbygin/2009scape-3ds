@@ -10,11 +10,14 @@ static u8* markerBuffer = NULL;
 static u8* cursorBuffer = NULL;
 static int markerFrame = 0;
 static bool markerHidden = false; // for close-ups in the self-test
-static char serverHost[64] = "", username[16] = "", password[24] = "";
+#define SERVER_USUAL "play.2009scape.org"
+static char serverHost[64] = SERVER_USUAL, username[16] = "", password[24] = "";
 static int serverPort = 43595;
 
-static void logLine(const char* text) {
-	FILE* f = fopen(AUTOTEST_DIR "online_log.txt", "a");
+// Notes for the self-test. Playing the game writes nothing.
+static void testLog(const char* text) {
+	if (!selfTest) return;
+	FILE* f = fopen(AUTOTEST_DIR "autotest_log.txt", "a");
 	if (!f) return;
 	fprintf(f, "%s\n", text);
 	fclose(f);
@@ -22,9 +25,53 @@ static void logLine(const char* text) {
 
 static bool loginShowing = false; // the login screen owns both screens, so messages wait
 
+static int loadingAt;
+
 static void showMessage(const char* text) {
 	snprintf(statusLine, sizeof(statusLine), "%s", text);
-	if (!loginShowing) panelPresent();
+	if (loginShowing) return;
+	if (mapVisible() && mapLoaded) panelPresent();
+	else loadingTo(text, NULL, loadingAt);
+}
+
+// The system's keyboard stops the game's own loop until it closes, and the server drops whoever is silent for 20
+// seconds. Meanwhile this goes on listening and answering. The game itself is waiting, so nothing else uses the
+// connection, and what comes in is acted on once the keyboard is gone.
+#define TYPING_STACK (32 * 1024)
+#define TYPING_EVERY_MS 100
+static Thread typingThread = NULL;
+static volatile bool typingNow = false;
+static bool typingAlone = false; // for the self-test: as it was without this
+static long idleSince;
+
+static void typingMain(void* unused) {
+	(void)unused;
+	while (typingNow && net_poll(&net, nowMs()) == 0) svcSleepThread(TYPING_EVERY_MS * 1000000ll);
+}
+
+static void typingBegin(void) {
+	if (!net.connected || typingAlone) return;
+	s32 priority = 0x30;
+	svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
+	typingNow = true;
+	typingThread = threadCreate(typingMain, NULL, TYPING_STACK, priority - 1, -2, false);
+}
+
+static void typingEnd(void) {
+	typingNow = false;
+	if (typingThread) {
+		threadJoin(typingThread, U64_MAX);
+		threadFree(typingThread);
+		typingThread = NULL;
+	}
+	idleSince = nowMs(); // typing is not idling
+}
+
+static SwkbdButton keyboardShow(SwkbdState* keyboard, char* out, size_t size) {
+	typingBegin();
+	SwkbdButton pressed = swkbdInputText(keyboard, out, size);
+	typingEnd();
+	return pressed;
 }
 
 static bool askText(const char* hint, char* out, size_t size, bool secret) {
@@ -33,10 +80,10 @@ static bool askText(const char* hint, char* out, size_t size, bool secret) {
 	swkbdSetHintText(&keyboard, hint);
 	if (secret) swkbdSetPasswordMode(&keyboard, SWKBD_PASSWORD_HIDE_DELAY);
 	if (out[0]) swkbdSetInitialText(&keyboard, out);
-	return swkbdInputText(&keyboard, out, size) == SWKBD_BUTTON_CONFIRM && out[0];
+	return keyboardShow(&keyboard, out, size) == SWKBD_BUTTON_CONFIRM && out[0];
 }
 
-// Reads the server address. Returns false when no server is configured, which means offline mode.
+// Reads the server that was used last. Without one it stays the 2009scape server.
 static bool readServerFile(void) {
 	FILE* f = fopen(SERVER_FILE, "r");
 	if (!f) return false;
@@ -46,9 +93,10 @@ static bool readServerFile(void) {
 }
 
 static void placePlayerInstantly(void) {
+	net.self.jumped = 1;
 	playerViewX = net.localX + 0.5f;
 	playerViewZ = -(net.localY + 0.5f);
-	playerViewH = groundHeight(net.plane, playerViewX, -playerViewZ);
+	playerViewH = standHeight(net.plane, playerViewX, -playerViewZ);
 	targetX = playerViewX;
 	targetZ = playerViewZ;
 	targetH = playerViewH;
@@ -56,19 +104,30 @@ static void placePlayerInstantly(void) {
 
 static bool loadFromServer(void) {
 	if (menuOpen) closeMenu(); // its entries point into the list about to be replaced
-	waitForGpu(); // the old map is about to be overwritten, and the last frame may still be drawing it
+	loadingAt = 0;
 	showMessage("Building the map...");
 	net.rebuildPending = 0;
 	char name[32];
 	snprintf(name, sizeof(name), "zone_%d_%d", net.zoneX, net.zoneY);
-	resetChanges();
-	anim_clear_framesets(); // the scene builder needs the memory back
-	bool ok = loadZone(net.zoneX, net.zoneY, (const int32_t (*)[4])net.keys, net.regionCount, net.localX, net.localY, net.plane, name);
+	mapCancel();
+	forgetAnimations(true); // the scene builder needs the memory back
+	bool ok = loadZone(net.zoneX, net.zoneY, (const int32_t (*)[4])net.keys, net.regionCount, serverPieces(), net.localX, net.localY, net.plane, name);
 	if (ok) placePlayerInstantly();
 	walkFlagX = walkFlagY = -1;
-	logLine(ok ? loadReport : statusLine);
+	testLog(ok ? loadReport : statusLine);
 	panelDirty = true;
 	return ok;
+}
+
+// The server has moved us to a new area. If the player is still on the old map, play goes on while the new one is built.
+static bool changeArea(void) {
+	if (menuOpen) closeMenu(); // its entries hold tiles of the old area
+	struct mallinfo info = mallinfo();
+	if (info.uordblks > MAP_HEAP_BUSY) forgetAnimations(false);
+	if (!mapBeginBackground()) return loadFromServer();
+	net.rebuildPending = 0;
+	panelDirty = true;
+	return true;
 }
 
 // A plain blocking connect is what the 3DS handles reliably, so it runs on its own thread while this one
@@ -137,61 +196,97 @@ static bool startNetwork(void) {
 	return true;
 }
 
+// Kept while playing, in memory only, so that a lost connection can be taken up again. Wiped when the session ends.
+static char sessionPassword[sizeof(password)];
+static bool playAgain = false; // the welcome screen was passed before the connection was lost
+static bool reconnecting = false;
+
+#define IDLE_LIMIT_MS 300000u
+#define IDLE_AGAIN_MS 10000u
+static u32 idleLimitMs = IDLE_LIMIT_MS; // shorter in the self-test
+static long idleSince = 0, idlesSent = 0;
+
+static int loginFailure; // why there was no reply: a negative number from net_login
+
 static bool goOnline(void) {
 	if (!startNetwork()) return false;
 	char line[96];
 	snprintf(line, sizeof(line), "Connecting to %s:%d...", serverHost, serverPort);
-	showMessage(line);
+	if (!reconnecting) showMessage(line);
 	net_connect_hook = connectOnThread;
-	if (net_login(&net, serverHost, serverPort, username, password) != 0) {
+	int filters[3] = {net.publicFilter, net.privateFilter, net.tradeFilter};
+	loginFailure = net_login(&net, serverHost, serverPort, username, password);
+	if (loginFailure == -7) loginFailure = -3;
+	if (loginFailure != 0) {
 		snprintf(statusLine, sizeof(statusLine), "Login failed: %.70s", net.error);
-		logLine(statusLine);
 		if (net.sock > 0) net_close(&net);
 		return false;
 	}
+	if (reconnecting) {
+		// The server kept these and never says what they are.
+		net.publicFilter = filters[0];
+		net.privateFilter = filters[1];
+		net.tradeFilter = filters[2];
+	}
+	idleSince = nowMs();
+	memcpy(sessionPassword, password, sizeof(sessionPassword));
 	memset(password, 0, sizeof(password));
 	resetQuests();
 	resetTabs();
+	resetScreens();
+	resetEffects();
+	cameraReset();
 	resetSocial();
 	loadChatCodec();
 	loadFonts();
+	if (!reconnecting) audioEnterGame();
 	online = true;
 	return true;
 }
 
-#define HEALTH_LOG_MS 5000
-
-// Written every few seconds so that the last lines before a crash say what was happening.
-static void logHealth(double frameMs) {
-	static long last = 0;
+// client.mainLoop: nothing touched for five minutes, and then every ten seconds. The server logs the player out for it.
+static void idleTick(bool touched) {
 	long now = nowMs();
-	if ((u32)now - (u32)last < HEALTH_LOG_MS) return;
-	last = now;
-	struct mallinfo info = mallinfo();
-	char line[300];
-	snprintf(line, sizeof(line), "health up_min=%d temp=%d linear_kb=%lu cmd=%.2f cut=%ld draws=%lu frame_max=%.1f gpu_max=%.1f panels=%ld corrupt=%ld checks=%ld tab=%d swapped=%d view=%d heap_kb=%lu npcs=%d players=%d ground=%d dynamic=%d hidden=%d poses=%ld resets=%ld",
-		minutesSinceBoot(), consoleTemperature(), (unsigned long)(linearSpaceFree() >> 10), cmdPeakRecent, cmdFramesCut, (unsigned long)drawCallsPeak, frameMsPeak, gpuMsPeak, panelsShown, meshCorrupt, meshChecks, panelTab, gameOnBottom, RADII[radiusIndex], (unsigned long)(info.uordblks >> 10),
-		net.npcCount, net.playerCount, net.groundCount, dynamicCount, hiddenCount, npcPosesBuilt, npcPoolResets);
-	logLine(line);
-	integrityQuickCheck();
-	cmdPeakRecent = 0;
-	frameMsPeak = gpuMsPeak = 0;
-	panelsShown = 0;
+	if (touched || !online || net.inLobby) idleSince = now;
+	if ((u32)now - (u32)idleSince <= idleLimitMs) return;
+	idleSince = now - (long)(idleLimitMs - IDLE_AGAIN_MS);
+	net_idle(&net);
+	idlesSent++;
 }
 
 // Runs once per frame while connected. Returns false when the connection has ended.
 static bool updateOnline(double frameMs, bool* sceneReady) {
 	if (net_poll(&net, nowMs()) != 0) {
 		snprintf(statusLine, sizeof(statusLine), "Disconnected: %.70s", net.error);
-		logLine(statusLine);
 		online = false;
 		panelDirty = true;
 		return false;
 	}
-	if (net.rebuildPending) *sceneReady = loadFromServer();
-	else {
+	if (net.rebuildPending) *sceneReady = changeArea();
+	int arrived = mapFinishBackground(menuOpen); // an open menu points into the old map's list
+	if (arrived > 0) panelDirty = true;
+	if (arrived < 0) *sceneReady = loadFromServer();
+	// Object changes belong to the new map, so they wait until it is here.
+	if (!mapThread) {
 		if (net.changeCount > 0) waitForGpu();
 		applyChanges();
+		if (*sceneReady) statesUpdate();
+	}
+	if (net.flagCleared) {
+		net.flagCleared = 0;
+		walkFlagX = walkFlagY = -1;
+		panelDirty = true;
+	}
+	runMode = net.varps[VARP_RUN] != 0;
+	static int energySeen = -1, runSeen = -1;
+	if (energySeen != net.runEnergy || runSeen != runMode) {
+		energySeen = net.runEnergy;
+		runSeen = runMode;
+		panelDirty = true;
+	}
+	if (net.inLobby && playAgain) {
+		playAgain = false;
+		net_play(&net);
 	}
 	if (statsSeen != net.statVersion) {
 		statsSeen = net.statVersion;
@@ -206,31 +301,37 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	updateGuide();
 	updateHead();
 	updateStore();
+	updateOverlays(frameMs);
+	updateOrbs();
+	updateScreens();
+	drawOverlayPicture();
 	updatePrompt();
 	updateOverlay();
+	updateHints();
 
-	float wantX = net.localX + 0.5f, wantZ = -(net.localY + 0.5f);
-	float step = (float)(frameMs / 1000.0) * (runMode ? 3.6f : 1.8f);
-	float dx = wantX - playerViewX, dz = wantZ - playerViewZ, distance = sqrtf(dx * dx + dz * dz);
-	if (distance > 8.0f || distance <= step) {
-		playerViewX = wantX;
-		playerViewZ = wantZ;
-	} else {
-		playerViewX += dx / distance * step;
-		playerViewZ += dz / distance * step;
+	updateNpcs(frameMs); // which says where the player is as well
+	int flagFar = walkFlagX < 0 ? 9 : abs(net.localX - walkFlagX) > abs(net.localY - walkFlagY) ? abs(net.localX - walkFlagX) : abs(net.localY - walkFlagY);
+	// Whoever it was on may have walked off, and then the player ends up somewhere else. Standing still for a while tells.
+	static int stillX, stillY, stillFlagX, stillFlagY;
+	static u32 stillSince;
+	if (net.localX != stillX || net.localY != stillY || walkFlagX != stillFlagX || walkFlagY != stillFlagY) {
+		stillX = net.localX;
+		stillY = net.localY;
+		stillFlagX = walkFlagX;
+		stillFlagY = walkFlagY;
+		stillSince = (u32)nowMs();
 	}
-	if (net.localX == walkFlagX && net.localY == walkFlagY) {
+	bool settled = walkFlagBeside && walkFlagX >= 0 && (u32)nowMs() - stillSince >= WALK_SETTLED_MS;
+	if (settled || flagFar <= (walkFlagBeside ? 1 : 0)) {
 		walkFlagX = walkFlagY = -1;
 		panelDirty = true;
 	}
-	float wantH = groundHeight(net.plane, playerViewX, -playerViewZ);
+	float wantH = standHeight(net.plane, playerViewX, -playerViewZ);
 	playerViewH += (wantH - playerViewH) * 0.2f;
-	targetX = playerViewX;
-	targetZ = playerViewZ;
-	targetH = playerViewH;
-	updateNpcs(frameMs);
+	cameraComeAfter(frameMs);
+	updateCamera(frameMs);
+	audioUpdate(frameMs);
 	meshCheckStep();
-	logHealth(frameMs);
 	return true;
 }
 

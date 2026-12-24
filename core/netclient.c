@@ -43,6 +43,8 @@
 #define OP_IF_OBJECT 50
 #define OP_IF_ANGLE 132
 #define OP_IF_HIDE 21
+#define OP_IF_ACCESS 165
+#define OP_OFFER 116
 #define OP_CONTINUE 132
 #define OP_STAT 38
 #define OP_OBJ_REVEAL 33
@@ -53,8 +55,14 @@
 #define OP_INV_PARTIAL 22
 #define OP_INV_CLEAR 144
 #define OP_LOGOUT 86
+#define OP_REBOOT 85
 #define OP_MESSAGE 70
 #define OP_ZONE_FOLLOWS 26
+#define OP_PROJECTILE 16
+#define OP_PROJECTILE_HALF 121 // from and to half tiles
+#define OP_PROJECTILE_HAND 104 // the same, from someone's hand
+#define OP_TILE_EFFECT 17
+#define OP_ENTITY_EFFECT 56
 #define OP_ZONE_ENCLOSED 230
 #define OP_ZONE_RESET 112
 #define OP_LOC_ADD 179
@@ -66,13 +74,19 @@
 #define OP_IF_NPC_HEAD 73
 #define OP_IF_PLAYER_HEAD 66
 #define OP_IF_ANIM 36
+#define OP_IF_PLACE 119
+#define OP_LAST_LOGIN 164
 #define OP_RUN_SCRIPT 115
 #define OP_ANSWER_NUMBER 23
 #define OP_ANSWER_NAME 244
 #define OP_ANSWER_TEXT 65
+#define OP_ANSWER_ITEM 111
 #define OP_PUBLIC_CHAT 237
 #define OP_PRIVATE_CHAT 201
 #define OP_CLAN_JOIN 104
+#define OP_CLAN_KICK 162
+#define OP_FRIEND_RANK 188
+#define OP_QUICK_CHAT 167
 #define OP_PRIVATE_IN 0
 #define OP_PRIVATE_ECHO 71
 #define OP_CLAN_MESSAGE 54
@@ -92,6 +106,28 @@
 #define OP_VARBIT_SMALL 37
 #define OP_VARBIT_LARGE 84
 #define OP_VARP_RESET 89
+#define OP_RUN_ENERGY 234
+#define OP_LOC_ANIM 20
+#define OP_HINT 217
+#define OP_VARC_SMALL 65
+#define OP_VARC_LARGE 69
+#define OP_CLEAR_FLAG 153
+#define OP_FILTERS 232 // the same three bytes as the client's own
+#define OP_SET_FILTERS 157
+#define OP_REPORT 99
+#define OP_IDLE 245
+#define OP_SONG 4
+#define OP_JINGLE 208
+#define OP_SOUND 172
+#define OP_AREA_SOUND 97
+#define OP_SONG_ENDED 137
+#define OP_MINIMAP_STATE 192
+#define OP_CAMERA_MOVE 154
+#define OP_CAMERA_LOOK 125
+#define OP_CAMERA_ANGLE 187
+#define OP_CAMERA_SHAKE 27
+#define OP_CAMERA_RESET 24
+#define HINT_ARROWS 6 // how many kinds the cache has
 #define LOBBY_ROOT 549
 
 // ---- RSA with the public key from the client source ----
@@ -304,6 +340,11 @@ static int32_t mg4(In* b) {
 	return (int32_t)((uint32_t)v << 24 | (uint32_t)a << 16 | (uint32_t)d << 8 | (uint32_t)c);
 }
 
+static int32_t img4(In* b) {
+	int a = g1(b), v = g1(b), c = g1(b), d = g1(b);
+	return (int32_t)((uint32_t)c << 24 | (uint32_t)d << 16 | (uint32_t)a << 8 | (uint32_t)v);
+}
+
 static int gbits(In* b, int count) {
 	int value = 0;
 	for (int i = 0; i < count; i++, b->bitPos++) {
@@ -323,41 +364,125 @@ static NetPicture* picture_slot(NetClient* c, int id) {
 	return &c->pictures[at];
 }
 
+static void enter_area(NetClient* c, int zoneX, int zoneY, int localX, int localY, int plane);
+
+// The server sometimes names the area we are already in. The client ignores that, and so must this: building it again
+// would lose every change to its objects, which are not sent a second time.
+static int in_area(const NetClient* c, int zoneX, int zoneY, int plane) {
+	return c->rebuilds > 0 && c->zoneX == zoneX && c->zoneY == zoneY && c->plane == plane;
+}
+
 static void handle_rebuild(NetClient* c, const uint8_t* data, int length) {
 	In b = {data, length, 0, 0};
-	int oldZoneX = c->zoneX, oldZoneY = c->zoneY;
 	int localX = g2add(&b);
 	int count = (length - b.pos) / 16;
 	if (count > NET_MAX_REGIONS) count = NET_MAX_REGIONS;
+	int32_t keys[NET_MAX_REGIONS][4];
 	for (int i = 0; i < count; i++)
-		for (int k = 0; k < 4; k++) c->keys[i][k] = mg4(&b);
-	c->plane = g1sub(&b);
-	c->zoneX = g2(&b);
-	c->zoneY = g2add(&b);
-	c->localY = g2add(&b);
-	c->localX = localX;
+		for (int k = 0; k < 4; k++) keys[i][k] = mg4(&b);
+	int plane = g1sub(&b), zoneX = g2(&b), zoneY = g2add(&b), localY = g2add(&b);
+	if (!c->inPieces && in_area(c, zoneX, zoneY, plane)) return;
+	memcpy(c->keys, keys, sizeof(keys[0]) * (size_t)count);
+	c->inPieces = 0;
+	enter_area(c, zoneX, zoneY, localX, localY, plane);
 	c->regionCount = 0;
 	for (int rx = (c->zoneX - 6) / 8; rx <= (c->zoneX + 6) / 8; rx++)
 		for (int ry = (c->zoneY - 6) / 8; ry <= (c->zoneY + 6) / 8; ry++)
 			if (c->regionCount < NET_MAX_REGIONS) c->regions[c->regionCount++] = rx << 8 | ry;
+}
+
+// Houses, some minigames and cutscenes are copies made for one player. The server lists which zone of the real map
+// goes in each place, and how it is turned. The keys belong to the source regions, in the order they first appear.
+static void handle_rebuild_pieces(NetClient* c, const uint8_t* data, int length) {
+	In b = {data, length, 0, 0};
+	int localX = ig2add(&b), zoneX = ig2add(&b), plane = g1sub(&b), localY = ig2add(&b);
+	b.bitPos = b.pos * 8;
+	int changed = !c->inPieces;
+	c->regionCount = 0;
+	for (int level = 0; level < 4; level++)
+		for (int x = 0; x < 13; x++)
+			for (int y = 0; y < 13; y++) {
+				int piece = gbits(&b, 1) ? gbits(&b, 26) : -1;
+				if (c->pieces[level][x][y] != piece) changed = 1;
+				c->pieces[level][x][y] = piece;
+				if (piece < 0) continue;
+				int region = (piece >> 17 & 0x7F) << 8 | (piece >> 6 & 0xFF), known = 0;
+				for (int i = 0; i < c->regionCount && !known; i++) known = c->regions[i] == region;
+				if (!known && c->regionCount < NET_MAX_REGIONS) c->regions[c->regionCount++] = region;
+			}
+	b.pos = (b.bitPos + 7) >> 3;
+	// The zone follows the keys, so whatever stands before the last two bytes is keys.
+	int count = (length - b.pos) / 16;
+	memset(c->keys, 0, sizeof(c->keys));
+	for (int i = 0; i < count; i++)
+		for (int k = 0; k < 4; k++) {
+			int32_t key = mg4(&b);
+			if (i < NET_MAX_REGIONS) c->keys[i][k] = key;
+		}
+	c->inPieces = 1;
+	int zoneY = g2(&b);
+	if (!changed && in_area(c, zoneX, zoneY, plane)) return;
+	enter_area(c, zoneX, zoneY, localX, localY, plane);
+}
+
+static void shift_entity(NetNpc* n, int x, int y) {
+	n->x -= x;
+	n->y -= y;
+	for (int i = 0; i < NET_PATH; i++) {
+		n->pathX[i] -= x;
+		n->pathY[i] -= y;
+	}
+	n->fineX -= x * 128;
+	n->fineY -= y * 128;
+	n->lastX -= x * 128;
+	n->lastY -= y * 128;
+	n->viewX -= (float)x;
+	n->viewY -= (float)y;
+}
+
+// PathingEntity.move, for one tile, which may be the one they are on.
+static void path_to(NetNpc* n, int x, int y, int speed) {
+	if (n->pathCount < NET_PATH - 1) n->pathCount++;
+	n->pathX[0] = n->x;
+	n->pathY[0] = n->y;
+	for (int i = n->pathCount; i > 0; i--) {
+		n->pathX[i] = n->pathX[i - 1];
+		n->pathY[i] = n->pathY[i - 1];
+		n->pathSpeed[i] = n->pathSpeed[i - 1];
+	}
+	n->x = n->pathX[0] = x;
+	n->y = n->pathY[0] = y;
+	n->pathSpeed[0] = (uint8_t)speed;
+	n->pathNew = 1;
+}
+
+// PathingEntity.teleport. A short way is walked unless the server says otherwise.
+static void put_entity(NetNpc* n, int x, int y, int atOnce) {
+	int dx = x - n->x, dy = y - n->y;
+	if (!atOnce && dx >= -8 && dx <= 8 && dy >= -8 && dy <= 8) {
+		path_to(n, x, y, 1);
+		return;
+	}
+	n->x = n->pathX[0] = x;
+	n->y = n->pathY[0] = y;
+	n->pathCount = 0;
+	n->pathNew = n->jumped = 1;
+}
+
+// Moves everything known about to the new scene's coordinates and asks for the scene to be built.
+static void enter_area(NetClient* c, int zoneX, int zoneY, int localX, int localY, int plane) {
+	int oldZoneX = c->zoneX, oldZoneY = c->zoneY;
+	c->zoneX = zoneX;
+	c->zoneY = zoneY;
+	c->localX = localX;
+	c->localY = localY;
+	c->plane = plane;
 	// NPCs stay known across a rebuild, so their positions follow the new scene origin.
 	int shiftX = (c->zoneX - oldZoneX) * 8, shiftY = (c->zoneY - oldZoneY) * 8;
-	for (int i = 0; i < c->npcCount; i++) {
-		NetNpc* n = &c->npcs[i];
-		n->x -= shiftX;
-		n->y -= shiftY;
-		n->viewX -= (float)shiftX;
-		n->viewY -= (float)shiftY;
-	}
-	for (int i = 0; i < c->playerCount; i++) {
-		NetNpc* n = &c->players[i];
-		n->x -= shiftX;
-		n->y -= shiftY;
-		n->viewX -= (float)shiftX;
-		n->viewY -= (float)shiftY;
-	}
-	c->self.x = c->localX;
-	c->self.y = c->localY;
+	for (int i = 0; i < c->npcCount; i++) shift_entity(&c->npcs[i], shiftX, shiftY);
+	for (int i = 0; i < c->playerCount; i++) shift_entity(&c->players[i], shiftX, shiftY);
+	shift_entity(&c->self, shiftX, shiftY);
+	if (c->self.x != localX || c->self.y != localY) put_entity(&c->self, localX, localY, 0);
 	// The server sends the items of the new scene again.
 	c->groundCount = 0;
 	c->groundVersion++;
@@ -383,16 +508,32 @@ static int g4(In* b) {
 }
 
 static NetInv* inventory_for(NetClient* c, int id) {
-	for (int i = 0; i < c->invCount; i++) if (c->invs[i].id == id) return &c->invs[i];
-	if (c->invCount == NET_MAX_INVS) return NULL;
-	NetInv* inv = &c->invs[c->invCount++];
+	static long used = 0;
+	NetInv* inv = NULL;
+	for (int i = 0; i < c->invCount && !inv; i++) if (c->invs[i].id == id) inv = &c->invs[i];
+	if (!inv && c->invCount < NET_MAX_INVS) inv = &c->invs[c->invCount++];
+	for (int i = 0; i < c->invCount && (!inv || (inv->id != id && inv->used)); i++) {
+		if (c->invs[i].id >= NET_KEPT_INVS && (!inv || c->invs[i].used < inv->used)) inv = &c->invs[i];
+	}
+	if (!inv) return NULL;
+	if (inv->id != id) inv->count = 0;
 	inv->id = id;
-	inv->count = 0;
+	inv->used = ++used;
 	return inv;
 }
 
 static void set_inventory_slot(NetInv* inv, int slot, int item, int amount) {
 	if (slot < 0 || slot >= NET_INV_SIZE) return;
+	if (slot >= inv->room) {
+		int room = slot < 28 ? 28 : slot < 100 ? 100 : NET_INV_SIZE;
+		int32_t* items = realloc(inv->items, sizeof(int32_t) * (size_t)room);
+		if (!items) return;
+		inv->items = items;
+		int32_t* amounts = realloc(inv->amounts, sizeof(int32_t) * (size_t)room);
+		if (!amounts) return;
+		inv->amounts = amounts;
+		inv->room = room;
+	}
 	while (inv->count <= slot) {
 		inv->items[inv->count] = -1;
 		inv->amounts[inv->count++] = 0;
@@ -404,19 +545,23 @@ static void set_inventory_slot(NetInv* inv, int slot, int item, int amount) {
 static void start_entity(NetNpc* n, int index) {
 	memset(n, 0, sizeof(*n));
 	n->index = index;
-	n->pendingSeq = NET_NO_SEQ;
-	n->faceEntity = n->seqId = n->moveSeq = -1;
+	n->pendingSeq = n->pendingEffect = NET_NO_SEQ;
+	n->faceEntity = n->seqId = n->moveSeq = n->effectId = -1;
 }
 
-static void move_npc(NetNpc* n, int direction) {
+static void move_npc(NetNpc* n, int direction, int speed) {
 	static const int DX[8] = {-1, 0, 1, -1, 1, -1, 0, 1}, DY[8] = {1, 1, 1, 0, 0, -1, -1, -1};
-	static const int ANGLES[8] = {768, 1024, 1280, 512, 1536, 256, 0, 1792};
-	n->x += DX[direction];
-	n->y += DY[direction];
-	n->angle = ANGLES[direction];
+	path_to(n, n->x + DX[direction], n->y + DY[direction], speed);
 }
 
-// Protocol.npcCombat. Damage, graphics and speech are skipped for now.
+static void set_effect(NetClient* c, NetNpc* n, int id, int delay, int height) {
+	n->pendingEffect = id == 65535 ? -1 : id;
+	n->pendingEffectDelay = delay;
+	n->pendingEffectHeight = height;
+	c->effectsSeen++;
+}
+
+// Protocol.npcCombat.
 static void read_npc_extended(NetClient* c, NetNpc* n, In* b) {
 	int flags = g1(b);
 	if (flags & 0x8) flags += g1(b) << 8;
@@ -441,7 +586,10 @@ static void read_npc_extended(NetClient* c, NetNpc* n, In* b) {
 		if (n->faceEntity == 65535) n->faceEntity = -1;
 		c->npcFaceUpdates++;
 	}
-	if (flags & 0x80) b->pos += 6;
+	if (flags & 0x80) {
+		int id = g2add(b), packed = ig4(b);
+		set_effect(c, n, id, packed & 0xFFFF, packed >> 16);
+	}
 	if (flags & 0x1) n->type = g2le(b);
 	if (flags & 0x20) {
 		int length = 0, letter;
@@ -458,6 +606,9 @@ static void read_npc_extended(NetClient* c, NetNpc* n, In* b) {
 	if (flags & 0x200) {
 		n->faceX = g2add(b);
 		n->faceY = g2(b);
+		c->npcTurned = n->index;
+		c->npcTurnX = n->faceX;
+		c->npcTurnY = n->faceY;
 		c->npcFaceUpdates++;
 	}
 }
@@ -480,14 +631,14 @@ static void handle_npc_info(NetClient* c, const uint8_t* data, int length) {
 			if (type == 3) continue;
 			int hasExtended = type == 0;
 			if (type == 1) {
-				move_npc(&n, gbits(&b, 3));
+				move_npc(&n, gbits(&b, 3), 1);
 				hasExtended = gbits(&b, 1);
 			} else if (type == 2) {
 				if (gbits(&b, 1)) {
-					move_npc(&n, gbits(&b, 3));
-					move_npc(&n, gbits(&b, 3));
+					move_npc(&n, gbits(&b, 3), 2);
+					move_npc(&n, gbits(&b, 3), 2);
 				} else {
-					move_npc(&n, gbits(&b, 3));
+					move_npc(&n, gbits(&b, 3), 0);
 				}
 				hasExtended = gbits(&b, 1);
 			}
@@ -546,15 +697,15 @@ static void read_look(NetLook* l, const uint8_t* data, int length) {
 	l->female = (uint8_t)(flags & 1);
 	l->size = (uint8_t)((flags >> 3 & 7) + 1);
 	l->npcId = -1;
-	g1(&b);
-	g1(&b);
+	l->skullIcon = (int8_t)g1(&b);
+	l->prayerIcon = (int8_t)g1(&b);
 	for (int i = 0; i < 12; i++) {
 		int high = g1(&b);
 		if (high == 0) continue;
 		int value = high << 8 | g1(&b);
 		if (i == 0 && value == 65535) {
 			l->npcId = g2(&b);
-			g1(&b);
+			l->team = g1(&b);
 			break;
 		}
 		l->slots[i] = (uint16_t)value;
@@ -565,7 +716,14 @@ static void read_look(NetLook* l, const uint8_t* data, int length) {
 	for (int i = 0; i < 8; i++) name = name << 8 | (uint64_t)g1(&b);
 	decode37(name, l->name);
 	l->combat = (uint8_t)g1(&b);
+	l->combatFull = l->combat;
+	l->combatRange = -1;
 	if (showSkill) l->skill = g2(&b);
+	else {
+		l->combatFull = (uint8_t)g1(&b);
+		int range = g1(&b);
+		if (range != 255) l->combatRange = (int16_t)range;
+	}
 	l->valid = 1;
 }
 
@@ -573,13 +731,22 @@ static int gsmart_size(In* b) {
 	return b->pos < b->size && b->data[b->pos] >= 128 ? 2 : 1;
 }
 
+static int gsmart(In* b) {
+	return gsmart_size(b) == 2 ? g2(b) - 32768 : g1(b);
+}
+
 // Protocol.readExtendedPlayerInfo. Chat, damage and graphics are skipped for now.
-static void add_chat(NetClient* c, int kind, const char* who, const char* text) {
+static void add_chat_from(NetClient* c, int kind, int rights, const char* who, const char* text) {
 	NetChat* line = &c->chat[c->chatVersion % NET_CHAT_LINES];
 	line->kind = (uint8_t)kind;
+	line->rights = (uint8_t)rights;
 	snprintf(line->who, sizeof(line->who), "%s", who);
 	snprintf(line->text, sizeof(line->text), "%s", text);
 	c->chatVersion++;
+}
+
+static void add_chat(NetClient* c, int kind, const char* who, const char* text) {
+	add_chat_from(c, kind, 0, who, text);
 }
 
 static uint64_t g8(In* b) {
@@ -618,16 +785,36 @@ static void read_public_chat(NetClient* c, NetNpc* n, int id, In* b) {
 	uint8_t reversed[256];
 	for (int i = 0; i < length && b->pos + (size_t)i < b->size; i++) reversed[length - 1 - i] = b->data[b->pos + (size_t)i];
 	b->pos += (size_t)length;
-	if (effects & 0x8000) return; // a quick chat phrase, not supported yet
 	char who[16], text[NET_CHAT_TEXT];
-	In packed = {reversed, (size_t)length, 0, 0};
-	read_packed(&packed, text, sizeof(text));
+	if (effects & 0x8000) { // a phrase of the quick chat
+		effects &= 0x7FFF;
+		if (!c->onPhrase || !c->onPhrase(reversed, length, text, sizeof(text))) return;
+	} else {
+		In packed = {reversed, (size_t)length, 0, 0};
+		read_packed(&packed, text, sizeof(text));
+	}
 	if (id == NET_SELF_ID) net_name_from_key(c->selfKey, who, sizeof(who));
 	else snprintf(who, sizeof(who), "%s", c->looks[id].name);
-	if (rights <= 1 && ignored(c, net_name_key(who))) return;
-	add_chat(c, NET_CHAT_PUBLIC, who, text);
+	if (net_on_tutorial_island(c) || (rights <= 1 && ignored(c, net_name_key(who)))) return;
+	add_chat_from(c, NET_CHAT_PUBLIC, rights, who, text);
 	snprintf(n->overhead, sizeof(n->overhead), "%s", text);
+	n->overheadColour = (uint8_t)(effects >> 8);
+	n->overheadEffect = (uint8_t)effects;
 	n->overheadNew = 1;
+}
+
+// The server moves someone along a line itself, first to where it begins and then to where it ends.
+static void read_slide(const NetClient* c, NetNpc* n, In* b) {
+	static const int ANGLES[4] = {1024, 1536, 0, 512};
+	int left = (c->zoneX - 6) * 8, low = (c->zoneY - 6) * 8;
+	n->slideFromX = left + g1neg(b);
+	n->slideFromY = low + g1(b);
+	n->slideToX = left + g1add(b);
+	n->slideToY = low + g1(b);
+	n->slideStart = g2le(b);
+	n->slideEnd = g2le(b);
+	n->slideAngle = ANGLES[g1neg(b) & 3];
+	n->slideNew = 1;
 }
 
 static void read_player_extended(NetClient* c, NetNpc* n, int id, In* b) {
@@ -656,14 +843,24 @@ static void read_player_extended(NetClient* c, NetNpc* n, int id, In* b) {
 		n->faceEntity = g2add(b);
 		if (n->faceEntity == 65535) n->faceEntity = -1;
 	}
-	if (flags & 0x400) b->pos += 9;
+	if (flags & 0x400) read_slide(c, n, b);
 	if (flags & 0x20) {
 		int length = 0, letter;
 		while (b->pos < b->size && (letter = g1(b)) != 0) {
 			if (length < (int)sizeof(n->overhead) - 1) n->overhead[length++] = (char)letter;
 		}
 		n->overhead[length] = 0;
+		n->overheadColour = n->overheadEffect = 0;
 		n->overheadNew = 1;
+		// The player's own are also listed, and those of others that are marked for it.
+		int marked = n->overhead[0] == '~';
+		if (marked) memmove(n->overhead, n->overhead + 1, (size_t)length);
+		if (marked || id == NET_SELF_ID) {
+			char who[16];
+			if (id == NET_SELF_ID) net_name_from_key(c->selfKey, who, sizeof(who));
+			else snprintf(who, sizeof(who), "%s", c->looks[id].name);
+			add_chat(c, NET_CHAT_PUBLIC, who, n->overhead);
+		}
 	}
 	if (flags & 0x200) {
 		int damage = read_smart(b), type = g1sub(b);
@@ -673,7 +870,10 @@ static void read_player_extended(NetClient* c, NetNpc* n, int id, In* b) {
 		int count = g1neg(b);
 		b->pos += count * 5;
 	}
-	if (flags & 0x100) b->pos += 6;
+	if (flags & 0x100) {
+		int id = g2le(b), packed = mg4(b);
+		set_effect(c, n, id, packed & 0xFFFF, packed >> 16);
+	}
 	if (flags & 0x40) {
 		n->faceX = g2(b);
 		n->faceY = g2le_add(b);
@@ -683,17 +883,14 @@ static void read_player_extended(NetClient* c, NetNpc* n, int id, In* b) {
 // Reads one player's walk or run. Returns whether an extended update follows.
 static int read_player_move(NetNpc* n, In* b, int type) {
 	if (type == 1) {
-		move_npc(n, gbits(b, 3));
-		n->running = 0;
+		move_npc(n, gbits(b, 3), 1);
 		return gbits(b, 1);
 	}
 	if (gbits(b, 1)) {
-		move_npc(n, gbits(b, 3));
-		move_npc(n, gbits(b, 3));
-		n->running = 1;
+		move_npc(n, gbits(b, 3), 2);
+		move_npc(n, gbits(b, 3), 2);
 	} else {
-		move_npc(n, gbits(b, 3));
-		n->running = 0;
+		move_npc(n, gbits(b, 3), 0);
 	}
 	return gbits(b, 1);
 }
@@ -711,12 +908,11 @@ static void handle_player_info(NetClient* c, const uint8_t* data, int length) {
 		if (type == 0) {
 			extended[extendedCount++] = -1;
 		} else if (type == 3) {
-			int y = gbits(&b, 7);
-			gbits(&b, 1);
+			int y = gbits(&b, 7), atOnce = gbits(&b, 1);
 			c->plane = gbits(&b, 2);
 			if (gbits(&b, 1)) extended[extendedCount++] = -1;
-			c->self.x = gbits(&b, 7);
-			c->self.y = y;
+			int x = gbits(&b, 7);
+			put_entity(&c->self, x, y, atOnce);
 			c->teleports++;
 		} else {
 			if (read_player_move(&c->self, &b, type)) extended[extendedCount++] = -1;
@@ -806,12 +1002,119 @@ static void read_ground(NetClient* c, int opcode, In* b) {
 	}
 }
 
+static void add_sound(NetClient* c, const NetSound* s) {
+	c->soundsSeen++;
+	if (c->soundCount == NET_MAX_SOUNDS) c->soundsLost++;
+	else c->sounds[c->soundCount++] = *s;
+}
+
+// Heard only within a tile of how far it carries.
+static void read_area_sound(NetClient* c, In* b) {
+	int coords = g1(b), x = c->chunkX + (coords >> 4 & 7), y = c->chunkY + (coords & 7), id = g2(b), packed = g1(b), delay = g1(b);
+	int radius = packed >> 4, range = radius + 1, dx = c->localX - x, dy = c->localY - y;
+	if (id == 65535 || x < 0 || y < 0 || x >= 104 || y >= 104 || dx > range || dx < -range || dy > range || dy < -range) return;
+	NetSound s = {NET_SOUND_AREA, (uint8_t)(packed & 7), (uint8_t)x, (uint8_t)y, (uint8_t)radius, id, delay};
+	add_sound(c, &s);
+}
+
+static void read_sound(NetClient* c, int opcode, In* b) {
+	NetSound s = {0};
+	if (opcode == OP_SOUND) {
+		s.id = g2(b);
+		s.loops = (uint8_t)g1(b);
+		s.delay = g2(b);
+	} else {
+		s.kind = opcode == OP_SONG ? NET_SOUND_SONG : NET_SOUND_JINGLE;
+		if (opcode == OP_JINGLE) b->pos += 3; // how long it lasts
+		s.id = opcode == OP_SONG ? ig2add(b) : g2le(b);
+	}
+	if (s.id == 65535) s.id = -1;
+	add_sound(c, &s);
+}
+
+static NetEffect* new_effect(NetClient* c) {
+	c->effectsSeen++;
+	if (c->effectCount == NET_MAX_EFFECTS) {
+		c->effectsLost++;
+		return NULL;
+	}
+	NetEffect* e = &c->effects[c->effectCount++];
+	memset(e, 0, sizeof(*e));
+	e->plane = (uint8_t)c->plane;
+	return e;
+}
+
+static int is_effect_packet(int opcode) {
+	return opcode == OP_TILE_EFFECT || opcode == OP_PROJECTILE || opcode == OP_PROJECTILE_HALF || opcode == OP_PROJECTILE_HAND;
+}
+
+// An effect on a tile of the zone, or something flying from it. The middle of a tile is an odd number of half tiles.
+static void read_effect(NetClient* c, int opcode, In* b) {
+	NetEffect e;
+	memset(&e, 0, sizeof(e));
+	int originX = (c->zoneX - 6) * 16, originY = (c->zoneY - 6) * 16, coords = g1(b);
+	if (opcode == OP_TILE_EFFECT) {
+		e.x = originX + (c->chunkX + (coords >> 4 & 7)) * 2 + 1;
+		e.y = originY + (c->chunkY + (coords & 7)) * 2 + 1;
+		e.id = g2(b);
+		e.height = g1(b);
+		e.delay = g2(b);
+	} else {
+		int whole = opcode == OP_PROJECTILE, hand = opcode == OP_PROJECTILE_HAND;
+		e.projectile = 1;
+		e.x = originX + c->chunkX * 2 + (whole ? (coords >> 4 & 7) * 2 + 1 : coords >> 4 & 15);
+		e.y = originY + c->chunkY * 2 + (whole ? (coords & 7) * 2 + 1 : coords & 15);
+		int dx = (int8_t)g1(b), dy = (int8_t)g1(b);
+		e.toX = e.x + dx * (whole ? 2 : 1);
+		e.toY = e.y + dy * (whole ? 2 : 1);
+		if (hand) g2(b); // whose hand. This server never sends these, so they leave from the tile
+		e.target = (int16_t)g2(b);
+		e.id = g2(b);
+		e.height = hand ? (int8_t)g1(b) : g1(b) * 4;
+		e.toHeight = g1(b) * 4;
+		e.delay = g2(b);
+		e.end = g2(b);
+		e.slope = g1(b);
+		if (e.slope == 255) e.slope = -1;
+		e.start = g1(b);
+	}
+	if (e.id == 65535) return;
+	e.plane = (uint8_t)c->plane;
+	NetEffect* to = new_effect(c);
+	if (to) *to = e;
+}
+
+// One on a character, or on a tile anywhere in the scene.
+static void read_entity_effect(NetClient* c, In* b) {
+	int delay = g2(b), height = g2le(b);
+	uint32_t target = (uint32_t)img4(b);
+	int id = ig2add(b), index = (int)(target & 0xFFFF);
+	if (target >> 30) {
+		NetEffect* e = id == 65535 ? NULL : new_effect(c);
+		if (!e) return;
+		e->plane = target >> 28 & 3;
+		e->x = (int)(target >> 14 & 0x3FFF) * 2 + 1;
+		e->y = (int)(target & 0x3FFF) * 2 + 1;
+		e->id = id;
+		e->height = height;
+		e->delay = delay;
+	} else if (target >> 29) {
+		for (int i = 0; i < c->npcCount; i++) if (c->npcs[i].index == index) set_effect(c, &c->npcs[i], id, delay, height);
+	} else if (target >> 28) {
+		if (index == c->selfId) set_effect(c, &c->self, id, delay, height);
+		for (int i = 0; i < c->playerCount; i++) if (c->players[i].index == index) set_effect(c, &c->players[i], id, delay, height);
+	}
+}
+
 static int is_ground_packet(int opcode) {
 	return opcode == OP_OBJ_REVEAL || opcode == OP_OBJ_ADD || opcode == OP_OBJ_COUNT || opcode == OP_OBJ_DEL;
 }
 
 static void push_change(NetClient* c, int kind, int x, int y, int shape, int rotation, int id) {
-	if (c->changeCount == NET_MAX_CHANGES) return;
+	if (c->changeCount == NET_MAX_CHANGES) {
+		c->changesLost++;
+		return;
+	}
 	int slot = (c->changeHead + c->changeCount++) % NET_MAX_CHANGES;
 	c->changes[slot] = (NetLocChange){(uint8_t)kind, (uint8_t)x, (uint8_t)y, (uint8_t)c->plane, (uint8_t)shape, (uint8_t)rotation, id};
 }
@@ -836,21 +1139,28 @@ static void read_loc_delete(NetClient* c, In* b) {
 	c->locDeletes++;
 }
 
+// An object plays an animation. Its id here is the animation's, or -1 to stop.
+static void read_loc_anim(NetClient* c, In* b) {
+	int coords = g1sub(b), packed = g1sub(b), low = g1(b), seq = g1(b) << 8 | low;
+	push_change(c, NET_CHANGE_ANIM, (coords >> 4 & 7) + c->chunkX, (coords & 7) + c->chunkY, packed >> 2, packed & 3, seq == 65535 ? -1 : seq);
+}
+
 static void note_varp(NetClient* c, int id) {
 	c->varpChanges[c->varpVersion % NET_CHANGE_RING] = id;
 	c->varpVersion++;
 }
 
-// The server tags some messages for the client to act on. Those that need a press come later, with trading.
+// The server tags some messages for the client to act on. A request is answered by pressing it.
 static void add_game_message(NetClient* c, const char* text) {
 	static const struct {
 		const char* tag;
 		const char* ending;
-	} TAGS[] = {{":tradereq:", " wishes to trade with you."}, {":chalreq:", " wishes to duel with you."}, {":assistreq:", " is requesting your assistance."}, {":clan:", ""}, {":trade:", ""}};
+	} TAGS[] = {{":tradereq:", " wishes to trade with you."}, {":duelstake:", " wishes to duel with you (stake)."}, {":duelfriend:", " wishes to duel with you (friendly)."}, {":chalreq:", " wishes to duel with you."}, {":clanreq:", " wishes to challenge your clan to a Clan War."}, {":assistreq:", " is requesting your assistance."}, {":clan:", ""}, {":trade:", ""}};
 	size_t length = strlen(text);
 	for (unsigned i = 0; i < sizeof(TAGS) / sizeof(TAGS[0]); i++) {
 		size_t tag = strlen(TAGS[i].tag);
 		if (length < tag || strcmp(text + length - tag, TAGS[i].tag) != 0) continue;
+		if (i != 6 && net_on_tutorial_island(c)) return;
 		char plain[NET_CHAT_TEXT];
 		const char* colon = strchr(text, ':');
 		int name = (int)(colon - text);
@@ -860,13 +1170,14 @@ static void add_game_message(NetClient* c, const char* text) {
 			snprintf(who, sizeof(who), "%.*s", name, text);
 			if (ignored(c, net_name_key(who))) return;
 		}
-		if (i == 0) {
+		if (i <= 4) {
 			char who[16];
 			snprintf(who, sizeof(who), "%.*s", name, text);
-			add_chat(c, NET_CHAT_TRADE, who, "wishes to trade with you.");
+			add_chat(c, i == 0 ? NET_CHAT_TRADE : i == 4 ? NET_CHAT_CLAN_WAR : NET_CHAT_DUEL, who, TAGS[i].ending + 1);
 		} else {
 			add_chat(c, NET_CHAT_GAME, "", plain);
 		}
+		snprintf(c->lastMessage, sizeof(c->lastMessage), "%s", plain); // shown by the map, where the tag would mean nothing
 		return;
 	}
 	add_chat(c, NET_CHAT_GAME, "", text);
@@ -879,20 +1190,93 @@ static void read_clan_member(In* b, NetFriend* m) {
 	read_string(b, m->worldName, sizeof(m->worldName));
 }
 
+static void read_hint(NetClient* c, In* b) {
+	NetHint h;
+	memset(&h, 0, sizeof(h));
+	int flags = g1(b);
+	h.type = flags & 63;
+	h.arrow = g1(b);
+	if (h.arrow >= HINT_ARROWS) return;
+	if (h.type == NET_HINT_NPC || h.type == NET_HINT_PLAYER) {
+		h.target = g2(b);
+		b->pos += 3;
+	} else if (h.type >= 2 && h.type <= 6) {
+		static const uint8_t PLACES[5][2] = {{64, 64}, {0, 64}, {128, 64}, {64, 0}, {64, 128}};
+		h.offX = PLACES[h.type - 2][0];
+		h.offY = PLACES[h.type - 2][1];
+		h.type = NET_HINT_TILE;
+		h.x = g2(b);
+		h.y = g2(b);
+		h.height = g1(b) * 2;
+	}
+	h.model = g2(b);
+	if (h.model == 65535) h.model = -1;
+	c->hints[flags >> 6] = h;
+}
+
+static void add_camera(NetClient* c, const NetCamera* n) {
+	if (c->cameraCount == NET_CAMERA_NEWS) memmove(c->cameraNews, c->cameraNews + 1, sizeof(NetCamera) * (size_t)--c->cameraCount);
+	c->cameraNews[c->cameraCount++] = *n;
+}
+
+static void read_camera(NetClient* c, int opcode, In* b) {
+	NetCamera n;
+	memset(&n, 0, sizeof(n));
+	if (opcode == OP_CAMERA_ANGLE) {
+		n.kind = NET_CAMERA_ANGLE;
+		n.yaw = g2le(b);
+		g2(b);
+		n.pitch = g2(b);
+	} else {
+		g2(b);
+		if (opcode == OP_CAMERA_RESET) n.kind = NET_CAMERA_RESET;
+		else if (opcode == OP_CAMERA_SHAKE) {
+			n.kind = NET_CAMERA_SHAKE;
+			n.part = g1(b);
+			n.jitter = g1(b);
+			n.amplitude = g1(b);
+			n.frequency = g1(b);
+			n.phase = g2(b);
+			if (n.part > 4) return;
+		} else {
+			n.kind = opcode == OP_CAMERA_MOVE ? NET_CAMERA_MOVE : NET_CAMERA_LOOK;
+			n.x = g1(b) + (c->zoneX - 6) * 8;
+			n.y = g1(b) + (c->zoneY - 6) * 8;
+			n.height = g2(b);
+			n.step = g1(b);
+			n.speed = g1(b);
+		}
+	}
+	add_camera(c, &n);
+}
+
 static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int length) {
 	c->packets++;
 	c->opcodeCounts[opcode]++;
-	if (opcode == OP_REBUILD_NORMAL) handle_rebuild(c, data, length);
+	if (opcode == OP_REBUILD_NORMAL || opcode == OP_REBUILD_REGION) {
+		NetCamera leave = {NET_CAMERA_LEAVE};
+		int zoneX = c->zoneX, zoneY = c->zoneY;
+		if (opcode == OP_REBUILD_NORMAL) handle_rebuild(c, data, length);
+		else handle_rebuild_pieces(c, data, length);
+		if (c->zoneX != zoneX || c->zoneY != zoneY) add_camera(c, &leave);
+	}
 	else if (opcode == OP_PLAYER_INFO) handle_player_info(c, data, length);
 	else if (opcode == OP_NPC_INFO) handle_npc_info(c, data, length);
-	else if (opcode == OP_IF_MODEL) {
+	else if (opcode == OP_HINT) {
+		In b = {data, (size_t)length, 0, 0};
+		read_hint(c, &b);
+	} else if (opcode == OP_MINIMAP_STATE && length > 0) c->minimapState = data[0];
+	else if (opcode == OP_CAMERA_MOVE || opcode == OP_CAMERA_LOOK || opcode == OP_CAMERA_ANGLE || opcode == OP_CAMERA_SHAKE || opcode == OP_CAMERA_RESET) {
+		In b = {data, (size_t)length, 0, 0};
+		read_camera(c, opcode, &b);
+	} else if (opcode == OP_IF_MODEL) {
 		In b = {data, (size_t)length, 0, 0};
 		int id = ig4(&b);
 		ig2add(&b);
 		NetPicture* p = picture_slot(c, id);
 		p->kind = NET_PICTURE_MODEL;
 		p->value = g2add(&b);
-		c->ifaceVersion++;
+		p->version = ++c->ifaceVersion;
 	} else if (opcode == OP_IF_OBJECT) {
 		In b = {data, (size_t)length, 0, 0};
 		int amount = g4(&b), id = mg4(&b);
@@ -900,7 +1284,8 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		p->kind = NET_PICTURE_ITEM;
 		p->amount = amount;
 		p->value = ig2add(&b);
-		c->ifaceVersion++;
+		if (p->value == 65535) p->value = -1;
+		p->version = ++c->ifaceVersion;
 	} else if (opcode == OP_IF_ANGLE) {
 		In b = {data, (size_t)length, 0, 0};
 		int pitch = g2(&b);
@@ -910,7 +1295,7 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		p->zoom = zoom;
 		p->pitch = pitch;
 		p->yaw = yaw;
-		c->ifaceVersion++;
+		p->version = ++c->ifaceVersion;
 	} else if (opcode == OP_IF_NPC_HEAD) {
 		In b = {data, (size_t)length, 0, 0};
 		c->headNpc = g2add(&b);
@@ -931,17 +1316,39 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		int value = g2le(&b);
 		c->headAnim = (int16_t)value;
 		c->headAnimComponent = id;
+		NetPicture* p = picture_slot(c, id);
+		p->seqPlusOne = (int16_t)value + 1;
+		p->version = ++c->ifaceVersion;
 	} else if (opcode == OP_RUN_SCRIPT) {
 		// Most of what comes this way only arranges the original's window. Prompts need an answer.
 		In b = {data, (size_t)length, 0, 0};
 		char types[32], text[80] = "";
 		g2(&b);
 		read_string(&b, types, sizeof(types));
-		for (int i = (int)strlen(types) - 1; i >= 0; i--) {
-			if (types[i] == 's') read_string(&b, text, sizeof(text));
-			else g4(&b);
+		NetScript* s = &c->scripts[c->scriptCount % NET_MAX_SCRIPTS];
+		int length = (int)strlen(types), used = 1;
+		memset(s, 0, sizeof(*s)); // text starts at 1, so that 0 is an empty one
+		for (int i = length - 1; i >= 0; i--) {
+			int value = NET_SCRIPT_TEXT;
+			if (types[i] == 's') {
+				read_string(&b, text, sizeof(text));
+				int size = (int)strlen(text) + 1;
+				if (i < 23 && used + size <= (int)sizeof(s->text)) {
+					memcpy(s->text + used, text, (size_t)size);
+					s->textAt[i + 1] = (uint8_t)used;
+					used += size;
+				}
+			} else {
+				value = g4(&b);
+			}
+			if (i < 23) s->args[i + 1] = value;
 		}
 		int script = g4(&b);
+		s->id = s->args[0] = script;
+		s->count = length < 23 ? length + 1 : 24;
+		s->order = ++c->scriptOrder;
+		s->ms = c->nowMs;
+		c->scriptCount++;
 		if (script >= 108 && script <= 110) {
 			c->promptKind = script;
 			snprintf(c->promptText, sizeof(c->promptText), "%s", text);
@@ -962,7 +1369,7 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		char who[16], text[NET_CHAT_TEXT];
 		read_packed(&b, text, sizeof(text));
 		net_name_from_key(key, who, sizeof(who));
-		if (opcode == OP_PRIVATE_ECHO || rights > 1 || !ignored(c, key)) add_chat(c, opcode == OP_PRIVATE_IN ? NET_CHAT_FROM : opcode == OP_PRIVATE_ECHO ? NET_CHAT_TO : NET_CHAT_CLAN, who, text);
+		if (opcode == OP_PRIVATE_ECHO || (!net_on_tutorial_island(c) && (rights > 1 || !ignored(c, key)))) add_chat_from(c, opcode == OP_PRIVATE_IN ? NET_CHAT_FROM : opcode == OP_PRIVATE_ECHO ? NET_CHAT_TO : NET_CHAT_CLAN, rights, who, text);
 	} else if (opcode == OP_CLAN_FULL) {
 		In b = {data, (size_t)length, 0, 0};
 		c->clanOwner = g8(&b);
@@ -970,7 +1377,7 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		c->clanName = 0;
 		if (c->clanOwner != 0) {
 			c->clanName = g8(&b);
-			g1(&b);
+			c->clanMinKick = (int8_t)g1(&b);
 			int size = g1(&b);
 			if (size != 255) {
 				for (int i = 0; i < size && i < NET_MAX_CLAN; i++) read_clan_member(&b, &c->clan[c->clanCount++]);
@@ -1005,6 +1412,12 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		key &= 0x7FFFFFFFFFFFFFFFull;
 		int world = g2(&b), rank = g1(&b), at = -1;
 		for (int i = 0; i < c->friendCount; i++) if (c->friends[i].key == key) at = i;
+		if (at >= 0 && c->friends[at].world != world) { // only of those already listed, so not while the list is being sent
+			char who[16], text[40];
+			net_name_from_key(key, who, sizeof(who));
+			snprintf(text, sizeof(text), "%s has logged %s.", who, world > 0 ? "in" : "out");
+			add_chat(c, NET_CHAT_LOGIN, "", text);
+		}
 		if (at < 0 && c->friendCount < NET_MAX_FRIENDS) at = c->friendCount++;
 		if (at >= 0) {
 			NetFriend* f = &c->friends[at];
@@ -1056,6 +1469,26 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 			id = g2le_add(&b);
 		}
 		note_varp(c, c->onVarbit ? c->onVarbit(id, value) : -1);
+	} else if (opcode == OP_VARC_SMALL || opcode == OP_VARC_LARGE) {
+		In b = {data, (size_t)length, 0, 0};
+		int value, id;
+		if (opcode == OP_VARC_SMALL) {
+			g2le(&b);
+			value = (int8_t)g1neg(&b);
+			id = g2le_add(&b);
+		} else {
+			g2le_add(&b);
+			value = g4(&b);
+			id = g2add(&b);
+		}
+		if (c->onVarc) c->onVarc(id, value);
+	} else if (opcode == OP_CLEAR_FLAG) {
+		c->flagCleared = 1;
+	} else if (opcode == OP_FILTERS && length >= 3) {
+		c->publicFilter = data[0];
+		c->privateFilter = data[1];
+		c->tradeFilter = data[2];
+		c->filterVersion++;
 	} else if (opcode == OP_VARP_RESET) {
 		memset(c->varps, 0, sizeof(c->varps));
 		note_varp(c, -1);
@@ -1116,13 +1549,14 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		c->invVersion++;
 	} else if (opcode == OP_IF_OPEN) {
 		In b = {data, length, 0, 0};
-		g1(&b);
+		int walkable = g1(&b);
 		int parent = mg4(&b);
 		g2add(&b);
 		int id = g2(&b), at = -1;
 		for (int i = 0; i < c->subCount; i++) if (c->subs[i].parent == parent) at = i;
+		if (at >= 0 && c->subs[at].id != id && c->onClosed) c->onClosed(parent, c->subs[at].id);
 		if (at < 0 && c->subCount < NET_MAX_SUBS) at = c->subCount++;
-		if (at >= 0) c->subs[at] = (NetSub){parent, id};
+		if (at >= 0) c->subs[at] = (NetSub){parent, id, walkable, ++c->scriptOrder};
 		c->ifaceVersion++;
 	} else if (opcode == OP_IF_CLOSE) {
 		In b = {data, length, 0, 0};
@@ -1131,7 +1565,9 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		parent |= g2(&b);
 		for (int i = 0; i < c->subCount; i++) {
 			if (c->subs[i].parent != parent) continue;
+			int closed = c->subs[i].id;
 			c->subs[i] = c->subs[--c->subCount];
+			if (c->onClosed) c->onClosed(parent, closed);
 			break;
 		}
 		c->ifaceVersion++;
@@ -1149,7 +1585,7 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 			b.pos++;
 		}
 		c->texts[at].text[n] = 0;
-		c->ifaceVersion++;
+		c->texts[at].version = ++c->ifaceVersion;
 	} else if (opcode == OP_IF_HIDE) {
 		In b = {data, length, 0, 0};
 		int hidden = g1neg(&b);
@@ -1164,7 +1600,59 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 			at = c->hideCount < NET_MAX_HIDES ? c->hideCount++ : c->hideNext;
 			c->hideNext = (at + 1) % NET_MAX_HIDES;
 		}
-		c->hides[at] = (NetHide){(int)id, hidden};
+		c->hides[at] = (NetHide){(int)id, hidden, ++c->ifaceVersion};
+	} else if (opcode == OP_IF_PLACE) {
+		In b = {data, (size_t)length, 0, 0};
+		g2add(&b);
+		NetPlace p;
+		p.id = ig4(&b);
+		p.x = (int16_t)g2(&b);
+		p.y = (int16_t)g2add(&b);
+		p.version = ++c->ifaceVersion;
+		int at = -1;
+		for (int i = 0; i < c->placeCount; i++) if (c->places[i].id == p.id) at = i;
+		if (at < 0) {
+			at = c->placeCount < NET_MAX_PLACES ? c->placeCount++ : c->placeNext;
+			c->placeNext = (at + 1) % NET_MAX_PLACES;
+		}
+		c->places[at] = p;
+	} else if (opcode == OP_LAST_LOGIN) {
+		In b = {data, (size_t)length, 0, 0};
+		c->lastAddress = img4(&b);
+	} else if (opcode == OP_OFFER) {
+		In b = {data, length, 0, 0};
+		int slot = g1(&b), state = g1(&b);
+		if (slot < NET_OFFERS) {
+			NetOffer* o = &c->offers[slot];
+			memset(o, 0, sizeof(*o));
+			if (state) {
+				o->state = state & 7;
+				o->selling = state >> 3 & 1;
+				o->item = g2(&b);
+				o->price = g4(&b);
+				o->count = g4(&b);
+				o->done = g4(&b);
+				o->gold = g4(&b);
+			}
+			c->offerVersion++;
+		}
+	} else if (opcode == OP_IF_ACCESS) {
+		In b = {data, length, 0, 0};
+		NetAccess a;
+		g2le(&b);
+		a.to = g2le(&b);
+		a.id = g4(&b);
+		a.from = g2add(&b);
+		a.events = (uint32_t)img4(&b);
+		if (a.to == 65535) a.to = -1;
+		if (a.from == 65535) a.from = -1;
+		int at = -1;
+		for (int i = 0; i < c->accessCount; i++) if (c->access[i].id == a.id && c->access[i].from == a.from) at = i;
+		if (at < 0) {
+			at = c->accessCount < NET_MAX_ACCESS ? c->accessCount++ : c->accessNext;
+			c->accessNext = (at + 1) % NET_MAX_ACCESS;
+		}
+		c->access[at] = a;
 		c->ifaceVersion++;
 	} else if (opcode == OP_PLAYER_OPTION) {
 		In b = {data, length, 0, 0};
@@ -1202,6 +1690,24 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 	} else if (opcode == OP_LOC_DELETE) {
 		In b = {data, length, 0, 0};
 		read_loc_delete(c, &b);
+	} else if (opcode == OP_LOC_ANIM) {
+		In b = {data, length, 0, 0};
+		read_loc_anim(c, &b);
+	} else if (opcode == OP_RUN_ENERGY && length >= 1) {
+		c->runEnergy = data[0];
+		c->statVersion++;
+	} else if (is_effect_packet(opcode)) {
+		In b = {data, length, 0, 0};
+		read_effect(c, opcode, &b);
+	} else if (opcode == OP_AREA_SOUND) {
+		In b = {data, length, 0, 0};
+		read_area_sound(c, &b);
+	} else if (opcode == OP_SONG || opcode == OP_JINGLE || opcode == OP_SOUND) {
+		In b = {data, length, 0, 0};
+		read_sound(c, opcode, &b);
+	} else if (opcode == OP_ENTITY_EFFECT) {
+		In b = {data, length, 0, 0};
+		read_entity_effect(c, &b);
 	} else if (opcode == OP_ZONE_ENCLOSED) {
 		In b = {data, length, 0, 0};
 		c->chunkY = g1add(&b);
@@ -1210,7 +1716,10 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 			int sub = g1(&b);
 			if (sub == OP_LOC_ADD) read_loc_add(c, &b);
 			else if (sub == OP_LOC_DELETE) read_loc_delete(c, &b);
+			else if (sub == OP_LOC_ANIM) read_loc_anim(c, &b);
 			else if (is_ground_packet(sub)) read_ground(c, sub, &b);
+			else if (is_effect_packet(sub)) read_effect(c, sub, &b);
+			else if (sub == OP_AREA_SOUND) read_area_sound(c, &b);
 			else if (PACKET_LENGTHS[sub] >= 0) b.pos += PACKET_LENGTHS[sub];
 			else break;
 		}
@@ -1225,6 +1734,10 @@ static void handle_packet(NetClient* c, int opcode, const uint8_t* data, int len
 		c->messages++;
 		if (c->onMessage) c->onMessage(c->lastMessage);
 		add_game_message(c, c->lastMessage);
+	} else if (opcode == OP_REBOOT && length >= 2) {
+		int cycles = (data[0] << 8 | data[1]) * 30; // of 20 ms
+		c->rebooting = cycles > 0;
+		c->rebootAt = c->nowMs + cycles * 20L;
 	} else if (opcode == OP_LOGOUT) {
 		c->connected = 0;
 		c->loggedOut = 1;
@@ -1259,9 +1772,10 @@ static void parse_packets(NetClient* c) {
 
 // ---- public API ----
 
-int net_login(NetClient* c, const char* host, int port, const char* username, const char* password) {
-	memset(c, 0, sizeof(*c));
-	start_entity(&c->self, -1);
+// Returns 0 once connected.
+static int open_socket(NetClient* c, const char* host, int port) {
+	c->error[0] = 0;
+	c->reply = c->replyDetail = 0;
 	struct sockaddr_in address;
 	memset(&address, 0, sizeof(address));
 	address.sin_family = AF_INET;
@@ -1281,6 +1795,294 @@ int net_login(NetClient* c, const char* host, int port, const char* username, co
 		return -2;
 	}
 	c->connected = 1;
+	return 0;
+}
+
+static int ask_failed(NetClient* c, const char* what) {
+	snprintf(c->error, sizeof(c->error), "%s", what);
+	net_close(c);
+	return -3;
+}
+
+int net_check_name(NetClient* c, const char* host, int port, const char* username, char names[NET_NAMES][16]) {
+	uint8_t buffer[64];
+	Out o = {buffer, 0};
+	for (int i = 0; i < NET_NAMES; i++) names[i][0] = 0;
+	int rc = open_socket(c, host, port);
+	if (rc) {
+		net_close(c);
+		return rc;
+	}
+	p1(&o, 186);
+	pstr(&o, username);
+	if (send_all(c, buffer, o.size) != 0 || recv_exact(c, buffer, 1, 15000) != 0) return ask_failed(c, "no reply about the name");
+	int reply = c->reply = buffer[0];
+	if (reply == 21 && recv_exact(c, buffer, 1, 5000) == 0) {
+		int count = buffer[0];
+		for (int i = 0; i < count && recv_exact(c, buffer, 8, 5000) == 0; i++) {
+			In b = {buffer, 8, 0, 0};
+			if (i < NET_NAMES) decode37(g8(&b), names[i]);
+		}
+	}
+	net_close(c);
+	return reply;
+}
+
+// CreateManager.createAccount. The date of birth and country are sent empty: the server throws them away.
+int net_create_account(NetClient* c, const char* host, int port, const char* username, const char* password) {
+	uint8_t plain[160], secret[130], buffer[200];
+	if (strlen(username) + strlen(password) > 60) return ask_failed(c, "too long");
+	int rc = open_socket(c, host, port);
+	if (rc) {
+		net_close(c);
+		return rc;
+	}
+	Out s = {plain, 0};
+	p1(&s, 10);
+	p2(&s, rand() % 65536);
+	p2(&s, 530);
+	pstr(&s, username);
+	p4(&s, (uint32_t)rand());
+	pstr(&s, password);
+	p4(&s, (uint32_t)rand());
+	p2(&s, 0); // affiliate
+	p1(&s, 0); // day
+	p1(&s, 0); // month
+	p4(&s, (uint32_t)rand());
+	p2(&s, 0); // year
+	p2(&s, 0); // country
+	p4(&s, (uint32_t)rand());
+	int size = net_rsa_encrypt(plain, s.size, secret);
+	memset(plain, 0, sizeof(plain));
+	Out o = {buffer, 0};
+	p1(&o, 36);
+	p1(&o, size + 1);
+	p1(&o, size);
+	memcpy(buffer + o.size, secret, (size_t)size);
+	o.size += size;
+	if (send_all(c, buffer, o.size) != 0 || recv_exact(c, buffer, 1, 15000) != 0) return ask_failed(c, "no reply about the account");
+	int reply = c->reply = buffer[0];
+	net_close(c);
+	return reply;
+}
+
+static void read_marked_string(In* b, char* out, size_t size) {
+	g1(b); // always 0
+	read_string(b, out, size);
+}
+
+int net_world_list(NetClient* c, const char* host, int port, NetWorld* out, int max) {
+	uint8_t head[8];
+	Out o = {head, 0};
+	int rc = open_socket(c, host, port);
+	if (rc) {
+		net_close(c);
+		return rc;
+	}
+	p1(&o, 255);
+	p4(&o, 0xFFFFFFFF); // the list we have: none
+	if (send_all(c, head, o.size) != 0 || recv_exact(c, head, 3, 15000) != 0) return ask_failed(c, "no world list");
+	int size = head[1] << 8 | head[2];
+	if (head[0] != 0 || size < 2 || size > NET_BUFFER_SIZE || recv_exact(c, c->in, size, 15000) != 0) return ask_failed(c, "the world list is broken");
+	net_close(c);
+	In b = {c->in, (size_t)size, 0, 0};
+	if (g1(&b) != 1 || g1(&b) != 1) return ask_failed(c, "the world list is of another kind");
+	char regions[NET_WORLDS][32];
+	int regionCount = gsmart(&b);
+	for (int i = 0; i < regionCount; i++) {
+		char name[32];
+		gsmart(&b);
+		read_marked_string(&b, name, sizeof(name));
+		if (i < NET_WORLDS) memcpy(regions[i], name, sizeof(name));
+	}
+	int first = gsmart(&b), n = 0;
+	gsmart(&b);
+	int count = gsmart(&b);
+	for (int i = 0; i < count && b.pos < b.size; i++) {
+		NetWorld w;
+		memset(&w, 0, sizeof(w));
+		w.id = first + gsmart(&b);
+		w.players = -1;
+		int region = g1(&b);
+		w.flags = g4(&b);
+		read_marked_string(&b, w.activity, sizeof(w.activity));
+		read_marked_string(&b, w.host, sizeof(w.host));
+		if (region < regionCount && region < NET_WORLDS) memcpy(w.region, regions[region], sizeof(w.region));
+		if (n < max) out[n++] = w;
+	}
+	g4(&b); // which list this is
+	for (int i = 0; i < count && b.pos < b.size; i++) {
+		int id = first + gsmart(&b), players = g2(&b);
+		for (int k = 0; k < n; k++) if (out[k].id == id) out[k].players = players == 65535 ? -1 : players;
+	}
+	return n;
+}
+
+// ---- the game files (Js5NetQueue) ----
+
+#define FILES_BLOCK 512
+#define FILES_MOST 3000               // groups. More than this is another game, not another version
+#define FILES_AT_ONCE (768u * 1024)   // held before they are written
+#define FILES_LARGEST (4u * 1024 * 1024)
+
+// Every call to the network takes a while on the 3DS, so what has come in is fetched all at once.
+typedef struct {
+	NetClient* c;
+	int at, have;
+	uint8_t data[4096];
+} FilesIn;
+
+static int files_read(FilesIn* in, uint8_t* out, uint32_t size) {
+	while (size) {
+		if (in->at == in->have) {
+			fd_set set;
+			FD_ZERO(&set);
+			FD_SET(in->c->sock, &set);
+			struct timeval tv = {15, 0};
+			if (select(in->c->sock + 1, &set, NULL, NULL, &tv) <= 0) return -1;
+			in->at = 0;
+			in->have = (int)recv(in->c->sock, (char*)in->data, sizeof(in->data), 0);
+			if (in->have <= 0) {
+				in->have = 0;
+				return -1;
+			}
+		}
+		uint32_t n = (uint32_t)(in->have - in->at) < size ? (uint32_t)(in->have - in->at) : size;
+		memcpy(out, in->data + in->at, n);
+		in->at += (int)n;
+		out += n;
+		size -= n;
+	}
+	return 0;
+}
+
+// One group, with room for the two bytes of its version. Its checksum has to be right.
+static int files_get(FilesIn* in, int archive, uint32_t group, uint32_t crc, int checked, Js5Buffer* out) {
+	uint8_t ask[4] = {1, (uint8_t)archive, (uint8_t)(group >> 8), (uint8_t)group}, head[8];
+	if (send_all(in->c, ask, 4) != 0 || files_read(in, head, 8) != 0) return -1;
+	uint32_t size = (uint32_t)head[4] << 24 | head[5] << 16 | head[6] << 8 | head[7];
+	if (head[0] != archive || (uint32_t)(head[1] << 8 | head[2]) != group || (head[3] & 127) > 2 || size > FILES_LARGEST) return -2;
+	head[3] &= 127; // the top bit only says that it was not urgent
+	if (head[3]) size += 4;
+	uint8_t* data = malloc((size_t)size + 7);
+	if (!data) return -3;
+	memcpy(data, head + 3, 5);
+	uint32_t done = 0, place = 8;
+	while (done < size) {
+		if (place == FILES_BLOCK) {
+			if (files_read(in, head, 1) != 0 || head[0] != 255) break;
+			place = 1;
+		}
+		uint32_t want = size - done < FILES_BLOCK - place ? size - done : FILES_BLOCK - place;
+		if (files_read(in, data + 5 + done, want) != 0) break;
+		done += want;
+		place += want;
+	}
+	if (done < size || (checked && js5_crc32(data, (size_t)size + 5) != crc)) {
+		free(data);
+		return -4;
+	}
+	*out = (Js5Buffer){data, (size_t)size + 5};
+	return 0;
+}
+
+static int files_flush(Js5Cache* cache, Js5Patch* list, int* count, size_t* held) {
+	int rc = *count ? js5_write_groups(cache, list, *count) : 0;
+	for (int i = 0; i < *count; i++) free(list[i].data.data);
+	*count = 0;
+	*held = 0;
+	return rc;
+}
+
+static int files_differ(const Js5Index* old, const Js5Index* now, uint32_t group) {
+	const Js5Group* n = &now->groups[group];
+	if (!n->present) return 0;
+	if (group >= old->capacity || !old->groups[group].present) return 1;
+	return old->groups[group].crc != n->crc || old->groups[group].version != n->version;
+}
+
+int net_update_files(NetClient* c, const char* host, int port, Js5Cache* cache, uint32_t* changed, void (*progress)(int done, int total)) {
+	enum { BATCH = 64 };
+	*changed = 0;
+	int rc = open_socket(c, host, port);
+	if (rc) {
+		if (c->sock > 0) net_close(c);
+		return rc;
+	}
+	uint8_t hello[5] = {15, 0, 0, 530 >> 8, 530 & 255}, ready[4] = {6, 0, 0, 3};
+	if (send_all(c, hello, 5) != 0 || recv_exact(c, hello, 1, 10000) != 0 || hello[0] != 0 || send_all(c, ready, 4) != 0) return ask_failed(c, "no game files here");
+	Js5Buffer master = {0, 0}, tables[JS5_MAX_ARCHIVES];
+	Js5Index now[JS5_MAX_ARCHIVES], old[JS5_MAX_ARCHIVES];
+	memset(tables, 0, sizeof(tables));
+	memset(now, 0, sizeof(now));
+	memset(old, 0, sizeof(old));
+	Js5Patch* list = calloc(BATCH, sizeof(Js5Patch));
+	FilesIn* in = calloc(1, sizeof(FilesIn));
+	if (in) in->c = c;
+	int listed = 0, total = 0, done = 0;
+	size_t held = 0;
+	rc = list && in ? files_get(in, 255, 255, 0, 0, &master) : -3;
+	if (rc == 0 && master.data[0] != 0) rc = -5;
+	int archives = rc == 0 ? (int)((master.size - 5) / 8) : 0;
+	if (archives > JS5_MAX_ARCHIVES) archives = JS5_MAX_ARCHIVES;
+	for (int a = 0; a < archives && rc == 0; a++) {
+		const uint8_t* e = master.data + 5 + a * 8;
+		uint32_t crc = (uint32_t)e[0] << 24 | e[1] << 16 | e[2] << 8 | e[3], mine = js5_index_crc(cache, a);
+		// One that is not here at all was never needed.
+		if (crc == 0 || mine == 0 || crc == mine) continue;
+		if ((rc = files_get(in, 255, (uint32_t)a, crc, 1, &tables[a])) != 0) break;
+		Js5Buffer raw;
+		if ((rc = js5_parse_index(&tables[a], &now[a])) != 0 || (rc = js5_read_table(cache, a, &raw)) != 0) break;
+		rc = js5_parse_index(&raw, &old[a]);
+		free(raw.data);
+		for (uint32_t g = 0; g < now[a].capacity && rc == 0; g++) total += files_differ(&old[a], &now[a], g);
+	}
+	if (rc == 0 && total > FILES_MOST) rc = NET_FILES_REFUSED;
+	for (int a = 0; a < archives && rc == 0; a++) {
+		if (!tables[a].data) continue;
+		for (uint32_t g = 0; g < now[a].capacity && rc == 0; g++) {
+			if (!files_differ(&old[a], &now[a], g)) continue;
+			if (progress) progress(done, total);
+			Js5Patch* p = &list[listed];
+			*p = (Js5Patch){a, g, {0, 0}};
+			if ((rc = files_get(in, a, g, now[a].groups[g].crc, 1, &p->data)) != 0) break;
+			p->data.data[p->data.size++] = (uint8_t)(now[a].groups[g].version >> 8);
+			p->data.data[p->data.size++] = (uint8_t)now[a].groups[g].version;
+			held += p->data.size;
+			listed++;
+			done++;
+			if (listed == BATCH || held > FILES_AT_ONCE) rc = files_flush(cache, list, &listed, &held);
+		}
+		if (rc != 0) break;
+		// The table comes last, so that an update that is cut short begins again next time.
+		if ((rc = files_flush(cache, list, &listed, &held)) != 0) break;
+		list[listed++] = (Js5Patch){255, (uint32_t)a, tables[a]};
+		tables[a].data = NULL;
+		if ((rc = files_flush(cache, list, &listed, &held)) == 0) *changed |= 1u << a;
+	}
+	for (int i = 0; i < listed; i++) free(list[i].data.data);
+	for (int a = 0; a < JS5_MAX_ARCHIVES; a++) {
+		free(tables[a].data);
+		js5_free_index(&now[a]);
+		js5_free_index(&old[a]);
+	}
+	free(list);
+	free(in);
+	free(master.data);
+	net_close(c);
+	if (rc != 0) snprintf(c->error, sizeof(c->error), "game files: %d", rc);
+	return rc != 0 ? (rc == NET_FILES_REFUSED ? rc : rc - 100) : done;
+}
+
+int net_login(NetClient* c, const char* host, int port, const char* username, const char* password) {
+	for (int i = 0; i < NET_MAX_INVS; i++) {
+		free(c->invs[i].items);
+		free(c->invs[i].amounts);
+	}
+	memset(c, 0, sizeof(*c));
+	start_entity(&c->self, -1);
+	int opened = open_socket(c, host, port);
+	if (opened) return opened;
 
 	uint64_t name = encode37(username);
 	c->selfKey = name;
@@ -1346,6 +2148,8 @@ int net_login(NetClient* c, const char* host, int port, const char* username, co
 		return -7;
 	}
 	c->reply = response[0];
+	if ((response[0] == 21 || response[0] == 29) && recv_exact(c, response + 1, 1, 15000) == 0)
+		c->replyDetail = response[0] == 21 ? (response[1] + 3) * 60 / 50 : response[1];
 	if (response[0] != 2) {
 		snprintf(c->error, sizeof(c->error), "login refused: reply %d", response[0]);
 		return -8;
@@ -1370,6 +2174,7 @@ int net_login(NetClient* c, const char* host, int port, const char* username, co
 
 int net_poll(NetClient* c, long nowMs) {
 	if (!c->connected) return -1;
+	c->nowMs = nowMs;
 	for (;;) {
 		size_t room = NET_BUFFER_SIZE - c->inLength;
 		if (room == 0) {
@@ -1381,12 +2186,22 @@ int net_poll(NetClient* c, long nowMs) {
 		if (n > 0) {
 			c->inLength += (size_t)n;
 			c->bytes += n;
+			c->lastHeardMs = nowMs;
 			parse_packets(c);
 			continue;
 		}
 		if (n < 0 && NET_WOULD_BLOCK) break;
+		c->dropped = 1;
 		c->connected = 0;
 		if (!c->error[0]) snprintf(c->error, sizeof(c->error), "connection closed");
+		return -1;
+	}
+	// The server speaks several times a second, so a long silence means the connection is gone. The original waits this long too.
+	if (c->lastHeardMs == 0) c->lastHeardMs = nowMs;
+	if ((uint32_t)nowMs - (uint32_t)c->lastHeardMs >= NET_SILENCE_MS) {
+		c->connected = 0;
+		c->dropped = 1;
+		snprintf(c->error, sizeof(c->error), "the server went quiet");
 		return -1;
 	}
 	// Unsigned, because the 3DS clock does not fit in a 32-bit long and can read as negative.
@@ -1415,6 +2230,19 @@ void net_walk(NetClient* c, int worldX, int worldY, int run) {
 	p1(&o, (worldY + 128) & 0xFF);
 	send_all(c, data, o.size);
 	c->walksSent++;
+}
+
+void net_approach(NetClient* c, int worldX, int worldY) {
+	uint8_t data[8];
+	Out o = {data, 0};
+	p1(&o, 77);
+	p1(&o, 5);
+	p1(&o, 128);
+	p2(&o, worldX);
+	p1(&o, worldY >> 8);
+	p1(&o, (worldY + 128) & 0xFF);
+	send_all(c, data, o.size);
+	c->approachesSent++;
 }
 
 static void ple(Out* o, int v) { p1(o, v); p1(o, v >> 8); }
@@ -1598,6 +2426,19 @@ void net_move_item(NetClient* c, int component, int fromSlot, int toSlot) {
 	c->itemMovesSent++;
 }
 
+// Dropping something made by a script on another component, such as an item in the bank on a tab.
+void net_drag(NetClient* c, int fromComponent, int fromSlot, int toComponent, int toSlot) {
+	uint8_t data[13];
+	Out o = {data, 0};
+	p1(&o, 79);
+	p4b(&o, (uint32_t)fromComponent);
+	ple(&o, toSlot);
+	p4(&o, (uint32_t)toComponent);
+	ple(&o, fromSlot);
+	send_all(c, data, o.size);
+	c->itemMovesSent++;
+}
+
 void net_worn_action(NetClient* c, int option, int item, int slot) {
 	uint8_t data[12];
 	Out o = {data, 0};
@@ -1678,6 +2519,10 @@ void net_use_item_on_loc(NetClient* c, int component, int slot, int item, int id
 }
 
 void net_continue(NetClient* c, int component) {
+	net_continue_slot(c, component, 65535);
+}
+
+void net_continue_slot(NetClient* c, int component, int slot) {
 	uint8_t data[7];
 	Out o = {data, 0};
 	uint32_t id = (uint32_t)component;
@@ -1686,9 +2531,72 @@ void net_continue(NetClient* c, int component) {
 	p1(&o, (int)id);
 	p1(&o, (int)(id >> 24));
 	p1(&o, (int)(id >> 16));
-	ple(&o, 65535);
+	ple(&o, slot);
 	send_all(c, data, o.size);
 	c->continuesSent++;
+}
+
+void net_component_op(NetClient* c, int component, int op, int slot) {
+	static const uint8_t OPS[10] = {155, 196, 124, 199, 234, 168, 166, 64, 53, 9};
+	if (op >= 0 && op < 10) net_if_option(c, OPS[op], (int)((uint32_t)component >> 16), component & 0xFFFF, slot);
+}
+
+// The original gives each of these its own byte order.
+void net_slot_op(NetClient* c, int component, int op, int slot, int item) {
+	static const uint8_t OPS[5] = {81, 206, 154, 85, 6};
+	uint8_t data[9];
+	Out o = {data, 0};
+	uint32_t id = (uint32_t)component;
+	if (op < 0 || op > 4) return;
+	p1(&o, OPS[op]);
+	if (op == 0) {
+		pa(&o, slot);
+		p2(&o, item);
+		p2(&o, (int)(id & 0xFFFF)); // as the server reads it
+		p2(&o, (int)(id >> 16));
+	} else if (op == 1) {
+		pa(&o, item);
+		ple(&o, slot);
+		ple(&o, (int)(id & 0xFFFF));
+		ple(&o, (int)(id >> 16));
+	} else if (op == 4) {
+		p4(&o, id);
+		pa(&o, slot);
+		ple(&o, item);
+	} else {
+		if (op == 2) ple(&o, slot);
+		p1(&o, (int)(id >> 8));
+		p1(&o, (int)id);
+		p1(&o, (int)(id >> 24));
+		p1(&o, (int)(id >> 16));
+		if (op == 3) {
+			p2(&o, slot);
+			pa(&o, item);
+		} else {
+			p1(&o, item + 128);
+			p1(&o, item >> 8);
+		}
+	}
+	send_all(c, data, o.size);
+	c->buttonsSent++;
+}
+
+int net_component_access(const NetClient* c, int component, int child, uint32_t* events) {
+	for (int i = 0; i < c->accessCount; i++) {
+		const NetAccess* a = &c->access[i];
+		if (a->id != component || child < a->from || child > a->to) continue;
+		*events = a->events;
+		return 1;
+	}
+	return 0;
+}
+
+void net_forget_interface(NetClient* c, int id) {
+	for (int i = 0; i < c->textCount; i++) if (c->texts[i].id >> 16 == id) c->texts[i--] = c->texts[--c->textCount];
+	for (int i = 0; i < c->hideCount; i++) if (c->hides[i].id >> 16 == id) c->hides[i--] = c->hides[--c->hideCount];
+	for (int i = 0; i < c->placeCount; i++) if (c->places[i].id >> 16 == id) c->places[i--] = c->places[--c->placeCount];
+	for (int i = 0; i < c->pictureCount; i++) if (c->pictures[i].id >> 16 == id) c->pictures[i--] = c->pictures[--c->pictureCount];
+	for (int i = 0; i < c->accessCount; i++) if (c->access[i].id >> 16 == id) c->access[i--] = c->access[--c->accessCount];
 }
 
 // A spell is not a component made by a script, so its slot is always this.
@@ -1799,10 +2707,23 @@ static int name_refused(const NetClient* c, uint64_t key, int friendList) {
 	return key == c->selfKey ? 4 : 0;
 }
 
+// Says in the chat why a name was not added, as the original does.
+static int name_answer(NetClient* c, uint64_t key, int friendList, int refused) {
+	char name[16], line[NET_CHAT_TEXT];
+	net_name_from_key(key, name, sizeof(name));
+	const char* list = friendList ? "friend" : "ignore";
+	if (refused == 1 && friendList) snprintf(line, sizeof(line), "Your friend list is full. Max of 100 for free users, and 200 for members.");
+	else if (refused == 1) snprintf(line, sizeof(line), "Your ignore list is full. Max of 100 users.");
+	else if (refused == 2) snprintf(line, sizeof(line), "%s is already on your %s list.", name, list);
+	else if (refused == 3) snprintf(line, sizeof(line), "Please remove %s from your %s list first.", name, friendList ? "ignore" : "friend");
+	else snprintf(line, sizeof(line), "You can't add yourself to your own %s list.", list);
+	if (key != 0) add_chat(c, NET_CHAT_GAME, "", line);
+	return refused;
+}
+
 int net_add_friend(NetClient* c, uint64_t key) {
-	if (c->friendCount >= (c->playerMember ? NET_MAX_FRIENDS : 100)) return 1;
-	int refused = name_refused(c, key, 1);
-	if (refused) return refused;
+	int refused = c->friendCount >= (c->playerMember ? NET_MAX_FRIENDS : 100) ? 1 : name_refused(c, key, 1);
+	if (refused) return name_answer(c, key, 1, refused);
 	NetFriend* f = &c->friends[c->friendCount++];
 	memset(f, 0, sizeof(*f));
 	f->key = key;
@@ -1811,9 +2732,8 @@ int net_add_friend(NetClient* c, uint64_t key) {
 }
 
 int net_add_ignore(NetClient* c, uint64_t key) {
-	if (c->ignoreCount >= NET_MAX_IGNORES) return 1;
-	int refused = name_refused(c, key, 0);
-	if (refused) return refused;
+	int refused = c->ignoreCount >= NET_MAX_IGNORES ? 1 : name_refused(c, key, 0);
+	if (refused) return name_answer(c, key, 0, refused);
 	c->ignores[c->ignoreCount++] = key;
 	send_name(c, OP_IGNORE_ADD, key);
 	return 0;
@@ -1850,13 +2770,13 @@ static void put_packed(Out* o, const char* text) {
 	for (int i = 0; i < size; i++) p1(o, packed[i]);
 }
 
-void net_chat_public(NetClient* c, const char* text) {
+void net_chat_public(NetClient* c, const char* text, int colour, int effect) {
 	uint8_t data[MAX_CHAT_BYTES + 16];
 	Out o = {data, 0};
 	p1(&o, OP_PUBLIC_CHAT);
 	p1(&o, 0);
-	p1(&o, 0); // no colour
-	p1(&o, 0); // no effect
+	p1(&o, colour);
+	p1(&o, effect);
 	put_packed(&o, text);
 	data[1] = (uint8_t)(o.size - 2);
 	send_all(c, data, o.size);
@@ -1875,6 +2795,49 @@ void net_chat_private(NetClient* c, uint64_t key, const char* text) {
 	c->chatSent++;
 }
 
+void net_set_filters(NetClient* c, int publicFilter, int privateFilter, int tradeFilter) {
+	uint8_t data[4] = {OP_SET_FILTERS, (uint8_t)publicFilter, (uint8_t)privateFilter, (uint8_t)tradeFilter};
+	c->publicFilter = publicFilter;
+	c->privateFilter = privateFilter;
+	c->tradeFilter = tradeFilter;
+	c->filterVersion++;
+	send_all(c, data, sizeof(data));
+}
+
+// The player counts as their own friend here, as in the original.
+static int friendly(const NetClient* c, const char* who) {
+	uint64_t key = net_name_key(who);
+	if (key == c->selfKey) return 1;
+	for (int i = 0; i < c->friendCount; i++) if (c->friends[i].key == key) return 1;
+	return 0;
+}
+
+int net_chat_shown(const NetClient* c, const NetChat* line) {
+	if (line->kind == NET_CHAT_LOGIN) return c->privateFilter < NET_FILTER_OFF;
+	int filter = line->kind == NET_CHAT_PUBLIC ? c->publicFilter : line->kind == NET_CHAT_FROM || line->kind == NET_CHAT_TO ? c->privateFilter : line->kind == NET_CHAT_TRADE || line->kind == NET_CHAT_DUEL || line->kind == NET_CHAT_CLAN_WAR ? c->tradeFilter : NET_FILTER_ON;
+	if (filter == NET_FILTER_ON) return 1;
+	return filter == NET_FILTER_FRIENDS && (line->kind == NET_CHAT_TO || friendly(c, line->who));
+}
+
+int net_overhead_shown(const NetClient* c, const char* who) {
+	return c->publicFilter == NET_FILTER_ON || c->publicFilter == NET_FILTER_HIDE || (c->publicFilter == NET_FILTER_FRIENDS && friendly(c, who));
+}
+
+void net_report(NetClient* c, uint64_t key, int rule, int mute) {
+	uint8_t data[11];
+	Out o = {data, 0};
+	p1(&o, OP_REPORT);
+	p8(&o, key);
+	p1(&o, rule - 1);
+	p1(&o, mute);
+	send_all(c, data, o.size);
+}
+
+void net_idle(NetClient* c) {
+	uint8_t data = OP_IDLE;
+	send_all(c, &data, 1);
+}
+
 void net_clan_join(NetClient* c, uint64_t owner) {
 	uint8_t data[9];
 	Out o = {data, 0};
@@ -1882,6 +2845,45 @@ void net_clan_join(NetClient* c, uint64_t owner) {
 	p8(&o, owner);
 	send_all(c, data, o.size);
 	c->chatSent++;
+}
+
+void net_clan_kick(NetClient* c, uint64_t key) {
+	send_name(c, OP_CLAN_KICK, key);
+}
+
+void net_friend_rank(NetClient* c, uint64_t key, int rank) {
+	uint8_t data[10];
+	Out o = {data, 0};
+	p1(&o, OP_FRIEND_RANK);
+	p1(&o, rank + 128);
+	p8(&o, key);
+	send_all(c, data, o.size);
+	for (int i = 0; i < c->friendCount; i++) if (c->friends[i].key == key) c->friends[i].rank = rank;
+	c->socialSent++;
+	c->socialVersion++;
+}
+
+int net_clan_rank(const NetClient* c) {
+	for (int i = 0; c->clanName && i < c->clanCount; i++) if (c->clan[i].key == c->selfKey) return c->clan[i].rank;
+	return -1;
+}
+
+void net_quick_chat(NetClient* c, int toClan, int phrase, const int* values, int count) {
+	uint8_t data[32];
+	Out o = {data, 0};
+	if (count > 8) count = 8;
+	p1(&o, OP_QUICK_CHAT);
+	p1(&o, 3 + count * 2);
+	p1(&o, toClan ? 1 : 0);
+	p2(&o, phrase);
+	for (int i = 0; i < count; i++) p2(&o, values[i]);
+	send_all(c, data, o.size);
+	c->chatSent++;
+}
+
+int net_reboot_seconds(const NetClient* c) {
+	long left = c->rebooting ? c->rebootAt - c->nowMs : 0;
+	return left > 0 ? (int)(left / 1000) : 0;
 }
 
 void net_if_option(NetClient* c, int opcode, int interfaceId, int button, int slot) {
@@ -1892,6 +2894,15 @@ void net_if_option(NetClient* c, int opcode, int interfaceId, int button, int sl
 	p2(&o, slot);
 	send_all(c, data, o.size);
 	c->buttonsSent++;
+}
+
+void net_song_ended(NetClient* c, int song) {
+	uint8_t data[5];
+	Out o = {data, 0};
+	p1(&o, OP_SONG_ENDED);
+	p4(&o, (uint32_t)song);
+	send_all(c, data, o.size);
+	c->songsEnded++;
 }
 
 void net_answer_number(NetClient* c, int value) {
@@ -1919,10 +2930,25 @@ void net_answer_text(NetClient* c, const char* text) {
 	send_all(c, data, o.size);
 }
 
+void net_answer_item(NetClient* c, int item) {
+	uint8_t data[3];
+	Out o = {data, 0};
+	p1(&o, OP_ANSWER_ITEM);
+	p2(&o, item);
+	send_all(c, data, o.size);
+}
+
 void net_close_modal(NetClient* c) {
 	uint8_t data[1] = {OP_CLOSE_MODAL};
 	send_all(c, data, 1);
 	c->buttonsSent++;
+	// The original takes these away at once. The server does not always say so itself, for the house's options for example.
+	for (int i = c->subCount - 1; i >= 0; i--) {
+		if (i >= c->subCount || c->subs[i].walkable) continue;
+		NetSub closed = c->subs[i];
+		c->subs[i] = c->subs[--c->subCount];
+		if (c->onClosed) c->onClosed(closed.parent, closed.id);
+	}
 }
 
 int net_interface_is_open(const NetClient* c, int id) {
@@ -1995,6 +3021,17 @@ void net_command(NetClient* c, const char* command) {
 	p1(&o, (int)strlen(command) + 1);
 	pstr(&o, command);
 	send_all(c, data, o.size);
+}
+
+void net_say(NetClient* c, const char* text) {
+	add_chat(c, NET_CHAT_GAME, "", text);
+	snprintf(c->lastMessage, sizeof(c->lastMessage), "%s", text);
+}
+
+int net_on_tutorial_island(const NetClient* c) {
+	int x = net_world_x(c), y = net_world_y(c);
+	if (x >= 3072 && x <= 3118 && y >= 9492 && y <= 9535) return 1; // the caves under it
+	return x >= 3053 && x <= 3156 && y >= 3056 && y <= 3136 && !(x >= 3139 && y <= 3062);
 }
 
 int net_world_x(const NetClient* c) {

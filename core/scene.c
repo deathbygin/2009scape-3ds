@@ -32,11 +32,11 @@ typedef struct {
 	int16_t *colors, *textures;
 	int8_t *info, *alpha, *textureIndex;
 	uint8_t* textureTypes;
-	int32_t* vertexBones; // only while building a character
-	int16_t *faceP, *faceM, *faceN; // only while building a character
+	int32_t *vertexBones, *triangleBones; // only while building something that is animated
+	int16_t *faceP, *faceM, *faceN;
 } Work;
 
-static int trackBones = 0;
+static __thread int trackBones = 0; // the map can be built on another thread while characters are built here
 
 static void work_from_model(Work* w, const RawModel* m) {
 	size_t v = (size_t)m->vertexCount, t = (size_t)m->triangleCount;
@@ -56,7 +56,13 @@ static void work_from_model(Work* w, const RawModel* m) {
 	w->alpha = dup_mem(m->alpha, t);
 	w->textureIndex = dup_mem(m->textureIndex, t);
 	w->textureTypes = dup_mem(m->textureTypes, (size_t)m->texturedCount);
+	if (m->texturedCount > 0 && m->textures) {
+		w->faceP = dup_mem(m->faceP, (size_t)m->texturedCount * 2);
+		w->faceM = dup_mem(m->faceM, (size_t)m->texturedCount * 2);
+		w->faceN = dup_mem(m->faceN, (size_t)m->texturedCount * 2);
+	}
 	if (trackBones && m->vertexBones) w->vertexBones = dup_mem(m->vertexBones, v * 4);
+	if (trackBones && m->triangleBones) w->triangleBones = dup_mem(m->triangleBones, t * 4);
 }
 
 static int add_vertex(Work* w, const RawModel* m, int vertex) {
@@ -72,7 +78,7 @@ static int add_vertex(Work* w, const RawModel* m, int vertex) {
 
 // new RawModel(models, count)
 static void work_merge(Work* w, const RawModel* const* models, int count) {
-	int vertices = 0, triangles = 0, textured = 0, keepInfo = 0, keepAlpha = 0, keepTextures = 0, keepIndex = 0;
+	int vertices = 0, triangles = 0, textured = 0, keepBones = 0, keepInfo = 0, keepAlpha = 0, keepTextures = 0, keepIndex = 0;
 	memset(w, 0, sizeof(*w));
 	for (int i = 0; i < count; i++) {
 		const RawModel* m = models[i];
@@ -80,6 +86,7 @@ static void work_merge(Work* w, const RawModel* const* models, int count) {
 		triangles += m->triangleCount;
 		textured += m->texturedCount;
 		keepInfo |= m->info != NULL;
+		keepBones |= m->triangleBones != NULL;
 		keepAlpha |= m->alpha != NULL;
 		keepTextures |= m->textures != NULL;
 		keepIndex |= m->textureIndex != NULL;
@@ -88,6 +95,7 @@ static void work_merge(Work* w, const RawModel* const* models, int count) {
 	w->vy = calloc((size_t)vertices + 1, 4);
 	w->vz = calloc((size_t)vertices + 1, 4);
 	if (trackBones) w->vertexBones = calloc((size_t)vertices + 1, 4);
+	if (trackBones && keepBones) w->triangleBones = calloc((size_t)triangles + 1, 4);
 	w->ta = calloc((size_t)triangles + 1, 4);
 	w->tb = calloc((size_t)triangles + 1, 4);
 	w->tc = calloc((size_t)triangles + 1, 4);
@@ -97,7 +105,7 @@ static void work_merge(Work* w, const RawModel* const* models, int count) {
 	if (keepTextures) w->textures = calloc((size_t)triangles + 1, 2);
 	if (keepIndex) w->textureIndex = calloc((size_t)triangles + 1, 1);
 	if (textured > 0) w->textureTypes = calloc((size_t)textured, 1);
-	if (trackBones && textured > 0) {
+	if (keepTextures && textured > 0) {
 		w->faceP = calloc((size_t)textured, 2);
 		w->faceM = calloc((size_t)textured, 2);
 		w->faceN = calloc((size_t)textured, 2);
@@ -111,6 +119,7 @@ static void work_merge(Work* w, const RawModel* const* models, int count) {
 			if (keepTextures) w->textures[n] = m->textures ? m->textures[t] : -1;
 			if (keepIndex) w->textureIndex[n] = !m->textureIndex || m->textureIndex[t] == -1 ? -1 : (int8_t)(m->textureIndex[t] + w->texturedCount);
 			w->colors[n] = m->colors[t];
+			if (w->triangleBones && m->triangleBones) w->triangleBones[n] = m->triangleBones[t];
 			w->ta[n] = add_vertex(w, m, m->ta[t]);
 			w->tb[n] = add_vertex(w, m, m->tb[t]);
 			w->tc[n] = add_vertex(w, m, m->tc[t]);
@@ -222,7 +231,7 @@ static int multiply2(int a, int b) {
 }
 
 // Objects use one light direction and NPCs another.
-static int LIGHT_X = -50, LIGHT_Y = -10, LIGHT_Z = -50;
+static __thread int LIGHT_X = -50, LIGHT_Y = -10, LIGHT_Z = -50;
 
 static int shade(const VertexNormal* n, int ambient, int contrastLight) {
 	return ambient + (LIGHT_X * n->x + LIGHT_Y * n->y + LIGHT_Z * n->z) / (contrastLight * n->magnitude);
@@ -328,17 +337,30 @@ static const LocDef* get_loc(Scene* s, int id) {
 	return d;
 }
 
+// What was made from the old ones may still be in use, so the definitions themselves are left alone.
+void scene_forget_locs(void) {
+	for (uint32_t g = 0; g < locGroupCount && locGroups; g++) free(locGroups[g].data);
+	free(locGroups);
+	free(locDefs);
+	locGroups = NULL;
+	locDefs = NULL;
+	locGroupCount = 0;
+}
+
 const LocDef* scene_get_loc(Scene* s, int id) {
 	return get_loc(s, id);
 }
 
 // Decoded models are kept for one scene build, since most are used at several rotations.
-static const RawModel* get_model(Scene* s, int id) {
+// Works for a Scene and for a ModelSource.
+#define get_model(s, id) find_model((s)->cache, (s)->models, id)
+
+static const RawModel* find_model(Js5Cache* cache, SceneModel** models, int id) {
 	uint32_t bucket = (uint32_t)id % SCENE_MODEL_BUCKETS;
-	for (SceneModel* m = s->models[bucket]; m; m = m->next)
+	for (SceneModel* m = models[bucket]; m; m = m->next)
 		if (m->id == id) return &m->model;
 	Js5Buffer b;
-	if (js5_read_group(s->cache, 7, (uint32_t)id, NULL, &b) != 0) return NULL;
+	if (js5_read_group(cache, 7, (uint32_t)id, NULL, &b) != 0) return NULL;
 	SceneModel* m = malloc(sizeof(SceneModel));
 	if (!m) {
 		free(b.data);
@@ -351,8 +373,8 @@ static const RawModel* get_model(Scene* s, int id) {
 		return NULL;
 	}
 	m->id = id;
-	m->next = s->models[bucket];
-	s->models[bucket] = m;
+	m->next = models[bucket];
+	models[bucket] = m;
 	return &m->model;
 }
 
@@ -448,8 +470,16 @@ static SceneBase* get_base(Scene* s, const LocDef* d, int rotation, int shape, i
 	uint32_t bucket = ((uint32_t)key0 * 2654435761u ^ (uint32_t)key1 * 40503u) % SCENE_BASE_BUCKETS;
 	for (SceneBase* b = s->bases[bucket]; b; b = b->next)
 		if (b->key0 == key0 && b->key1 == key1) return b;
-	Work w;
-	if (build_work(s, d, rotation, shape, &w) != 0) return NULL;
+	Work w = {0};
+	trackBones = s->keepBones || d->anim != -1;
+	int built = build_work(s, d, rotation, shape, &w);
+	trackBones = 0;
+	if (built != 0) {
+		free(w.faceP);
+		free(w.faceM);
+		free(w.faceN);
+		return NULL;
+	}
 	if (shape == 10 && rotation > 3) rotate256(w.vx, w.vz, w.vertexCount);
 	SceneBase* b = calloc(1, sizeof(SceneBase));
 	if (!b) return NULL;
@@ -466,7 +496,9 @@ static SceneBase* get_base(Scene* s, const LocDef* d, int rotation, int shape, i
 	b->alpha = w.alpha;
 	b->textureIndex = w.textureIndex;
 	b->textureTypes = w.textureTypes;
+	b->faceP = w.faceP; b->faceM = w.faceM; b->faceN = w.faceN;
 	b->vertexBones = w.vertexBones;
+	b->triangleBones = w.triangleBones;
 	b->ambient = (int16_t)(d->ambient + 64);
 	b->contrast = (int16_t)(d->contrast * 5 + 768);
 	b->shareLight = (uint8_t)shareLight;
@@ -558,9 +590,9 @@ static int fit_to_terrain(SceneEntity* e, int type, int amount, HeightMap h, Hei
 	}
 	int32_t* src = e->vy;
 	if (type == 3) {
-		int32_t* ox = dup_mem(e->vx, (size_t)count * 4 + 4);
-		int32_t* oy = dup_mem(e->vy, (size_t)count * 4 + 4);
-		int32_t* oz = dup_mem(e->vz, (size_t)count * 4 + 4);
+		int32_t* ox = dup_mem(e->vx, (size_t)count * 4);
+		int32_t* oy = dup_mem(e->vy, (size_t)count * 4);
+		int32_t* oz = dup_mem(e->vz, (size_t)count * 4);
 		int sizeX = (amount & 0xFF) * 4, sizeZ = (amount >> 8 & 0xFF) * 4;
 		if (e->kind == ENTITY_RAW) {
 			// The client rotates the shared model here and returns an unrotated copy, so later placements inherit the change.
@@ -598,6 +630,50 @@ static int fit_to_terrain(SceneEntity* e, int type, int amount, HeightMap h, Hei
 	return 1;
 }
 
+void scene_unplace_pose(int shape, int rotation, int32_t* vx, int32_t* vz, int count) {
+	int s = sinTable[256], c = cosTable[256];
+	for (int i = 0; i < count; i++) {
+		int x = vx[i], z = vz[i];
+		if (shape == 10 && rotation > 3) {
+			x = (vx[i] * c - vz[i] * s) >> 16;
+			z = (vz[i] * c + vx[i] * s) >> 16;
+		}
+		switch (rotation & 3) {
+		case 0: vx[i] = x; vz[i] = z; break;
+		case 1: vx[i] = -z; vz[i] = x; break;
+		case 2: vx[i] = -x; vz[i] = -z; break;
+		case 3: vx[i] = z; vz[i] = -x; break;
+		}
+	}
+}
+
+void scene_place_pose(const LocDef* d, int shape, int rotation, int32_t* vx, int32_t* vy, int32_t* vz, int count, HeightMap h, HeightMap above, int xFine, int zFine, int base) {
+	for (int i = 0; i < count; i++) {
+		int x = vx[i], z = vz[i];
+		switch (rotation & 3) {
+		case 1: vx[i] = z; vz[i] = -x; break;
+		case 2: vx[i] = -x; vz[i] = -z; break;
+		case 3: vx[i] = -z; vz[i] = x; break;
+		}
+	}
+	if (shape == 10 && rotation > 3) rotate256(vx, vz, count);
+	if (!h || d->hillskewType == 0) return;
+	SceneBase b = {.vertexCount = count};
+	SceneEntity e = {.kind = ENTITY_LIT, .base = &b, .vx = vx, .vy = vy, .vz = vz};
+	if (!fit_to_terrain(&e, d->hillskewType, d->hillskewAmount, h, above, xFine, zFine, base)) return;
+	size_t bytes = (size_t)count * 4;
+	if (e.ownsXZ) {
+		memcpy(vx, e.vx, bytes);
+		memcpy(vz, e.vz, bytes);
+		free(e.vx);
+		free(e.vz);
+	}
+	if (e.ownsY) {
+		memcpy(vy, e.vy, bytes);
+		free(e.vy);
+	}
+}
+
 // LocType.getStaticEntity. Returns NULL when the loc has no model for this shape.
 static SceneEntity* make_static(Scene* s, const LocDef* d, int rotation, int shape, HeightMap h, HeightMap above, int base, int xFine, int zFine) {
 	int shareLight = d->computeVertexColors;
@@ -606,6 +682,10 @@ static SceneEntity* make_static(Scene* s, const LocDef* d, int rotation, int sha
 	SceneEntity* e = calloc(1, sizeof(SceneEntity));
 	if (!e) return NULL;
 	e->kind = shareLight ? ENTITY_RAW : ENTITY_LIT;
+	e->anim = -1;
+	e->locId = d->id;
+	e->shape = shape;
+	e->rotation = rotation;
 	e->base = b;
 	e->vx = b->vx;
 	e->vy = b->vy;
@@ -630,6 +710,7 @@ static SceneEntity* make_dynamic(Scene* s, const LocDef* d, int shape, int rotat
 	SceneEntity* e = calloc(1, sizeof(SceneEntity));
 	if (!e) return NULL;
 	e->kind = ENTITY_DYNAMIC;
+	e->anim = -1;
 	e->locId = d->id;
 	e->shape = shape;
 	e->rotation = rotation;
@@ -748,10 +829,61 @@ static void shadow_corner(TerrainScene* t, int plane, int x, int y, int orientat
 	else t->shadow[plane][x][y] = 50;
 }
 
+static int cancelled(const Scene* s) {
+	return s->cancel && *s->cancel;
+}
+
+int (*scene_varbit_hook)(int id, const int32_t* varps) = NULL;
+
+// The last entry is for when no other fits.
+static int variant_of(const int32_t* variants, int count, int varbit, int varp, const int32_t* varps) {
+	int value = -1;
+	if (varbit != -1) value = varps && scene_varbit_hook ? scene_varbit_hook(varbit, varps) : 0;
+	else if (varp != -1) value = varps ? varps[varp] : 0;
+	return value < 0 || value >= count - 1 || variants[value] == -1 ? variants[count - 1] : variants[value];
+}
+
+static int shown_loc_id(const Scene* s, const LocDef* d) {
+	return d->multiLocs ? variant_of(d->multiLocs, d->multiLocCount, d->multiLocVarbit, d->multiLocVarp, s->varps) : d->id;
+}
+
+const LocDef* scene_shown_loc(Scene* s, const LocDef* d) {
+	if (!d || !d->multiLocs) return d;
+	int id = shown_loc_id(s, d);
+	return id == -1 ? NULL : get_loc(s, id);
+}
+
+static void add_state(Scene* s, const LocDef* d, const LocPlacement* p) {
+	if (s->stateCount == s->stateRoom) {
+		int room = s->stateRoom ? s->stateRoom * 2 : 16;
+		SceneState* grown = realloc(s->states, sizeof(SceneState) * (size_t)room);
+		if (!grown) return;
+		s->states = grown;
+		s->stateRoom = room;
+	}
+	int shown = shown_loc_id(s, d);
+	s->states[s->stateCount++] = (SceneState){p->id, shown, shown, (uint8_t)p->plane, (uint8_t)p->x, (uint8_t)p->y, (uint8_t)p->shape, (uint8_t)p->orientation, 0, 0};
+}
+
+static void add_sound(Scene* s, const LocDef* def, int plane, int x, int y, int width, int length, int shape) {
+	static const uint8_t LAYERS[23] = {0,0,0,0,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,3};
+	if (!(def = scene_shown_loc(s, def))) return;
+	if (!def->sounds || def->sounds->radius == 0) return;
+	if (s->soundCount == s->soundRoom) {
+		int room = s->soundRoom ? s->soundRoom * 2 : 16;
+		SceneSound* grown = realloc(s->sounds, sizeof(SceneSound) * (size_t)room);
+		if (!grown) return;
+		s->sounds = grown;
+		s->soundRoom = room;
+	}
+	s->sounds[s->soundCount++] = (SceneSound){def->sounds, (uint8_t)plane, (uint8_t)x, (uint8_t)y, (uint8_t)width, (uint8_t)length, LAYERS[shape > 22 ? 10 : shape]};
+}
+
 void scene_add_loc(Scene* s, const LocPlacement* p) {
+	if (cancelled(s)) return;
 	TerrainScene* t = &s->terrain;
 	const LocDef* def = get_loc(s, p->id);
-	if (!def) return;
+	if (!def || def->render) return; // those marked so are only for a client without these graphics
 	LocDef d = *def;
 	s->placeLocId = p->id;
 	s->placeShape = (uint8_t)p->shape;
@@ -776,6 +908,8 @@ void scene_add_loc(Scene* s, const LocPlacement* p) {
 		south = (length >> 1) + y;
 		north = y + ((length + 1) >> 1);
 	}
+	add_sound(s, def, plane, x, y, width, length, shape);
+	if (def->multiLocs) add_state(s, def, p);
 	HeightMap h = t->heights[plane];
 	HeightMap above = plane < 3 ? t->heights[plane + 1] : NULL;
 	int xFine = (width << 6) + (x << 7), yFine = (length << 6) + (y << 7);
@@ -794,6 +928,7 @@ void scene_add_loc(Scene* s, const LocPlacement* p) {
 					g->yFine = y * 128 + 64;
 					g->zFine = average;
 					g->locId = p->id;
+					g->orientation = (uint8_t)orientation;
 					s->tiles[plane][x][y].ground = g;
 				}
 			}
@@ -1003,11 +1138,17 @@ static void finish_entity(Scene* s, SceneEntity* e) {
 	e->ownsLit = 1;
 	light_model(b, e->info, e->merged, e->mergedSet, s->types, e->fa, e->fb, e->fc, e->textures);
 	e->kind = ENTITY_LIT;
+	// Neighbours only blend with models that are not lit yet, so nothing reads these again.
+	free(e->merged);
+	free(e->mergedSet);
+	e->merged = NULL;
+	e->mergedSet = NULL;
 }
 
 void scene_merge(Scene* s) {
 	for (int level = 0; level < SCENE_LEVELS; level++) {
 		for (int x = 0; x < SCENE_SIZE; x++) {
+			if (cancelled(s)) return;
 			for (int y = 0; y < SCENE_SIZE; y++) {
 				SceneTile* t = &s->tiles[level][x][y];
 				SceneWall* w = t->wall;
@@ -1037,6 +1178,40 @@ void scene_merge(Scene* s) {
 	}
 }
 
+void scene_add_sunk(Scene* s, const LocPlacement* p, int32_t (*h)[105]) {
+	if (cancelled(s)) return;
+	const LocDef* d = get_loc(s, p->id);
+	if (!d || d->render || (p->shape > 3 && p->shape < 9)) return;
+	if (!s->sunk) s->sunk = calloc(1, sizeof(SceneSunk));
+	SceneSunk* all = s->sunk;
+	if (!all || all->count >= 65000) return;
+	if (all->count == all->room) {
+		int room = all->room ? all->room * 2 : 128;
+		SunkObject* grown = realloc(all->objects, sizeof(SunkObject) * (size_t)room);
+		if (!grown) return;
+		all->objects = grown;
+		all->room = room;
+	}
+	int big = p->shape == 10 || p->shape == 11, turned = p->orientation & 1, x = p->x, y = p->y;
+	int width = !big ? 1 : turned ? d->length : d->width, length = !big ? 1 : turned ? d->width : d->length;
+	if (x + width > 104 || y + length > 104) return;
+	int west = x + (width >> 1), east = x + ((width + 1) >> 1), south = y + (length >> 1), north = y + ((length + 1) >> 1);
+	int average = (h[west][north] + h[east][south] + h[west][south] + h[east][north]) >> 2;
+	int xFine = (width << 6) + (x << 7), yFine = (length << 6) + (y << 7);
+	for (int part = 0; part < (p->shape == 2 ? 2 : 1); part++) {
+		int rotation = p->shape == 2 ? (part ? (p->orientation + 1) & 3 : p->orientation + 4) : p->shape == 11 ? p->orientation + 4 : p->orientation;
+		SceneEntity* e = make_static(s, d, rotation, p->shape == 11 ? 10 : p->shape, h, s->terrain.heights[0], average, xFine, yFine);
+		if (!e) return;
+		if (can_merge(e)) finish_entity(s, e);
+		if (all->count == all->room) {
+			free_entity(e);
+			return;
+		}
+		all->objects[all->count++] = (SunkObject){e, xFine, yFine, average, all->first[x][y]};
+		all->first[x][y] = (uint16_t)all->count;
+	}
+}
+
 // ---- lifetime ----
 
 void scene_init(Scene* s, Js5Cache* cache, const TerrainTypes* types, int originX, int originY) {
@@ -1050,10 +1225,43 @@ void scene_init(Scene* s, Js5Cache* cache, const TerrainTypes* types, int origin
 	js5_load_index(cache, 16);
 }
 
+static void free_models(SceneModel** models) {
+	for (int i = 0; i < SCENE_MODEL_BUCKETS; i++) {
+		SceneModel* m = models[i];
+		while (m) {
+			SceneModel* next = m->next;
+			model_free(&m->model);
+			free(m);
+			m = next;
+		}
+		models[i] = NULL;
+	}
+}
+
+void scene_free_source(ModelSource* s) {
+	free_models(s->models);
+}
+
+void scene_drop_models(Scene* s) {
+	free_models(s->models);
+}
+
+void scene_drop_sources(Scene* s) {
+	free_models(s->models);
+	for (int i = 0; i < SCENE_BASE_BUCKETS; i++)
+		for (SceneBase* b = s->bases[i]; b; b = b->next) {
+			free(b->normals);
+			free(b->triangleNormals);
+			b->normals = NULL;
+			b->triangleNormals = NULL;
+		}
+}
+
 void scene_free(Scene* s) {
+	// Backwards, because an object covering several tiles is freed at its first one, and the others still point at it.
 	for (int l = 0; l < SCENE_LEVELS; l++) {
-		for (int x = 0; x < SCENE_SIZE; x++) {
-			for (int y = 0; y < SCENE_SIZE; y++) {
+		for (int x = SCENE_SIZE - 1; x >= 0; x--) {
+			for (int y = SCENE_SIZE - 1; y >= 0; y--) {
 				SceneTile* t = &s->tiles[l][x][y];
 				if (t->wall) {
 					free_entity(t->wall->primary);
@@ -1085,25 +1293,29 @@ void scene_free(Scene* s) {
 			SceneBase* next = b->next;
 			free(b->vx); free(b->vy); free(b->vz); free(b->ta); free(b->tb); free(b->tc);
 			free(b->colors); free(b->textures); free(b->info); free(b->alpha); free(b->textureIndex); free(b->textureTypes);
+			free(b->faceP); free(b->faceM); free(b->faceN);
 			free(b->normals); free(b->triangleNormals);
-			free(b->fa); free(b->fb); free(b->fc); free(b->litTextures); free(b->vertexBones);
+			free(b->fa); free(b->fb); free(b->fc); free(b->litTextures); free(b->vertexBones); free(b->triangleBones);
 			free(b);
 			b = next;
 		}
 		s->bases[i] = NULL;
 	}
-	for (int i = 0; i < SCENE_MODEL_BUCKETS; i++) {
-		SceneModel* m = s->models[i];
-		while (m) {
-			SceneModel* next = m->next;
-			model_free(&m->model);
-			free(m);
-			m = next;
-		}
-		s->models[i] = NULL;
-	}
+	free_models(s->models);
 	terrain_scene_free(&s->terrain);
 	memset(s->tiles, 0, sizeof(s->tiles));
+	free(s->sounds);
+	s->sounds = NULL;
+	s->soundCount = s->soundRoom = 0;
+	free(s->states);
+	s->states = NULL;
+	s->stateCount = s->stateRoom = 0;
+	if (s->sunk) {
+		for (int i = 0; i < s->sunk->count; i++) free_entity(s->sunk->objects[i].entity);
+		free(s->sunk->objects);
+		free(s->sunk);
+		s->sunk = NULL;
+	}
 }
 
 // ---- NPCs ----
@@ -1112,7 +1324,7 @@ static NpcDef** npcDefs = NULL;
 static Js5Buffer* npcGroups = NULL;
 static uint32_t npcGroupCount = 0;
 
-const NpcDef* scene_get_npc(Scene* s, int id) {
+const NpcDef* scene_get_npc(ModelSource* s, int id) {
 	if (!npcDefs) {
 		if (js5_load_index(s->cache, 18) != 0) return NULL;
 		npcGroupCount = s->cache->index[18].capacity;
@@ -1140,9 +1352,24 @@ const NpcDef* scene_get_npc(Scene* s, int id) {
 	return d;
 }
 
-const NpcDef* scene_shown_npc(Scene* s, const NpcDef* d) {
+int scene_npc_ready(ModelSource* s, int id) {
+	uint32_t group = (uint32_t)id >> 7;
+	if (id < 0 || !npcDefs || group >= npcGroupCount) return 1;
+	return npcDefs[id] || npcGroups[group].data || !s->cache->index[SCENE_NPC_ARCHIVE].groups[group].present;
+}
+
+void scene_give_npc_group(uint32_t group, Js5Buffer data) {
+	if (!npcDefs || group >= npcGroupCount || npcGroups[group].data) free(data.data);
+	else npcGroups[group] = data;
+}
+
+int scene_shown_npc_id(const ModelSource* s, const NpcDef* d) {
+	return d->multiNpcs ? variant_of(d->multiNpcs, d->multiCount, d->multiVarbit, d->multiVarp, s->varps) : d->id;
+}
+
+const NpcDef* scene_shown_npc(ModelSource* s, const NpcDef* d) {
 	if (!d || !d->multiNpcs) return d;
-	int id = d->multiCount > 1 && d->multiNpcs[0] != -1 ? d->multiNpcs[0] : d->multiNpcs[d->multiCount - 1];
+	int id = scene_shown_npc_id(s, d);
 	return id == -1 ? NULL : scene_get_npc(s, id);
 }
 
@@ -1177,13 +1404,14 @@ void scene_free_base(SceneBase* b) {
 	if (!b) return;
 	free(b->vx); free(b->vy); free(b->vz); free(b->ta); free(b->tb); free(b->tc);
 	free(b->colors); free(b->textures); free(b->info); free(b->alpha); free(b->textureIndex); free(b->textureTypes);
+	free(b->faceP); free(b->faceM); free(b->faceN);
 	free(b->normals); free(b->triangleNormals);
-	free(b->fa); free(b->fb); free(b->fc); free(b->litTextures); free(b->vertexBones);
+	free(b->fa); free(b->fb); free(b->fc); free(b->litTextures); free(b->vertexBones); free(b->triangleBones);
 	free(b);
 }
 
 // RawModel.createModel with the light characters use.
-static SceneBase* finish_model(Scene* s, Work* w, int ambient, int contrast, int lightX, int lightY, int lightZ) {
+static SceneBase* finish_model(ModelSource* s, Work* w, int ambient, int contrast, int lightX, int lightY, int lightZ) {
 	SceneBase* b = calloc(1, sizeof(SceneBase));
 	if (!b) return NULL;
 	b->vertexCount = w->vertexCount;
@@ -1198,9 +1426,8 @@ static SceneBase* finish_model(Scene* s, Work* w, int ambient, int contrast, int
 	b->textureIndex = w->textureIndex;
 	b->textureTypes = w->textureTypes;
 	b->vertexBones = w->vertexBones;
-	free(w->faceP);
-	free(w->faceM);
-	free(w->faceN);
+	b->triangleBones = w->triangleBones;
+	b->faceP = w->faceP; b->faceM = w->faceM; b->faceN = w->faceN;
 	b->ambient = (int16_t)ambient;
 	b->contrast = (int16_t)contrast;
 	calculate_normals(b);
@@ -1219,7 +1446,7 @@ static SceneBase* finish_model(Scene* s, Work* w, int ambient, int contrast, int
 	return b;
 }
 
-SceneBase* scene_build_npc(Scene* s, const NpcDef* d) {
+SceneBase* scene_build_npc(ModelSource* s, const NpcDef* d) {
 	const RawModel* parts[16];
 	RawModel copies[16];
 	const BasDef* basDef = anim_get_bas(d->basId);
@@ -1274,7 +1501,8 @@ SceneBase* scene_build_npc(Scene* s, const NpcDef* d) {
 
 // ---- players ----
 
-static const IdkDef* get_idk(Scene* s, int id) {
+// Only the thread that builds players may use this.
+static const IdkDef* get_idk(ModelSource* s, int id) {
 	static Js5Buffer group = {0, 0};
 	static IdkDef* table[4096];
 	if (id < 0 || id >= 4096) return NULL;
@@ -1292,7 +1520,7 @@ static const IdkDef* get_idk(Scene* s, int id) {
 	return d;
 }
 
-static int read_obj(Scene* s, int id, ObjDef* d) {
+static int read_obj(ModelSource* s, int id, ObjDef* d) {
 	Js5Buffer group = {0, 0}, file = {0, 0};
 	uint32_t g = (uint32_t)id >> 8;
 	if (js5_load_index(s->cache, 19) != 0 || js5_read_group(s->cache, 19, g, NULL, &group) != 0) return -1;
@@ -1310,9 +1538,21 @@ typedef struct ObjNode {
 	struct ObjNode* next;
 } ObjNode;
 
-static const ObjDef* get_obj(Scene* s, int id) {
-	static ObjNode* buckets[OBJ_BUCKETS];
-	for (ObjNode* n = buckets[id & (OBJ_BUCKETS - 1)]; n; n = n->next) if (n->def.id == id) return &n->def;
+static ObjNode* objBuckets[OBJ_BUCKETS];
+
+static const ObjDef* find_obj(int id) {
+	for (ObjNode* n = __atomic_load_n(&objBuckets[id & (OBJ_BUCKETS - 1)], __ATOMIC_ACQUIRE); n; n = n->next) if (n->def.id == id) return &n->def;
+	return NULL;
+}
+
+int scene_obj_ready(int id) {
+	return id < 0 || find_obj(id) != NULL;
+}
+
+static const ObjDef* get_obj(ModelSource* s, int id) {
+	ObjNode** bucket = &objBuckets[id & (OBJ_BUCKETS - 1)];
+	const ObjDef* known = find_obj(id);
+	if (known) return known;
 	ObjNode* n = malloc(sizeof(ObjNode));
 	if (!n) return NULL;
 	if (read_obj(s, id, &n->def) != 0) {
@@ -1371,16 +1611,17 @@ static const ObjDef* get_obj(Scene* s, int id) {
 		}
 		d->stackable = 1;
 	}
-	n->next = buckets[id & (OBJ_BUCKETS - 1)];
-	buckets[id & (OBJ_BUCKETS - 1)] = n;
+	// Another thread may have added the same item meanwhile. Then two copies stay, which are equal and both valid.
+	n->next = __atomic_load_n(bucket, __ATOMIC_ACQUIRE);
+	while (!__atomic_compare_exchange_n(bucket, &n->next, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
 	return &n->def;
 }
 
-const ObjDef* scene_get_obj(Scene* s, int id) {
+const ObjDef* scene_get_obj(ModelSource* s, int id) {
 	return get_obj(s, id);
 }
 
-SceneBase* scene_build_item(Scene* s, const ObjDef* d) {
+SceneBase* scene_build_item(ModelSource* s, const ObjDef* d) {
 	const RawModel* m = get_model(s, d->model);
 	if (!m) return NULL;
 	Work w;
@@ -1402,7 +1643,7 @@ SceneBase* scene_build_item(Scene* s, const ObjDef* d) {
 	return b;
 }
 
-int scene_wear_table(Scene* s, int32_t** out) {
+int scene_wear_table(ModelSource* s, int32_t** out) {
 	if (js5_load_index(s->cache, 19) != 0) return -1;
 	const Js5Index* index = &s->cache->index[19];
 	int capacity = (int)index->capacity * 256;
@@ -1455,7 +1696,7 @@ typedef struct {
 	uint8_t used, merged;
 } PlayerSlot;
 
-static void slot_load(Scene* s, PlayerSlot* slot, const int32_t* ids, int count) {
+static void slot_load(ModelSource* s, PlayerSlot* slot, const int32_t* ids, int count) {
 	const RawModel* list[4];
 	int found = 0;
 	for (int i = 0; i < count && i < 4; i++) {
@@ -1493,6 +1734,7 @@ static void slot_load(Scene* s, PlayerSlot* slot, const int32_t* ids, int count)
 	r->textureTypes = w.textureTypes;
 	r->faceP = w.faceP; r->faceM = w.faceM; r->faceN = w.faceN;
 	r->vertexBones = w.vertexBones;
+	r->triangleBones = w.triangleBones;
 }
 
 static void slot_free(PlayerSlot* slot) {
@@ -1502,7 +1744,7 @@ static void slot_free(PlayerSlot* slot) {
 	if (r->textures) free(r->textures);
 	if (!slot->merged) return;
 	free(r->ta); free(r->tb); free(r->tc); free(r->info); free(r->alpha); free(r->textureIndex);
-	free(r->textureTypes); free(r->faceP); free(r->faceM); free(r->faceN); free(r->vertexBones);
+	free(r->textureTypes); free(r->faceP); free(r->faceM); free(r->faceN); free(r->vertexBones); free(r->triangleBones);
 }
 
 static void slot_swap(RawModel* m, int colours, const int16_t* from, const int16_t* to, int count) {
@@ -1512,15 +1754,17 @@ static void slot_swap(RawModel* m, int colours, const int16_t* from, const int16
 		for (int i = 0; i < m->triangleCount; i++) if (list[i] == from[j]) list[i] = to[j];
 }
 
-SceneBase* scene_build_raw(Scene* s, int model) {
+SceneBase* scene_build_raw(ModelSource* s, int model) {
 	const RawModel* m = get_model(s, model);
 	if (!m) return NULL;
 	Work w;
+	trackBones = 1;
 	work_from_model(&w, m);
+	trackBones = 0;
 	return finish_model(s, &w, 64, 768, -50, -10, -50);
 }
 
-SceneBase* scene_build_npc_head(Scene* s, const NpcDef* d) {
+SceneBase* scene_build_npc_head(ModelSource* s, const NpcDef* d) {
 	const RawModel* parts[16];
 	int count = 0;
 	for (int i = 0; i < d->headModelCount && count < 16; i++) {
@@ -1544,7 +1788,7 @@ SceneBase* scene_build_npc_head(Scene* s, const NpcDef* d) {
 	return finish_model(s, &w, 64, 768, -50, -10, -50);
 }
 
-SceneBase* scene_build_player_head(Scene* s, const PlayerLook* look) {
+SceneBase* scene_build_player_head(ModelSource* s, const PlayerLook* look) {
 	PlayerSlot slots[12];
 	memset(slots, 0, sizeof(slots));
 	for (int i = 0; i < 12; i++) {
@@ -1588,7 +1832,7 @@ SceneBase* scene_build_player_head(Scene* s, const PlayerLook* look) {
 	return finish_model(s, &w, 64, 768, -50, -10, -50);
 }
 
-SceneBase* scene_build_player(Scene* s, const PlayerLook* look) {
+SceneBase* scene_build_player(ModelSource* s, const PlayerLook* look) {
 	PlayerSlot slots[12];
 	memset(slots, 0, sizeof(slots));
 	for (int i = 0; i < 12; i++) {
@@ -1649,17 +1893,87 @@ void scene_resize_npc(int32_t* vx, int32_t* vy, int32_t* vz, int count, const Np
 	}
 }
 
+// ---- effects ----
+
+static EffectDef** effectDefs = NULL;
+static Js5Buffer* effectGroups = NULL;
+static uint32_t effectGroupCount = 0;
+
+const EffectDef* scene_get_effect(ModelSource* s, int id) {
+	const Js5Index* index = &s->cache->index[SCENE_EFFECT_ARCHIVE];
+	if (!effectDefs) {
+		if (js5_load_index(s->cache, SCENE_EFFECT_ARCHIVE) != 0) return NULL;
+		effectGroupCount = index->capacity;
+		effectGroups = calloc((size_t)effectGroupCount + 1, sizeof(Js5Buffer));
+		effectDefs = calloc((size_t)effectGroupCount * 256 + 1, sizeof(EffectDef*));
+		if (!effectDefs || !effectGroups) {
+			free(effectDefs);
+			free(effectGroups);
+			effectDefs = NULL;
+			effectGroups = NULL;
+			effectGroupCount = 0;
+			return NULL;
+		}
+	}
+	uint32_t group = (uint32_t)id >> 8;
+	if (id < 0 || group >= effectGroupCount) return NULL;
+	if (effectDefs[id]) return effectDefs[id];
+	if (!effectGroups[group].data && js5_read_group(s->cache, SCENE_EFFECT_ARCHIVE, group, NULL, &effectGroups[group]) != 0) {
+		effectGroups[group].data = NULL;
+		return NULL;
+	}
+	Js5Buffer file = {0, 0};
+	if (js5_group_file(index, group, &effectGroups[group], (uint32_t)(id & 255), &file) != 0) return NULL;
+	EffectDef* d = malloc(sizeof(EffectDef));
+	if (d) effect_decode(d, id, file.data, file.size);
+	free(file.data);
+	effectDefs[id] = d;
+	return d;
+}
+
+int scene_effect_ready(int id) {
+	uint32_t group = (uint32_t)id >> 8;
+	return id < 0 || !effectDefs || group >= effectGroupCount || effectGroups[group].data != NULL;
+}
+
+void scene_give_effect_group(uint32_t group, Js5Buffer data) {
+	if (!effectDefs || group >= effectGroupCount || effectGroups[group].data) free(data.data);
+	else effectGroups[group] = data;
+}
+
+SceneBase* scene_build_effect(ModelSource* s, const EffectDef* d) {
+	const RawModel* m = d->model < 0 ? NULL : get_model(s, d->model);
+	if (!m) return NULL;
+	Work w;
+	trackBones = 1;
+	work_from_model(&w, m);
+	trackBones = 0;
+	for (int j = 0; j < d->recolCount; j++)
+		for (int i = 0; i < w.triangleCount; i++) if (w.colors[i] == d->recolS[j]) w.colors[i] = d->recolD[j];
+	if (w.textures) {
+		for (int j = 0; j < d->retexCount; j++)
+			for (int i = 0; i < w.triangleCount; i++) if (w.textures[i] == d->retexS[j]) w.textures[i] = d->retexD[j];
+	}
+	return finish_model(s, &w, d->ambient + 64, d->contrast + 850, -30, -50, -30);
+}
+
+void scene_shape_effect(int32_t* vx, int32_t* vy, int32_t* vz, int count, const EffectDef* d) {
+	for (int v = 0; v < count; v++) {
+		int x = vx[v] * d->resizeXZ / 128, z = vz[v] * d->resizeXZ / 128;
+		vy[v] = vy[v] * d->resizeY / 128;
+		vx[v] = d->angle == 90 ? z : d->angle == 180 ? -x : d->angle == 270 ? -z : x;
+		vz[v] = d->angle == 90 ? -x : d->angle == 180 ? -z : d->angle == 270 ? x : z;
+	}
+}
+
 // ---- dynamic objects ----
 
 static void resolve_entity(Scene* s, SceneEntity* e) {
 	if (!e || e->kind != ENTITY_DYNAMIC) return;
 	const LocDef* def = get_loc(s, e->locId);
 	if (!def) return;
-	if (def->multiLocs) {
-		// Without server state every variable reads 0.
-		int next = def->multiLocs[0] != -1 ? def->multiLocs[0] : def->multiLocs[def->multiLocCount - 1];
-		if (next == -1 || !(def = get_loc(s, next))) return;
-	}
+	int anim = def->anim;
+	if (!(def = scene_shown_loc(s, def))) return;
 	LocDef d = *def;
 	int quadrant = e->rotation & 3;
 	int width = quadrant == 1 || quadrant == 3 ? d.length : d.width;
@@ -1674,6 +1988,7 @@ static void resolve_entity(Scene* s, SceneEntity* e) {
 	int average = (h[x2][y2] + h[x1][y2] + h[x1][y1] + h[x2][y1]) >> 2;
 	int xFine = (width << 6) + (e->tileX << 7), yFine = (length << 6) + (e->tileY << 7);
 	d.computeVertexColors = 0;
+	if (d.anim == -1) d.anim = anim;
 	SceneEntity* made = make_static(s, &d, e->rotation, e->shape, h, above, average, xFine, yFine);
 	if (made) {
 		int locId = e->locId, shape = e->shape, rotation = e->rotation, level = e->level, tileX = e->tileX, tileY = e->tileY;
@@ -1684,6 +1999,7 @@ static void resolve_entity(Scene* s, SceneEntity* e) {
 		e->level = level;
 		e->tileX = tileX;
 		e->tileY = tileY;
+		e->anim = d.anim;
 		free(made);
 	}
 }
@@ -1706,5 +2022,68 @@ void scene_resolve_dynamic(Scene* s) {
 					SceneScenery* c = t->scenery[i];
 					if (c->xMin == x && c->yMin == y) resolve_entity(s, c->entity);
 				}
+			}
+}
+
+// ---- what stands under feet and dropped items ----
+
+#define FOOTING_LEAST 4  // thinner than this it hides nothing worth seeing
+#define FOOTING_MOST 16  // thicker than this it is not something to walk on
+
+// How far the highest surface of an object is above the ground in the middle of a tile, up to a limit.
+static int surface_above(const SceneEntity* e, int xFine, int yFine, int zFine, int px, int py, int ground, int limit) {
+	const SceneBase* b = e->base;
+	int best = 0;
+	for (int i = 0; i < b->triangleCount; i++) {
+		int p = b->ta[i], q = b->tb[i], r = b->tc[i];
+		float ax = (float)(e->vx[p] + xFine - px), ay = (float)(e->vz[p] + yFine - py);
+		float bx = (float)(e->vx[q] + xFine - px), by = (float)(e->vz[q] + yFine - py);
+		float cx = (float)(e->vx[r] + xFine - px), cy = (float)(e->vz[r] + yFine - py);
+		float area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+		if (area == 0) continue;
+		float u = (bx * cy - cx * by) / area, v = (cx * ay - ax * cy) / area, w = 1.0f - u - v;
+		if (u < 0 || v < 0 || w < 0) continue;
+		int up = ground - zFine - (int)(u * e->vy[p] + v * e->vy[q] + w * e->vy[r]);
+		if (up <= limit && up > best) best = up;
+	}
+	return best;
+}
+
+static int has_shape(const SceneEntity* e) {
+	return e && e->base && e->vx && e->vy && e->vz;
+}
+
+// The original draws people after whatever lies flat on their tile, so it can never cover their feet. Here depth decides,
+// so they stand on it instead. Plants have names, and nobody stands on those.
+static int is_footing(const LocDef* d) {
+	return d && d->blockwalk == 0 && (d->clipped || !d->name || strcmp(d->name, "null") == 0);
+}
+
+void scene_find_floors(Scene* s) {
+	TerrainScene* t = &s->terrain;
+	for (int level = 0; level < SCENE_LEVELS; level++)
+		for (int x = 0; x < SCENE_SIZE; x++)
+			for (int y = 0; y < SCENE_SIZE; y++) {
+				const SceneTile* tile = &s->tiles[level][x][y];
+				if (!tile->ground && !tile->sceneryCount) continue;
+				int32_t (*h)[105] = t->heights[level];
+				int ground = (h[x][y] + h[x + 1][y] + h[x][y + 1] + h[x + 1][y + 1]) >> 2, px = x * 128 + 64, py = y * 128 + 64;
+				int footing = 0, shelf = 0;
+				const SceneGround* g = tile->ground;
+				if (g && has_shape(g->entity) && is_footing(scene_get_loc(s, g->locId)))
+					footing = surface_above(g->entity, g->xFine, g->yFine, g->zFine, px, py, ground, FOOTING_MOST);
+				for (int i = 0; i < tile->sceneryCount; i++) {
+					const SceneScenery* o = tile->scenery[i];
+					if (!o || !has_shape(o->entity)) continue;
+					const LocDef* d = scene_get_loc(s, o->locId);
+					if (is_footing(d)) {
+						int up = surface_above(o->entity, o->xFine, o->yFine, o->zFine, px, py, ground, FOOTING_MOST);
+						if (up > footing) footing = up;
+					}
+					if (d && d->supportitems == 1) // SceneGraph.setObjStack
+						for (int v = 0; v < o->entity->base->vertexCount; v++) if (-o->entity->vy[v] > shelf) shelf = -o->entity->vy[v];
+				}
+				t->footing[level][x][y] = (uint8_t)(footing < FOOTING_LEAST ? 0 : footing);
+				t->shelf[level][x][y] = (uint8_t)(shelf / 2 > 255 ? 255 : shelf / 2);
 			}
 }

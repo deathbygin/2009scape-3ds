@@ -21,3 +21,4 @@
 /core/*
 !/core/*.c
 !/core/*.h
+!/core/*.inc

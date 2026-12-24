@@ -14,12 +14,33 @@ static int groundPileCount = 0;
 static long groundSeen = -1;
 
 // A big stack can have its own model.
-static const ObjDef* groundVariant(const ObjDef* d, int amount) {
-	if (amount <= 1 || !d->hasCounts) return d;
+static int groundVariantId(const ObjDef* d, int amount) {
+	if (amount <= 1 || !d->hasCounts) return -1;
 	int id = -1;
 	for (int i = 0; i < 10; i++) if (amount >= d->countCo[i] && d->countCo[i] != 0) id = d->countObj[i];
+	return id;
+}
+
+static const ObjDef* groundVariant(const ObjDef* d, int amount) {
+	int id = groundVariantId(d, amount);
 	const ObjDef* other = id == -1 ? NULL : itemDef(id);
 	return other ? other : d;
+}
+
+// True once every item lying here is known, asking for the ones that are not.
+static bool groundItemsHere(void) {
+	bool all = true;
+	for (int i = 0; i < net.groundCount; i++) {
+		const NetGround* g = &net.ground[i];
+		if (g->plane != net.plane) continue;
+		if (!itemHere(g->id)) {
+			all = false;
+			continue;
+		}
+		const ObjDef* d = itemDef(g->id);
+		if (d && !itemHere(groundVariantId(d, g->amount))) all = false;
+	}
+	return all;
 }
 
 static void rebuildGroundPiles(void) {
@@ -36,7 +57,7 @@ static void rebuildGroundPiles(void) {
 		for (int k = 0; k < net.groundCount; k++) {
 			const NetGround* o = &net.ground[k];
 			if (o->x != g->x || o->y != g->y || o->plane != g->plane) continue;
-			const ObjDef* d = itemDef(o->id);
+			const ObjDef* d = itemHere(o->id) ? itemDef(o->id) : NULL;
 			if (!d) continue;
 			long value = d->cost;
 			if (d->stackable) value *= (long)o->amount + 1;
@@ -55,24 +76,28 @@ static void rebuildGroundPiles(void) {
 	}
 }
 
-// Runs once per frame. One model at most, since it reads from the SD card.
-static void updateGround(bool* built) {
+static bool groundUses(u64 key) {
+	for (int i = 0; i < groundPileCount; i++) if (groundPiles[i].key == key) return true;
+	return false;
+}
+
+// Runs once per frame.
+static void updateGround(void) {
 	if (groundSeen != net.groundVersion) {
-		groundSeen = net.groundVersion;
+		// Items not known yet are left out, and this is done again until none are.
+		if (groundItemsHere()) groundSeen = net.groundVersion;
 		rebuildGroundPiles();
 		panelDirty = true;
 	}
-	for (int i = 0; i < groundPileCount && !*built; i++) {
-		if (findNpcModel(groundPiles[i].key)) continue;
-		buildBody(groundPiles[i].key, NULL, NULL, itemDef(groundPiles[i].id));
-		*built = true;
-	}
+	for (int i = 0; i < groundPileCount && bodyJob.state == JOB_IDLE; i++)
+		if (!findNpcModel(groundPiles[i].key)) requestBody(groundPiles[i].key, NULL, NULL, itemDef(groundPiles[i].id));
 }
 
 static void drawGroundItems(const C3D_Mtx* mvp, float limit) {
 	for (int i = 0; i < groundPileCount; i++) {
 		const NpcModel* m = findNpcModel(groundPiles[i].key);
-		if (m) drawModelAt(m, m->restPose, groundPiles[i].x + 0.5f, groundPiles[i].y + 0.5f, 0, mvp, limit);
+		float x = groundPiles[i].x + 0.5f, y = groundPiles[i].y + 0.5f;
+		if (m) drawModelAt(m, m->restPose, x, y, itemHeight(net.plane, x, y), 0, mvp, limit);
 	}
 }
 
@@ -83,7 +108,7 @@ static bool groundPileHit(const GroundPile* p, const float* origin, const float*
 	int half = m ? m->radius : 40, top = m && m->top > 24 ? m->top : 24;
 	if (half < 32) half = 32;
 	if (half > 64) half = 64;
-	int x = p->x * 128 + 64, y = p->y * 128 + 64, feet = (int)(-groundHeight(net.plane, p->x + 0.5f, p->y + 0.5f) * 128.0f);
+	int x = p->x * 128 + 64, y = p->y * 128 + 64, feet = (int)(-itemHeight(net.plane, p->x + 0.5f, p->y + 0.5f) * 128.0f);
 	PickObject box;
 	box.minX = (int16_t)(x - half);
 	box.maxX = (int16_t)(x + half);

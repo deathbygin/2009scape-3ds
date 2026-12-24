@@ -34,7 +34,7 @@ static int bagAmountAt(int slot) {
 }
 
 static const ObjDef* itemDef(int id) {
-	return scene.cache ? scene_get_obj(&scene, id) : NULL;
+	return mainModels.cache ? scene_get_obj(&mainModels, id) : NULL;
 }
 
 static const char* itemName(int id) {
@@ -49,13 +49,14 @@ static int iconStack(int id, int amount) {
 }
 
 static const CachedIcon* findIcon(int id, int stack) {
-	if (!iconCacheReady) return NULL;
+	if (!iconCacheReady || id < 0) return NULL; // an emptied place still holds its old drawing
 	for (int i = 0; i < ICON_CACHE_SIZE; i++) if (iconCache[i].id == id && iconCache[i].stack == stack) return &iconCache[i];
 	return NULL;
 }
 
 // Makes an icon if it is missing, and returns true if it had to, so callers can stop at one a frame.
 static bool ensureIcon(int id, int amount) {
+	if (id < 0) return false;
 	int stack = iconStack(id, amount);
 	if (!iconCacheReady || findIcon(id, stack)) return false;
 	CachedIcon* icon = &iconCache[iconNext];
@@ -63,8 +64,8 @@ static bool ensureIcon(int id, int amount) {
 	memset(icon->pixels, 0, sizeof(icon->pixels));
 	icon->id = id;
 	icon->stack = stack;
-	icon_render(&scene, world.palette, id, stack, icon->pixels);
-	scene_free(&scene);
+	icon_render(&mainModels, world.palette, id, stack, icon->pixels);
+	scene_free_source(&mainModels);
 	iconsBuilt++;
 	panelDirty = true;
 	return true;
@@ -94,7 +95,7 @@ static void bagCell(int slot, int width, int* x, int* y) {
 }
 
 static int bagSlotAt(int px, int py, int width) {
-	if (panelTab != TAB_BAG || !mapVisible() || dialogActive()) return -1;
+	if (panelTab != TAB_BAG || !mapVisible() || dialogActive() || tabEmpty(TAB_BAG)) return -1;
 	for (int slot = 0; slot < BAG_SLOTS; slot++) {
 		int x, y;
 		bagCell(slot, width, &x, &y);
@@ -142,7 +143,7 @@ static void drawBag(u8* fb, int width) {
 		bagCell(slot, width, &x, &y);
 		bool chosen = slot == usingSlot;
 		bool target = bagDragging && slot != bagPressSlot && bagSlotAt(bagTouchX, bagTouchY, width) == slot;
-		fillRect(fb, width, x + 1, y + 1, BAG_CELL_W - 2, BAG_CELL_H - 2, chosen || target ? 150 : 74, chosen || target ? 130 : 63, chosen || target ? 70 : 48);
+		skinCell(fb, width, x + 1, y + 1, BAG_CELL_W - 2, BAG_CELL_H - 2, chosen || target ? SKIN_LIT : SKIN_PLAIN);
 		int id = bagItemAt(slot);
 		if (id < 0 || (bagDragging && slot == bagPressSlot)) continue; // a dragged item travels with the stylus
 		int amount = bagAmountAt(slot);
@@ -154,7 +155,7 @@ static void drawBag(u8* fb, int width) {
 		char line[48];
 		if (castComponent >= 0) snprintf(line, sizeof(line), "Cast %s on...", castName);
 		else snprintf(line, sizeof(line), "Use %s on...", itemName(usingItem));
-		fillRect(fb, width, 0, CONTENT_BOTTOM - 12, width, 12, 30, 25, 18);
+		skinShade(fb, width, 0, CONTENT_BOTTOM - 12, width, 12);
 		drawText(fb, width, 6, CONTENT_BOTTOM - 10, line, 255, 255, 120);
 	}
 }
@@ -182,7 +183,8 @@ static void buildBagMenu(int slot) {
 	for (int op = 0; op < 3; op++) if (d->iops[op]) addEntry(ENTRY_ITEM, slot, op, 0, 0, d->iops[op], name);
 	addEntry(ENTRY_ITEM_USE, slot, 0, 0, 0, "Use", name);
 	for (int op = 3; op < 5; op++) if (d->iops[op]) addEntry(ENTRY_ITEM, slot, op, 0, 0, d->iops[op], name);
-	addEntry(ENTRY_ITEM_EXAMINE, id, 0, 0, 0, "Examine", name);
+	const NetInv* inv = net_inventory(&net, BAG_INVENTORY);
+	addEntry(ENTRY_ITEM_EXAMINE, id, inv && slot < inv->count ? inv->amounts[slot] : 0, 0, 0, "Examine", name);
 	addEntry(ENTRY_CANCEL, -1, 0, 0, 0, "Cancel", "");
 }
 

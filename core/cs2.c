@@ -1,9 +1,11 @@
 #include "cs2.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define ARCHIVE_SCRIPTS 12
 #define ARCHIVE_ENUMS 17
@@ -16,6 +18,7 @@
 #define SCRIPT_BUCKETS 256
 #define ENUM_BUCKETS 64
 #define MAX_VARCS 2000
+#define MAX_VARCS_TEXT 400
 #define MAX_ARRAYS 5
 #define ARRAY_SIZE 5000
 
@@ -57,7 +60,10 @@ typedef struct {
 
 static Js5Cache* cache = NULL;
 static int32_t* varps = NULL;
+static void varbits_read(void);
 static int32_t varcs[MAX_VARCS];
+static long varcVersion = 0;
+static Cs2Chat gameChat;
 static int32_t arrays[MAX_ARRAYS][ARRAY_SIZE];
 static int arrayLengths[MAX_ARRAYS];
 static Script* scripts[SCRIPT_BUCKETS];
@@ -73,7 +79,15 @@ static int (*statBase)(int skill) = NULL;
 static int (*gameInvTotal)(int inv, int item) = NULL;
 static int (*gameObjMembers)(int item) = NULL;
 static const int* gameMembers = NULL;
+static int (*gameSetting)(int which, int value) = NULL;
+static void (*gamePose)(int seq, int delay) = NULL;
+static const ObjDef* (*gameObj)(int id) = NULL;
+static void (*lookChange)(int op, int which, int value) = NULL;
+static int (*gameAnswer)(int op, int value, const char* text, int* number, char* out, size_t size) = NULL;
+static char varcTexts[MAX_VARCS_TEXT][104];
+static int (*gameInvSlot)(int inv, int slot, int amount) = NULL;
 static int (*textLines)(const char* text, int width, int font) = NULL;
+static int (*textWidth)(const char* text, int width, int font) = NULL;
 
 // Components made by scripts belong to a parent. They only need to exist so the script can run.
 typedef struct Created {
@@ -82,6 +96,7 @@ typedef struct Created {
 	struct Created* next;
 } Created;
 static Created* created = NULL;
+static Created* removed = NULL; // the script that removed one can still be using it, so these go when it ends
 
 static int g1(Buf* b) { return b->pos < b->size ? b->data[b->pos++] : (b->pos++, 0); }
 static int g2(Buf* b) { int a = g1(b); return a << 8 | g1(b); }
@@ -103,6 +118,7 @@ static char* gstr(Buf* b) {
 void cs2_init(Js5Cache* c, int32_t* v) {
 	cache = c;
 	varps = v;
+	varbits_read();
 }
 
 void cs2_set_stats(const int* levels, const int* experience, int (*base)(int skill)) {
@@ -117,8 +133,37 @@ void cs2_set_game(int (*invTotal)(int inv, int item), int (*objMembers)(int item
 	gameMembers = members;
 }
 
+void cs2_set_items(const ObjDef* (*item)(int id), int (*slot)(int inv, int slot, int amount)) {
+	gameObj = item;
+	gameInvSlot = slot;
+}
+
 void cs2_set_text_measure(int (*lines)(const char* text, int width, int font)) {
 	textLines = lines;
+}
+
+void cs2_set_answers(int (*answer)(int op, int value, const char* text, int* number, char* out, size_t size)) {
+	gameAnswer = answer;
+}
+
+static int (*gameSound)(int kind, int value, int loops, int delay) = NULL;
+
+void cs2_set_sound(int (*sound)(int kind, int value, int loops, int delay)) {
+	gameSound = sound;
+}
+
+static void (*gameSay)(const char* text) = NULL;
+
+void cs2_set_say(void (*say)(const char* text)) {
+	gameSay = say;
+}
+
+void cs2_set_look_change(void (*change)(int op, int which, int value)) {
+	lookChange = change;
+}
+
+void cs2_set_text_width(int (*widest)(const char* text, int width, int font)) {
+	textWidth = widest;
 }
 
 long cs2_instructions(void) {
@@ -143,6 +188,35 @@ IfaceComponent* cs2_component(int id) {
 	return &f->components[number];
 }
 
+static void remove_created(Created** at) {
+	Created* gone = *at;
+	*at = gone->next;
+	gone->next = removed;
+	removed = gone;
+}
+
+static void free_removed(void) {
+	while (removed) {
+		Created* gone = removed;
+		removed = gone->next;
+		iface_free_component(&gone->component);
+		free(gone);
+	}
+}
+
+void cs2_forget(int interfaceId) {
+	for (Created** at = &created; *at;) {
+		if ((int)((uint32_t)(*at)->parent >> 16) == interfaceId) remove_created(at);
+		else at = &(*at)->next;
+	}
+	free_removed();
+	for (int i = 0; i < MAX_LOADED; i++) {
+		if (!loadedUsed[i] || loaded[i].id != interfaceId) continue;
+		iface_free(&loaded[i]);
+		loadedUsed[i] = 0;
+	}
+}
+
 static IfaceComponent* created_component(int parent, int child) {
 	for (Created* c = created; c; c = c->next) if (c->parent == parent && c->child == child) return &c->component;
 	return NULL;
@@ -152,9 +226,14 @@ IfaceComponent* cs2_created(int parent, int child) {
 	return created_component(parent, child);
 }
 
-int cs2_created_list(int parent, IfaceComponent** out, int* children, int max) {
+int cs2_created_count(int parent) {
 	int count = 0;
 	for (Created* c = created; c; c = c->next) if (c->parent == parent) count++;
+	return count;
+}
+
+int cs2_created_list(int parent, IfaceComponent** out, int* children, int max) {
+	int count = cs2_created_count(parent);
 	if (count > max) count = max;
 	int at = count;
 	// The list is newest first, and walking it once matters: a music list has hundreds.
@@ -273,6 +352,14 @@ static const EnumDef* get_enum(int id) {
 	return e;
 }
 
+int cs2_enum_text(int id, int at, int* key, const char** text) {
+	const EnumDef* e = get_enum(id);
+	if (!e || !e->strings || at < 0 || at >= e->count || !e->strings[at]) return 0;
+	*key = e->keys[at];
+	*text = e->strings[at];
+	return 1;
+}
+
 static int enum_int(const EnumDef* e, int key) {
 	if (e->ints) for (int i = 0; i < e->count; i++) if (e->keys[i] == key) return e->ints[i];
 	return e->defaultInt;
@@ -290,56 +377,64 @@ static const char* enum_string(const EnumDef* e, int key) {
 
 // ---- variables ----
 
-static int varbit_read(int id, int* base, int* start, int* end) {
-	// Neighbouring varbits share a group, and unpacking one for each would be slow on the 3DS.
-	static Js5Buffer group = {0, 0};
-	static uint32_t groupId = 0xFFFFFFFFu;
-	uint32_t g = (uint32_t)id >> 10;
-	Js5Buffer file = {0, 0};
-	if (g != groupId) {
-		free(group.data);
-		group.data = NULL;
-		groupId = 0xFFFFFFFFu;
-		if (js5_load_index(cache, ARCHIVE_VARBITS) != 0 || js5_read_group(cache, ARCHIVE_VARBITS, g, NULL, &group) != 0) return -1;
-		groupId = g;
-	}
-	int rc = js5_group_file(&cache->index[ARCHIVE_VARBITS], g, &group, (uint32_t)(id & 1023), &file);
-	if (rc != 0 || file.size < 5 || file.data[0] != 1) {
-		free(file.data);
-		return -1;
-	}
-	Buf b = {file.data, file.size, 1};
-	*base = g2(&b);
-	*start = g1(&b);
-	*end = g1(&b);
-	free(file.data);
-	return 0;
-}
-
-#define VARBIT_CACHE 512
+// All of them are read at the start, and never change, so that a map can be built with them on another thread.
 typedef struct {
-	int id, base, start, end;
+	uint16_t base; // 65535 for one that does not exist
+	uint8_t start, end;
 } VarbitEntry;
-static VarbitEntry varbitCache[VARBIT_CACHE];
+static VarbitEntry* varbits = NULL;
 static int varbitCount = 0;
 
+static void varbits_read(void) {
+	if (varbits || js5_load_index(cache, ARCHIVE_VARBITS) != 0) return;
+	const Js5Index* index = &cache->index[ARCHIVE_VARBITS];
+	int count = (int)index->capacity * 1024;
+	varbits = malloc(sizeof(VarbitEntry) * (size_t)(count + 1));
+	if (!varbits) return;
+	memset(varbits, 0xFF, sizeof(VarbitEntry) * (size_t)(count + 1));
+	varbitCount = count;
+	for (int g = 0; g < (int)index->capacity; g++) {
+		Js5Buffer group = {0, 0};
+		if (js5_read_group(cache, ARCHIVE_VARBITS, (uint32_t)g, NULL, &group) != 0) continue;
+		// Taking the files out one at a time would go through the whole list of sizes for each.
+		const Js5Group* info = &index->groups[g];
+		size_t table = info->size > 1 ? (size_t)info->size * 4 + 1 : 0, at = 0;
+		if (info->size > 1 && (group.size < table || group.data[group.size - 1] != 1)) table = 0, at = group.size; // never so in this cache
+		Buf sizes = {group.data, group.size, group.size - table};
+		int32_t size = table ? 0 : (int32_t)(group.size - at);
+		for (uint32_t i = 0; i < info->size; i++) {
+			if (table) size += g4(&sizes);
+			if (size < 0 || at + (size_t)size > group.size - table) break;
+			uint32_t id = info->fileIds ? info->fileIds[i] : i;
+			if (size >= 5 && group.data[at] == 1 && id < 1024) {
+				Buf b = {group.data, group.size, at + 1};
+				VarbitEntry* v = &varbits[g * 1024 + (int)id];
+				v->base = (uint16_t)g2(&b);
+				v->start = (uint8_t)g1(&b);
+				v->end = (uint8_t)g1(&b);
+			}
+			at += (size_t)size;
+		}
+		free(group.data);
+	}
+}
+
 static const VarbitEntry* varbit(int id) {
-	for (int i = 0; i < varbitCount; i++) if (varbitCache[i].id == id) return &varbitCache[i];
-	VarbitEntry v = {id, 0, 0, 0};
-	if (varbit_read(id, &v.base, &v.start, &v.end) != 0) return NULL;
-	if (varbitCount == VARBIT_CACHE) varbitCount = 0;
-	varbitCache[varbitCount] = v;
-	return &varbitCache[varbitCount++];
+	return id >= 0 && id < varbitCount && varbits[id].base != 65535 ? &varbits[id] : NULL;
 }
 
 static uint32_t bit_mask(int bits) {
 	return bits >= 31 ? 0x7FFFFFFFu | (bits >= 32 ? 0x80000000u : 0) : (1u << bits) - 1;
 }
 
-int cs2_get_varbit(int id) {
+int cs2_varbit_in(int id, const int32_t* values) {
 	const VarbitEntry* v = varbit(id);
 	if (!v || v->base >= CS2_MAX_VARPS) return 0;
-	return (int)(((uint32_t)varps[v->base] >> v->start) & bit_mask(v->end - v->start + 1));
+	return (int)(((uint32_t)values[v->base] >> v->start) & bit_mask(v->end - v->start + 1));
+}
+
+int cs2_get_varbit(int id) {
+	return cs2_varbit_in(id, varps);
 }
 
 int cs2_set_varbit(int id, int value) {
@@ -418,10 +513,15 @@ static int layout_size(const IfaceComponent* c, int vertical, int depth) {
 	int parentSize = vertical ? 334 : 512;
 	if (c->parent != -1) {
 		const IfaceComponent* p = cs2_component(c->parent);
-		if (p) parentSize = layout_size(p, vertical, depth + 1);
+		int whole = !p ? 0 : vertical ? p->scrollMaxV : p->scrollMaxH; // what can be scrolled through, if it scrolls
+		if (p) parentSize = whole ? whole : layout_size(p, vertical, depth + 1);
 	}
 	if (mode == 1) return parentSize - base;
-	if (mode == 2) return parentSize * base >> 14;
+	if (mode == 2) return (int)((long long)parentSize * base >> 14);
+	if (mode == 4) {
+		int over = vertical ? c->aspectW : c->aspectH, under = vertical ? c->aspectH : c->aspectW;
+		return over ? (int)((long long)layout_size(c, !vertical, depth + 1) * under / over) : base;
+	}
 	return base;
 }
 
@@ -492,6 +592,49 @@ static int struct_param(int structId, int paramId, int* value, const char** text
 
 static int lastReturn;
 
+// How much a kind of container holds.
+static int inv_size(int id) {
+	Js5Buffer file = {0, 0};
+	if (id < 0 || read_config(5, (uint32_t)id, &file) != 0) return 0;
+	int size = file.size >= 3 && file.data[0] == 2 ? file.data[1] << 8 | file.data[2] : 0;
+	free(file.data);
+	return size;
+}
+
+// What an item looks like as a model on a screen.
+void cs2_set_item(IfaceComponent* c, int item, int amount, int hideAmount) {
+	c->itemPlusOne = item + 1;
+	c->itemAmount = amount;
+	c->hideAmount = (uint8_t)hideAmount;
+	const ObjDef* d = item >= 0 && gameObj ? gameObj(item) : NULL;
+	if (item < 0) {
+		c->modelKind = MODEL_PLAIN;
+		c->modelId = -1;
+	}
+	if (!d) return;
+	c->modelRoll = d->zan2d;
+	c->modelX = d->xof2d;
+	c->modelPitch = d->xan2d;
+	c->modelZ = d->yof2d;
+	c->modelYaw = d->yan2d;
+	c->modelZoom = d->zoom2d;
+	if (c->modelViewW > 0) c->modelZoom = c->modelZoom * 32 / c->modelViewW;
+	else if (c->width > 0) c->modelZoom = c->modelZoom * 32 / c->width;
+}
+
+// As a cast does in the original, which has no overflow.
+static int to_int(double v) {
+	return v >= 2147483647.0 ? 0x7FFFFFFF : v <= -2147483648.0 ? (int)0x80000000 : (int)v;
+}
+
+static int clamp(int v, int max) {
+	return v < 0 || max < 0 ? 0 : v > max ? max : v;
+}
+
+static int runX = 0, runY = 0;               // where a component was pressed
+static int runChild = -1, runOp = 0;         // what an option script is told about
+static const char* runOption = "";
+
 static int run(const int32_t* args, int count, char** strings, int sourceId) {
 	static int32_t intStack[STACK_SIZE];
 	static const char* stringStack[STACK_SIZE];
@@ -508,12 +651,16 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 	for (int i = 1; i < count; i++) {
 		int32_t v = args[i];
 		if (v == IFACE_STRING_ARG) {
-			if (stringArg < script->stringLocals) stringLocals[stringArg++] = strings && strings[i] ? strings[i] : "";
+			if (stringArg < script->stringLocals) stringLocals[stringArg++] = strings && strings[i] ? (strcmp(strings[i], "event_opbase") == 0 ? runOption : strings[i]) : "";
 			continue;
 		}
 		if (v == (int32_t)0x80000003) v = sourceId;
-		else if (v == (int32_t)0x80000005 || v == (int32_t)0x80000006 || v == (int32_t)0x80000007) v = -1;
-		else if (v == (int32_t)0x80000001 || v == (int32_t)0x80000002 || v == (int32_t)0x80000004 || v == (int32_t)0x80000008 || v == (int32_t)0x80000009) v = 0;
+		else if (v == (int32_t)0x80000004) v = runOp;
+		else if (v == (int32_t)0x80000005) v = runChild;
+		else if (v == (int32_t)0x80000001) v = runX;
+		else if (v == (int32_t)0x80000002) v = runY;
+		else if (v == (int32_t)0x80000006 || v == (int32_t)0x80000007) v = -1;
+		else if (v == (int32_t)0x80000008 || v == (int32_t)0x80000009) v = 0;
 		if (intArg <= script->intLocals) intLocals[intArg++] = v;
 	}
 
@@ -596,7 +743,12 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 				continue;
 			}
 			case 42: intStack[isp++] = operand < MAX_VARCS ? varcs[operand] : 0; continue;
-			case 43: isp--; if (operand < MAX_VARCS) varcs[operand] = intStack[isp]; continue;
+			case 43: isp--; cs2_set_varc(operand, intStack[isp]); continue;
+			case 47: stringStack[ssp++] = operand >= 0 && operand < MAX_VARCS_TEXT ? temp_concat(varcTexts[operand], "") : ""; continue;
+			case 48:
+				ssp--;
+				if (operand >= 0 && operand < MAX_VARCS_TEXT) snprintf(varcTexts[operand], sizeof(varcTexts[0]), "%s", stringStack[ssp]);
+				continue;
 			case 44: {
 				int id = operand >> 16, type = operand & 0xFFFF, size = intStack[--isp];
 				if (id >= MAX_ARRAYS || size < 0 || size > ARRAY_SIZE) {
@@ -649,10 +801,7 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 			// A script making a component again replaces the old one, as the client's array does.
 			for (Created** at = &created; *at; at = &(*at)->next) {
 				if ((*at)->parent != intStack[isp] || (*at)->child != intStack[isp + 2]) continue;
-				Created* gone = *at;
-				*at = gone->next;
-				free(gone->component.text);
-				free(gone);
+				remove_created(at);
 				break;
 			}
 			Created* n = calloc(1, sizeof(Created));
@@ -665,22 +814,29 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 			n->component.id = n->parent;
 			n->component.type = (uint8_t)intStack[isp + 1];
 			n->component.parent = n->parent;
-			n->component.font = n->component.spriteId = -1;
+			n->component.if3 = 1;
+			n->component.child = n->child;
+			n->component.font = n->component.spriteId = n->component.modelId = n->component.activeSpriteId = -1;
+			n->component.modelSeq = n->component.activeModelSeq = -1;
 			n->next = created;
 			created = n;
 			*slot = &n->component;
 			continue;
 		}
-		if (op == 101) continue;
+		if (op == 101) {
+			for (Created** at = &created; *slot && *at; at = &(*at)->next) {
+				if (&(*at)->component != *slot) continue;
+				remove_created(at);
+				break;
+			}
+			continue;
+		}
 		if (op == 102) {
 			isp--;
 			Created** at = &created;
 			while (*at) {
 				if ((*at)->parent == intStack[isp]) {
-					Created* gone = *at;
-					*at = gone->next;
-					free(gone->component.text);
-					free(gone);
+					remove_created(at);
 				} else {
 					at = &(*at)->next;
 				}
@@ -746,28 +902,52 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 					}
 				}
 				a = intStack[--isp];
-				if ((op == 1407 || op == 1414 || op == 1415) && comp != &scratch) {
-					int32_t** hookArgs = op == 1407 ? &comp->onVarpChange : op == 1414 ? &comp->onInvChange : &comp->onStatChange;
-					int* hookCount = op == 1407 ? &comp->onVarpChangeCount : op == 1414 ? &comp->onInvChangeCount : &comp->onStatChangeCount;
-					int32_t** hookTriggers = op == 1407 ? &comp->varpTriggers : op == 1414 ? &comp->invTriggers : &comp->statTriggers;
-					int* hookTriggerCount = op == 1407 ? &comp->varpTriggerCount : op == 1414 ? &comp->invTriggerCount : &comp->statTriggerCount;
-					char*** hookTexts = op == 1407 ? &comp->onVarpStrings : op == 1414 ? &comp->onInvStrings : &comp->onStatStrings;
+				if ((op == 1400 || op == 1407 || op == 1408 || op == 1409 || op == 1414 || op == 1415) && comp != &scratch) {
+					int32_t** hookArgs = op == 1400 ? &comp->onPress : op == 1407 ? &comp->onVarpChange : op == 1408 ? &comp->onTimer : op == 1409 ? &comp->onOp : op == 1414 ? &comp->onInvChange : &comp->onStatChange;
+					int* hookCount = op == 1400 ? &comp->onPressCount : op == 1407 ? &comp->onVarpChangeCount : op == 1408 ? &comp->onTimerCount : op == 1409 ? &comp->onOpCount : op == 1414 ? &comp->onInvChangeCount : &comp->onStatChangeCount;
+					int32_t** hookTriggers = op == 1407 ? &comp->varpTriggers : op == 1400 || op == 1408 || op == 1409 ? NULL : op == 1414 ? &comp->invTriggers : &comp->statTriggers;
+					int* hookTriggerCount = op == 1407 ? &comp->varpTriggerCount : op == 1400 || op == 1408 || op == 1409 ? NULL : op == 1414 ? &comp->invTriggerCount : &comp->statTriggerCount;
+					char*** hookTexts = op == 1400 ? &comp->onPressStrings : op == 1407 ? &comp->onVarpStrings : op == 1408 ? &comp->onTimerStrings : op == 1409 ? &comp->onOpStrings : op == 1414 ? &comp->onInvStrings : &comp->onStatStrings;
 					retire_strings(*hookTexts, *hookCount);
 					*hookTexts = a == -1 ? NULL : texts;
 					if (a == -1) texts = NULL;
 					free(*hookArgs);
-					free(*hookTriggers);
+					if (hookTriggers) free(*hookTriggers);
 					*hookArgs = a == -1 ? NULL : hook;
 					*hookCount = a == -1 ? 0 : (int)length + 1;
 					if (a != -1 && hook) hook[0] = a;
-					*hookTriggers = triggers;
-					*hookTriggerCount = triggers ? triggerCount : 0;
+					if (hookTriggers) {
+						*hookTriggers = triggers;
+						*hookTriggerCount = triggers ? triggerCount : 0;
+					} else {
+						free(triggers);
+					}
 					if (a == -1) free(hook);
+				} else if ((op == WATCH_FRIENDS || op == WATCH_CLAN || op == WATCH_OFFERS || op == WATCH_VARCS) && comp != &scratch) {
+					int at = -1;
+					for (int i = IFACE_MAX_OTHERS - 1; i >= 0; i--) if (!comp->others[i].kind) at = i;
+					for (int i = 0; i < IFACE_MAX_OTHERS; i++) if (comp->others[i].kind == op) at = i;
+					free(triggers);
+					if (at >= 0) {
+						retire_strings(comp->others[at].strings, comp->others[at].count);
+						free(comp->others[at].args);
+						memset(&comp->others[at], 0, sizeof(comp->others[at]));
+					}
+					if (at >= 0 && a != -1 && hook) {
+						hook[0] = a;
+						comp->others[at].kind = op;
+						comp->others[at].count = (int)length + 1;
+						comp->others[at].args = hook;
+						comp->others[at].strings = texts;
+						texts = NULL;
+					} else {
+						free(hook);
+					}
 				} else {
 					free(hook);
 					free(triggers);
 				}
-				if (texts && !((op == 1407 || op == 1414 || op == 1415) && comp != &scratch)) {
+				if (texts && !((op == 1400 || op == 1407 || op == 1408 || op == 1409 || op == 1414 || op == 1415) && comp != &scratch)) {
 					for (size_t i = 0; i <= length; i++) free(texts[i]);
 					free(texts);
 				}
@@ -778,20 +958,27 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 				isp -= 4;
 				comp->x = intStack[isp];
 				comp->y = intStack[isp + 1];
+				comp->xMode = (int8_t)clamp(intStack[isp + 2], 5);
+				comp->yMode = (int8_t)clamp(intStack[isp + 3], 5);
 				continue;
 			case 1001:
 				isp -= 4;
 				comp->width = intStack[isp];
 				comp->height = intStack[isp + 1];
-				comp->dynamicWidth = (int8_t)intStack[isp + 2];
-				comp->dynamicHeight = (int8_t)intStack[isp + 3];
+				comp->dynamicWidth = (int8_t)clamp(intStack[isp + 2], 4);
+				comp->dynamicHeight = (int8_t)clamp(intStack[isp + 3], 4);
+				comp->modelViewW = comp->modelViewH = 0;
 				continue;
 			case 1003: comp->hidden = intStack[--isp] == 1; continue;
-			case 1004: isp -= 2; continue;
-			case 1005: isp--; continue;
+			case 1004:
+				isp -= 2;
+				comp->aspectW = intStack[isp];
+				comp->aspectH = intStack[isp + 1];
+				continue;
+			case 1005: comp->blocksPress = intStack[--isp] == 1; continue;
 			case 1100:
 				isp -= 2;
-				comp->scrollX = intStack[isp];
+				comp->scrollX = clamp(intStack[isp], comp->scrollMaxH - layout_size(comp, 0, 0));
 				comp->scrollY = intStack[isp + 1];
 				if (comp->scrollY > comp->scrollMaxV - layout_size(comp, 1, 0)) comp->scrollY = comp->scrollMaxV - layout_size(comp, 1, 0);
 				if (comp->scrollY < 0) comp->scrollY = 0;
@@ -799,11 +986,40 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 			case 1101: comp->colour = intStack[--isp]; continue;
 			case 1102: comp->filled = intStack[--isp] == 1; continue;
 			case 1105: comp->spriteId = intStack[--isp]; continue;
-			case 1108: comp->modelId = intStack[--isp]; continue;
-			case 1103: case 1104: case 1106: case 1107: case 1110: case 1111: case 1115: case 1116: case 1117: case 1118: case 1119: case 1122: case 1123:
-				isp--;
+			case 1108:
+				comp->modelKind = MODEL_PLAIN;
+				comp->modelId = intStack[--isp];
 				continue;
-			case 1109: isp -= 6; continue;
+			case 1103: comp->alpha = (uint8_t)intStack[--isp]; continue;
+			case 1104: comp->lineWidth = (uint8_t)intStack[--isp]; continue;
+			case 1106: comp->angle = intStack[--isp]; continue;
+			case 1107: comp->tiled = intStack[--isp] == 1; continue;
+			case 1115: comp->shadowed = intStack[--isp] == 1; continue;
+			case 1116: comp->outline = (uint8_t)intStack[--isp]; continue;
+			case 1117: comp->shadowColour = intStack[--isp]; continue;
+			case 1118: comp->flipV = intStack[--isp] == 1; continue;
+			case 1119: comp->flipH = intStack[--isp] == 1; continue;
+			case 1122: comp->spriteAlpha = intStack[--isp] == 1; continue;
+			case 1123: comp->modelZoom = intStack[--isp]; continue;
+			case 1121: isp -= 2; continue;
+			case 1111: comp->modelFlat = intStack[--isp] == 1; continue;
+			case 1110: {
+				int seq = intStack[--isp];
+				if (comp->modelSeq != seq) {
+					comp->modelSeq = seq;
+					comp->seqFrame = comp->seqCycle = 0;
+				}
+				continue;
+			}
+			case 1109:
+				isp -= 6;
+				comp->modelX = intStack[isp];
+				comp->modelZ = intStack[isp + 1];
+				comp->modelPitch = intStack[isp + 2];
+				comp->modelYaw = intStack[isp + 3];
+				comp->modelRoll = intStack[isp + 4];
+				comp->modelZoom = intStack[isp + 5];
+				continue;
 			case 1112: set_text(comp, stringStack[--ssp]); continue;
 			case 1113: comp->font = intStack[--isp]; continue;
 			case 1114:
@@ -819,11 +1035,13 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 				continue;
 			case 1200: case 1205:
 				isp -= 2;
-				comp->itemPlusOne = intStack[isp] + 1;
-				comp->itemAmount = intStack[isp + 1];
+				cs2_set_item(comp, intStack[isp], intStack[isp + 1], op == 1205);
 				continue;
-			case 1201: case 1203: case 1204: isp--; continue;
-			case 1202: continue;
+			case 1201: case 1203: case 1204:
+				comp->modelKind = op == 1201 ? MODEL_NPC_HEAD : op == 1203 ? MODEL_NPC : MODEL_PLAYER;
+				comp->modelId = intStack[--isp];
+				continue;
+			case 1202: comp->modelKind = MODEL_SELF_HEAD; continue;
 			case 1300:
 				a = intStack[--isp] - 1;
 				s1 = stringStack[--ssp];
@@ -842,7 +1060,13 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 				continue;
 			}
 			case 1306: ssp--; continue;
-			case 1307: comp->opCount = 0; continue;
+			case 1307:
+				for (int i = 0; i < IFACE_MAX_OPS; i++) {
+					free(comp->ops[i]);
+					comp->ops[i] = NULL;
+				}
+				comp->opCount = 0;
+				continue;
 			case 1308: case 1309: isp -= 2; continue;
 			default:
 				result = -(op < 2000 && script->ops[pc] >= 2000 ? script->ops[pc] : op);
@@ -874,7 +1098,30 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 			case 1602: stringStack[ssp++] = temp_concat(comp->text ? comp->text : "", ""); continue; // a copy, as the text can be replaced
 			case 1603: intStack[isp++] = comp->scrollMaxH; continue;
 			case 1604: intStack[isp++] = comp->scrollMaxV; continue;
+			case 1605: intStack[isp++] = comp->modelZoom; continue;
+			case 1606: intStack[isp++] = comp->modelPitch; continue;
+			case 1607: intStack[isp++] = comp->modelRoll; continue;
+			case 1608: intStack[isp++] = comp->modelYaw; continue;
+			case 1609: intStack[isp++] = comp->alpha; continue;
+			case 1610: intStack[isp++] = comp->modelX; continue;
+			case 1611: intStack[isp++] = comp->modelZ; continue;
 			case 1612: intStack[isp++] = comp->spriteId; continue;
+			case 1700: intStack[isp++] = comp->itemPlusOne - 1; continue;
+			case 1701: intStack[isp++] = comp->itemPlusOne ? comp->itemAmount : 0; continue;
+			case 1702: // the component's place, or for one named by id, whether something is open in it
+				intStack[isp++] = script->ops[pc] == 2702 ? 0 : comp->child;
+				continue;
+			case 1703: {
+				int next = 0;
+				while (created_component(comp->id, next)) next++;
+				intStack[isp++] = next;
+				continue;
+			}
+			case 1801:
+				a = intStack[--isp] - 1;
+				stringStack[ssp++] = a >= 0 && a < IFACE_MAX_OPS && comp->ops[a] ? temp_concat(comp->ops[a], "") : "";
+				continue;
+			case 1802: stringStack[ssp++] = temp_concat(comp->option ? comp->option : "", ""); continue;
 			case 1800: intStack[isp++] = (int)(comp->events >> 11 & 0x7F); continue;
 			default:
 				result = -op;
@@ -883,14 +1130,144 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 		}
 
 		switch (op) {
-		case 3200: isp -= 3; continue; // a sound, and there is no audio yet
+		case 3200:
+			isp -= 3;
+			if (gameSound) gameSound(CS2_SOUND_EFFECT, intStack[isp], intStack[isp + 1], intStack[isp + 2]);
+			continue;
+		case 3201:
+			isp--;
+			if (gameSound) gameSound(CS2_SOUND_SONG, intStack[isp], 0, 0);
+			continue;
+		case 3202:
+			isp -= 2;
+			if (gameSound) gameSound(CS2_SOUND_JINGLE, intStack[isp], 0, 0);
+			continue;
+		case 6018: case 6019: case 6020:
+			a = intStack[--isp];
+			if (gameSound) gameSound(CS2_SOUND_EFFECT_VOLUME + op - 6018, a < 0 ? 0 : a, 0, 0);
+			continue;
+		case 6017:
+			a = intStack[--isp] == 1;
+			if (gameSound) gameSound(CS2_SOUND_STEREO, a, 0, 0);
+			continue;
+		case 6117: intStack[isp++] = gameSound ? gameSound(CS2_SOUND_STEREO, -1, 0, 0) : 1; continue;
+		case 6118: case 6119: case 6120:
+			intStack[isp++] = gameSound ? gameSound(CS2_SOUND_EFFECT_VOLUME + op - 6118, -1, 0, 0) : 0;
+			continue;
+		case 3100:
+			ssp--;
+			if (gameSay) gameSay(stringStack[ssp]);
+			continue;
+		case 3300: intStack[isp++] = (int)((long long)clock() * 50 / CLOCKS_PER_SEC); continue;
+		case 3301: case 3302: case 3313: case 3314:
+			isp -= 2;
+			a = intStack[isp] + (op >= 3313 ? 32768 : 0);
+			b2 = gameInvSlot ? gameInvSlot(a, intStack[isp + 1], op == 3302 || op == 3314) : op == 3302 || op == 3314 ? 0 : -1;
+			intStack[isp++] = b2;
+			continue;
+		case 3304: intStack[isp - 1] = inv_size(intStack[isp - 1]); continue;
+		case 3330:
+			a = intStack[isp - 1];
+			b2 = 0;
+			for (int i = 0, size = inv_size(a); i < size; i++) if (!gameInvSlot || gameInvSlot(a, i, 0) < 0) b2++;
+			intStack[isp - 1] = b2;
+			continue;
+		case 3315:
+			isp -= 2;
+			intStack[isp] = gameInvTotal ? gameInvTotal(intStack[isp] + 32768, intStack[isp + 1]) : 0;
+			isp++;
+			continue;
 		case 3303:
 			isp -= 2;
 			intStack[isp] = gameInvTotal ? gameInvTotal(intStack[isp], intStack[isp + 1]) : 0;
 			isp++;
 			continue;
+		case 5306: intStack[isp++] = 0; continue; // the window mode: standard detail at the fixed size, whose places everything here goes by
+		case 3309: intStack[isp - 1] = intStack[isp - 1] >> 14 & 0x3FFF; continue; // the parts of a place
+		case 3310: intStack[isp - 1] = intStack[isp - 1] >> 28; continue;
+		case 3311: intStack[isp - 1] &= 0x3FFF; continue;
+		// A computer's window, which stays as it is.
+		case 5300: isp -= 2; intStack[isp++] = 0; continue;
+		case 5301: continue;
+		case 5302: case 5308: intStack[isp++] = 0; continue;
+		case 5303: intStack[isp - 1] = 0; intStack[isp++] = 0; continue;
+		case 5305: intStack[isp++] = -1; continue;
+		case 5307: case 5309: case 6024: isp--; continue;
+		case 6121: case 6123: case 6124: intStack[isp++] = 0; continue; // smooth edges, particles and the kept window mode
+		case 6023: intStack[isp - 1] = 1; continue;
+		case 6001: case 6002: case 6003: case 6005: case 6006: case 6007: case 6008: case 6009: case 6010: case 6011: case 6012: case 6014: case 6015: case 6016: case 6021:
+			isp--;
+			if (gameSetting) gameSetting(op - 6000, intStack[isp] < 0 ? 0 : intStack[isp]);
+			continue;
+		case 6101: case 6102: case 6103: case 6105: case 6106: case 6107: case 6108: case 6109: case 6110: case 6111: case 6112: case 6114: case 6115: case 6116:
+			intStack[isp++] = gameSetting ? gameSetting(op - 6100, -1) : op == 6101 ? 3 : op == 6116 ? 0 : 1;
+			continue;
 		case 3312: intStack[isp++] = gameMembers ? *gameMembers : 0; continue;
 		case 4200: isp--; stringStack[ssp++] = gameObjName ? gameObjName(intStack[isp]) : ""; continue;
+		case 403: case 404:
+			isp -= 2;
+			if (lookChange) lookChange(op, intStack[isp], intStack[isp + 1]);
+			continue;
+		case 410:
+			isp--;
+			if (lookChange) lookChange(op, 0, intStack[isp] != 0);
+			continue;
+		case 3328: intStack[isp++] = 0; continue; // whether this is a child who may not chat
+		case 3325: intStack[isp++] = gameMembers ? *gameMembers : 0; continue;
+		case 3101:
+			isp -= 2;
+			if (gamePose) gamePose(intStack[isp], intStack[isp + 1]);
+			continue;
+		case 3103: if (gameChat.close) gameChat.close(); continue;
+		case 5000: case 5005: case 5016: {
+			int values[3] = {0, 0, 0};
+			if (gameChat.filters) gameChat.filters(values, 0);
+			intStack[isp++] = values[op == 5000 ? 0 : op == 5005 ? 1 : 2];
+			continue;
+		}
+		case 5001: {
+			isp -= 3;
+			int values[3] = {intStack[isp], intStack[isp + 1], intStack[isp + 2]};
+			if (gameChat.filters) gameChat.filters(values, 1);
+			continue;
+		}
+		case 5002:
+			isp -= 2;
+			ssp--;
+			if (gameChat.report) gameChat.report(stringStack[ssp], intStack[isp], intStack[isp + 1]);
+			continue;
+		case 3600: case 3601: case 3602: case 3603: case 3609: case 3610: case 3611: case 3612: case 3613: case 3614: case 3615: case 3616: case 3618: case 3317: case 3621: case 3622: case 3308:
+		case 3903: case 3904: case 3905: case 3906: case 3907: case 3908: case 3910: case 3911: case 3912: case 3913: case 5015: case 3327: {
+			char out[104] = "";
+			int number = 0, wantsText = op == 3609, plain = op == 5015 || op == 3327 || op == 3600 || op == 3611 || op == 3612 || op == 3616 || op == 3618 || op == 3317 || op == 3621 || op == 3308;
+			int answersText = op == 5015 || op == 3601 || op == 3610 || op == 3611 || op == 3613 || op == 3622;
+			const char* text = wantsText ? stringStack[--ssp] : "";
+			a = wantsText || plain ? 0 : intStack[--isp];
+			if (gameAnswer && !gameAnswer(op, a, text, &number, out, sizeof(out))) {
+				result = -op;
+				goto finished;
+			}
+			if (answersText) stringStack[ssp++] = temp_concat(out, "");
+			else intStack[isp++] = number;
+			continue;
+		}
+		case 4201: case 4202: {
+			isp -= 2;
+			const ObjDef* d = gameObj ? gameObj(intStack[isp]) : NULL;
+			a = intStack[isp + 1];
+			const char* label = d && a >= 1 && a <= 5 ? (op == 4201 ? d->ops[a - 1] : d->iops[a - 1]) : NULL;
+			stringStack[ssp++] = label ? label : "";
+			continue;
+		}
+		case 4203: case 4204: case 4205: case 4206: {
+			const ObjDef* d = gameObj ? gameObj(intStack[isp - 1]) : NULL;
+			a = intStack[isp - 1];
+			if (op == 4203) a = d ? d->cost : 0;
+			else if (op == 4204) a = d && d->stackable == 1;
+			else if (d && d->certLink >= 0 && (d->certTemplate == -1) == (op == 4205)) a = d->certLink;
+			intStack[isp - 1] = a;
+			continue;
+		}
 		case 4207: intStack[isp - 1] = gameObjMembers ? gameObjMembers(intStack[isp - 1]) : 0; continue;
 		case 4500: {
 			isp -= 2;
@@ -918,8 +1295,8 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 				}
 				if (e->valueType == 's') stringStack[ssp++] = enum_string(e, intStack[isp + 1]);
 				else {
-					result = -3400;
-					goto finished;
+					intStack[isp] = enum_int(e, intStack[isp + 1]);
+					isp++;
 				}
 			}
 			continue;
@@ -946,6 +1323,15 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 		case 4001: isp -= 2; intStack[isp] = intStack[isp] - intStack[isp + 1]; isp++; continue;
 		case 4002: isp -= 2; intStack[isp] = intStack[isp] * intStack[isp + 1]; isp++; continue;
 		case 4003: isp -= 2; intStack[isp] = intStack[isp + 1] ? intStack[isp] / intStack[isp + 1] : 0; isp++; continue;
+		case 4004: intStack[isp - 1] = (int)((double)intStack[isp - 1] * rand() / (RAND_MAX + 1.0)); continue;
+		case 4005: intStack[isp - 1] = (int)(((double)intStack[isp - 1] + 1) * rand() / (RAND_MAX + 1.0)); continue;
+		case 4007: isp -= 2; intStack[isp] = (int)((long long)intStack[isp] * intStack[isp + 1] / 100 + intStack[isp]); isp++; continue;
+		case 4012: isp -= 2; intStack[isp] = intStack[isp] == 0 ? 0 : to_int(pow(intStack[isp], intStack[isp + 1])); isp++; continue;
+		case 4013:
+			isp -= 2;
+			intStack[isp] = intStack[isp] == 0 ? 0 : intStack[isp + 1] == 0 ? 0x7FFFFFFF : to_int(pow(intStack[isp], 1.0 / intStack[isp + 1]));
+			isp++;
+			continue;
 		case 4008: isp -= 2; intStack[isp] = intStack[isp] | 1 << intStack[isp + 1]; isp++; continue;
 		case 4009: isp -= 2; intStack[isp] = (-(1 << intStack[isp + 1]) - 1) & intStack[isp]; isp++; continue;
 		case 4010: isp -= 2; intStack[isp] = (intStack[isp] & 1 << intStack[isp + 1]) == 0 ? 0 : 1; isp++; continue;
@@ -966,6 +1352,112 @@ static int run(const int32_t* args, int count, char** strings, int sourceId) {
 			a = intStack[--isp];
 			stringStack[ssp++] = temp_concat(s1, temp_int(a));
 			continue;
+		case 4102: {
+			char number[16];
+			a = intStack[--isp];
+			snprintf(number, sizeof(number), a >= 0 ? "+%d" : "%d", a);
+			ssp--;
+			stringStack[ssp] = temp_concat(stringStack[ssp], number);
+			ssp++;
+			continue;
+		}
+		case 4105: { // the wording for a man, and then for a woman
+			int female = 0;
+			char none[4];
+			if (gameAnswer) gameAnswer(3327, 0, "", &female, none, sizeof(none));
+			ssp--;
+			if (female) stringStack[ssp - 1] = stringStack[ssp];
+			continue;
+		}
+		case 4109:
+			isp -= 2;
+			s1 = stringStack[--ssp];
+			intStack[isp] = textWidth ? textWidth(s1, intStack[isp], intStack[isp + 1]) : 0;
+			isp++;
+			continue;
+		case 4110:
+			ssp -= 2;
+			if (intStack[--isp] != 1) stringStack[ssp] = stringStack[ssp + 1];
+			ssp++;
+			continue;
+		case 4111: case 4119: {
+			char* out;
+			s1 = stringStack[ssp - 1];
+			if (!temp_string(strlen(s1) * 4 + 1, &out)) continue;
+			int n = 0, tag = 0;
+			for (; *s1; s1++) {
+				if (op == 4111 && (*s1 == '<' || *s1 == '>')) {
+					memcpy(out + n, *s1 == '<' ? "<lt>" : "<gt>", 4);
+					n += 4;
+				} else if (op == 4119 && (*s1 == '<' || *s1 == '>')) {
+					tag = *s1 == '<';
+				} else if (!tag) {
+					out[n++] = *s1;
+				}
+			}
+			out[n] = 0;
+			stringStack[ssp - 1] = out;
+			continue;
+		}
+		case 4112: {
+			char one[2] = {(char)intStack[--isp], 0};
+			stringStack[ssp - 1] = temp_concat(stringStack[ssp - 1], one);
+			continue;
+		}
+		case 4113: a = intStack[isp - 1]; intStack[isp - 1] = (a >= 32 && a <= 126) || (a >= 160 && a <= 255); continue;
+		case 4114: a = intStack[isp - 1]; intStack[isp - 1] = a > 0 && a < 128 && isalnum(a); continue;
+		case 4115: a = intStack[isp - 1]; intStack[isp - 1] = a > 0 && a < 128 && isalpha(a); continue;
+		case 4116: a = intStack[isp - 1]; intStack[isp - 1] = a >= '0' && a <= '9'; continue;
+		case 4118: {
+			char* out;
+			isp -= 2;
+			s1 = stringStack[ssp - 1];
+			int length = (int)strlen(s1), from = clamp(intStack[isp], length), to = clamp(intStack[isp + 1], length);
+			if (!temp_string((size_t)length + 1, &out)) continue;
+			if (to < from) to = from;
+			memcpy(out, s1 + from, (size_t)(to - from));
+			out[to - from] = 0;
+			stringStack[ssp - 1] = out;
+			continue;
+		}
+		case 4120: case 4121: {
+			char one[2] = {0, 0};
+			const char* found = NULL;
+			if (op == 4121) s2 = stringStack[--ssp];
+			s1 = stringStack[--ssp];
+			a = intStack[--isp];
+			if (op == 4120) {
+				one[0] = (char)intStack[--isp];
+				s2 = one;
+			}
+			if (a < 0) a = 0;
+			if (a <= (int)strlen(s1)) found = strstr(s1 + a, s2);
+			intStack[isp++] = found ? (int)(found - s1) : -1;
+			continue;
+		}
+		case 4122: case 4123: a = intStack[isp - 1]; intStack[isp - 1] = a > 0 && a < 128 ? (op == 4122 ? tolower(a) : toupper(a)) : a; continue;
+		case 4124: {
+			char plain[16], grouped[24];
+			int n = 0;
+			isp -= 2;
+			snprintf(plain, sizeof(plain), "%d", intStack[isp]);
+			for (const char* p = plain; *p; p++) {
+				grouped[n++] = *p;
+				int left = (int)strlen(p + 1);
+				if (intStack[isp + 1] && *p != '-' && left > 0 && left % 3 == 0) grouped[n++] = ',';
+			}
+			grouped[n] = 0;
+			stringStack[ssp++] = temp_concat(grouped, "");
+			continue;
+		}
+		case 3409: {
+			isp -= 3;
+			const EnumDef* e = get_enum(intStack[isp + 1]);
+			b2 = 0;
+			for (int i = 0; e && e->ints && i < e->count; i++) if (e->ints[i] == intStack[isp + 2]) b2 = 1;
+			intStack[isp++] = b2;
+			continue;
+		}
 		case 4101:
 			ssp -= 2;
 			stringStack[ssp] = temp_concat(stringStack[ssp], stringStack[ssp + 1]);
@@ -1013,12 +1505,114 @@ finished:
 	}
 	// Text set by a script is copied, so temporary strings can go now.
 	free_temp_strings();
+	free_removed();
 	return result;
 }
 
 int cs2_run(const int32_t* args, int count, int sourceId) {
 	if (!cache || count < 1) return -1;
 	return run(args, count, NULL, sourceId);
+}
+
+int cs2_run_text(const int32_t* args, int count, char** strings, int sourceId) {
+	if (!cache || count < 1) return -1;
+	return run(args, count, strings, sourceId);
+}
+
+int cs2_run_press(IfaceComponent* c, int x, int y) {
+	if (!cache || !c->onPress) return 0;
+	runChild = c->child;
+	runX = x;
+	runY = y;
+	int rc = run(c->onPress, c->onPressCount, c->onPressStrings, c->id);
+	runChild = -1;
+	runX = runY = 0;
+	return rc;
+}
+
+int cs2_run_touch(IfaceComponent* c, int kind, int x, int y) {
+	for (int k = 0; cache && k < IFACE_MAX_OTHERS; k++) {
+		if (c->others[k].kind != kind) continue;
+		runChild = c->child;
+		runX = x;
+		runY = y;
+		run(c->others[k].args, c->others[k].count, c->others[k].strings, c->id);
+		runChild = -1;
+		runX = runY = 0;
+		return 1;
+	}
+	return 0;
+}
+
+int cs2_run_op(IfaceComponent* c, int op) {
+	if (!cache || !c->onOp) return 0;
+	char* option = NULL;
+	if (c->option) {
+		option = malloc(strlen(c->option) + 1);
+		if (option) strcpy(option, c->option);
+	}
+	runChild = c->child;
+	runOp = op;
+	runOption = option ? option : "";
+	int rc = run(c->onOp, c->onOpCount, c->onOpStrings, c->id);
+	runChild = -1;
+	runOp = 0;
+	runOption = "";
+	free(option);
+	return rc;
+}
+
+void cs2_set_varc(int id, int value) {
+	if (id < 0 || id >= MAX_VARCS || varcs[id] == value) return;
+	varcs[id] = value;
+	varcVersion++;
+}
+
+void cs2_set_varc_text(int id, const char* text) {
+	if (id >= 0 && id < MAX_VARCS_TEXT) snprintf(varcTexts[id], sizeof(varcTexts[0]), "%s", text);
+}
+
+const char* cs2_get_varc_text(int id) {
+	return id >= 0 && id < MAX_VARCS_TEXT ? varcTexts[id] : "";
+}
+
+long cs2_varc_version(void) {
+	return varcVersion;
+}
+
+void cs2_set_settings(int (*setting)(int which, int value)) {
+	gameSetting = setting;
+}
+
+void cs2_set_pose(void (*pose)(int seq, int delay)) {
+	gamePose = pose;
+}
+
+void cs2_set_chat(const Cs2Chat* chat) {
+	gameChat = *chat;
+}
+
+int cs2_has_other(int interfaceId, int kind) {
+	const Iface* f = cs2_interface(interfaceId);
+	for (int i = 0; f && i < f->count; i++)
+		for (int k = 0; k < IFACE_MAX_OTHERS && f->components[i].type != 255; k++) if (f->components[i].others[k].kind == kind) return 1;
+	return 0;
+}
+
+int cs2_run_other(int interfaceId, int kind) {
+	Iface* f = cs2_interface(interfaceId);
+	int result = 0;
+	for (int i = 0; f && i < f->count; i++) {
+		IfaceComponent* c = &f->components[i];
+		if (c->type == 255) continue;
+		for (int k = 0; k < IFACE_MAX_OTHERS; k++) {
+			if (c->others[k].kind != kind) continue;
+			int rc = run(c->others[k].args, c->others[k].count, c->others[k].strings, c->id);
+			if (rc != 0) result = rc;
+			break;
+		}
+	}
+	return result;
 }
 
 int cs2_call_int(const int32_t* args, int count, int* out) {
@@ -1041,6 +1635,35 @@ int cs2_run_load(int interfaceId) {
 	return result;
 }
 
+int cs2_run_timers(int interfaceId) {
+	Iface* f = cs2_interface(interfaceId);
+	int ran = 0;
+	for (int i = 0; f && i < f->count; i++) {
+		IfaceComponent* c = &f->components[i];
+		if (c->type == 255 || !c->onTimer) continue;
+		run(c->onTimer, c->onTimerCount, c->onTimerStrings, c->id);
+		ran = 1;
+	}
+	int32_t (*todo)[2] = NULL;
+	int count = 0, n = 0;
+	for (Created* c = created; c; c = c->next) if ((int)((uint32_t)c->parent >> 16) == interfaceId && c->component.onTimer) count++;
+	if (count == 0 || (todo = malloc(sizeof(*todo) * (size_t)count)) == NULL) return ran;
+	for (Created* c = created; c; c = c->next) {
+		if ((int)((uint32_t)c->parent >> 16) != interfaceId || !c->component.onTimer) continue;
+		todo[n][0] = c->parent;
+		todo[n++][1] = c->child;
+	}
+	for (int i = 0; i < count; i++) {
+		IfaceComponent* c = created_component(todo[i][0], todo[i][1]);
+		if (!c || !c->onTimer) continue;
+		runChild = c->child;
+		run(c->onTimer, c->onTimerCount, c->onTimerStrings, c->id);
+		runChild = -1;
+	}
+	free(todo);
+	return 1;
+}
+
 static int watches(const int32_t* triggers, int triggerCount, const int* changed, int count) {
 	if (triggerCount == 0) return count > 0;
 	for (int i = 0; i < count; i++) {
@@ -1048,6 +1671,37 @@ static int watches(const int32_t* triggers, int triggerCount, const int* changed
 		for (int k = 0; k < triggerCount; k++) if (triggers[k] == changed[i]) return 1;
 	}
 	return 0;
+}
+
+int cs2_run_created_changes(int interfaceId, const int* changedVarps, int varpCount, const int* invs, int invCount, const int* stats, int statCount) {
+	int result = 0;
+	// Any of these can add or remove components, so the ones to run are found first.
+	int32_t (*todo)[2] = NULL;
+	int count = 0;
+	for (Created* c = created; c; c = c->next) if ((int)((uint32_t)c->parent >> 16) == interfaceId) count++;
+	if (count == 0 || (todo = malloc(sizeof(*todo) * (size_t)count)) == NULL) return 0;
+	int n = count;
+	for (Created* c = created; c; c = c->next) {
+		if ((int)((uint32_t)c->parent >> 16) != interfaceId) continue;
+		todo[--n][0] = c->parent;
+		todo[n][1] = c->child;
+	}
+	for (int i = 0; i < count; i++) {
+		for (int kind = 0; kind < 3; kind++) {
+			IfaceComponent* c = created_component(todo[i][0], todo[i][1]);
+			if (!c) break;
+			int32_t* args = kind == 0 ? c->onVarpChange : kind == 1 ? c->onInvChange : c->onStatChange;
+			const int32_t* triggers = kind == 0 ? c->varpTriggers : kind == 1 ? c->invTriggers : c->statTriggers;
+			int triggerCount = kind == 0 ? c->varpTriggerCount : kind == 1 ? c->invTriggerCount : c->statTriggerCount;
+			if (!args || !watches(triggers, triggerCount, kind == 0 ? changedVarps : kind == 1 ? invs : stats, kind == 0 ? varpCount : kind == 1 ? invCount : statCount)) continue;
+			runChild = c->child;
+			int rc = run(args, kind == 0 ? c->onVarpChangeCount : kind == 1 ? c->onInvChangeCount : c->onStatChangeCount, kind == 0 ? c->onVarpStrings : kind == 1 ? c->onInvStrings : c->onStatStrings, c->id);
+			runChild = -1;
+			if (rc != 0) result = rc;
+		}
+	}
+	free(todo);
+	return result;
 }
 
 int cs2_run_varp_changes(int interfaceId, const int* changed, int count) {

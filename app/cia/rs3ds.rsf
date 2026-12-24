@@ -38,6 +38,7 @@ AccessControlInfo:
   EnableL2Cache                 : true
   IdealProcessor                : 0
   AffinityMask                  : 1
+  CanAccessCore2                : true
   Priority                      : 16
   MaxCpu                        : 0
   HandleTableSize               : 0x200

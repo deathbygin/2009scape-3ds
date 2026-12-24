@@ -16,6 +16,8 @@ int sprite_load(Js5Cache* cache, int id, Sprite* out);
 
 // Loads one frame of a sprite that has several. Fails if there is no such frame.
 int sprite_load_frame(Js5Cache* cache, int id, int frame, Sprite* out);
+// Loads every frame of a sprite, up to max. Returns how many, or a negative number.
+int sprite_load_all(Js5Cache* cache, int id, Sprite* out, int max);
 void sprite_free(Sprite* s);
 
 #endif

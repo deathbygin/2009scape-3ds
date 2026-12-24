@@ -30,10 +30,13 @@ static int read_glyphs(GameFont* f, const uint8_t* d, long size) {
 	f->runs = malloc(sizeof(FontRun) * capacity);
 	if (!f->runs) return -2;
 	const uint8_t* src = d;
+	int minTop = 0x7FFFFFFF, maxBottom = -0x7FFFFFFF;
 	for (int glyph = 0; glyph < GLYPHS; glyph++) {
 		int xOffset = be16(table + glyph * 2), yOffset = be16(table + frames * 2 + glyph * 2);
 		int w = be16(table + frames * 4 + glyph * 2), h = be16(table + frames * 6 + glyph * 2);
 		int flags = *src++, area = w * h;
+		if (h != 0 && yOffset < minTop) minTop = yOffset;
+		if (h != 0 && yOffset + h > maxBottom) maxBottom = yOffset + h;
 		f->first[glyph] = (uint32_t)count;
 		for (int y = 0; y < h; y++) {
 			int x = 0;
@@ -58,6 +61,8 @@ static int read_glyphs(GameFont* f, const uint8_t* d, long size) {
 		if (flags & 2) src += area;
 	}
 	f->first[GLYPHS] = (uint32_t)count;
+	f->topPad = f->lineHeight - minTop;
+	f->bottomPad = maxBottom - f->lineHeight;
 	return 0;
 }
 

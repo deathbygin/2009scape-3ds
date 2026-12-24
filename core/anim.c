@@ -7,7 +7,7 @@
 #define ARCHIVE_FRAMES 0
 #define ARCHIVE_BASES 1
 #define ARCHIVE_CONFIG 2
-#define ARCHIVE_SEQS 20
+#define ARCHIVE_SEQS ANIM_SEQ_ARCHIVE
 #define CONFIG_BAS_GROUP 32
 #define FRAMESET_BUCKETS 256
 
@@ -23,13 +23,14 @@ typedef struct {
 	const AnimBase* base;
 	int length;
 	int16_t *indices, *x, *y, *z, *prevOrigin;
+	uint8_t* held; // bit 1 keeps a change from moving on towards the next frame, and bit 0 from the one before
 } AnimFrame;
 
-typedef struct AnimFrameset {
+struct AnimFrameset {
 	int id, capacity;
 	AnimFrame** frames;
 	struct AnimFrameset* next;
-} AnimFrameset;
+};
 
 typedef struct {
 	const uint8_t* data;
@@ -85,6 +86,8 @@ static void seq_decode(SeqDef* s, const uint8_t* src, size_t size) {
 			int count = g1(&b);
 			s->framegroup = calloc(256, 1);
 			for (int i = 0; i < count; i++) s->framegroup[g1(&b)] = 1;
+		} else if (op == 4) {
+			s->stretches = 1;
 		} else if (op == 5) {
 			s->priority = g1(&b);
 		} else if (op == 6) {
@@ -103,11 +106,22 @@ static void seq_decode(SeqDef* s, const uint8_t* src, size_t size) {
 			int count = g1(&b);
 			b.pos += (size_t)count * 4;
 		} else if (op == 13) {
-			int count = g2(&b);
-			for (int i = 0; i < count; i++) {
+			int count = g2(&b), used = count;
+			free(s->sounds);
+			s->sounds = calloc((size_t)count * 2 + 2 + b.size, sizeof(int32_t)); // more than enough
+			s->soundFrames = s->sounds ? count : 0;
+			for (int i = 0; i < count && s->sounds; i++) {
 				int sounds = g1(&b);
-				if (sounds > 0) b.pos += 3 + (size_t)(sounds - 1) * 2;
+				s->sounds[i] = used;
+				s->sounds[used++] = sounds;
+				for (int k = 0; k < sounds; k++) {
+					int high = k == 0 ? g1(&b) << 16 : 0;
+					int value = high | g2(&b);
+					if (b.pos <= b.size) s->sounds[used++] = value;
+				}
 			}
+			int32_t* smaller = s->sounds ? realloc(s->sounds, sizeof(int32_t) * (size_t)(used + 1)) : NULL;
+			if (smaller) s->sounds = smaller;
 		}
 	}
 	if (s->looptype == -1) s->looptype = s->framegroup ? 2 : 0;
@@ -144,6 +158,17 @@ const SeqDef* anim_get_seq(int id) {
 	return s;
 }
 
+int anim_seq_ready(int id) {
+	uint32_t group = (uint32_t)id >> 7;
+	if (id < 0 || !seqs || group >= seqGroupCount) return 1;
+	return seqs[id] || seqGroups[group].data || !cache->index[ARCHIVE_SEQS].groups[group].present;
+}
+
+void anim_give_seq_group(uint32_t group, Js5Buffer data) {
+	if (!seqs || group >= seqGroupCount || seqGroups[group].data) free(data.data);
+	else seqGroups[group] = data;
+}
+
 static void bas_decode(BasDef* d, const uint8_t* src, size_t size) {
 	Buf b = {src, size, 0};
 	while (b.pos < b.size) {
@@ -161,8 +186,8 @@ static void bas_decode(BasDef* d, const uint8_t* src, size_t size) {
 		else if (op == 8) d->runCCW = g2(&b);
 		else if (op == 9) d->runCW = g2(&b);
 		else if (op == 26) {
-			g1(&b);
-			g1(&b);
+			d->alignWidth = g1(&b) * 4;
+			d->alignDepth = g1(&b) * 4;
 		} else if (op == 27) {
 			int slot = g1(&b);
 			for (int i = 0; i < 6; i++) {
@@ -195,6 +220,7 @@ const BasDef* anim_get_bas(int id) {
 	if (!ready) {
 		memset(&none, 0xFF, sizeof(none));
 		none.transformsUsed = 0;
+		none.alignWidth = none.alignDepth = 0;
 		ready = 1;
 	}
 	if (id < 0 || !cache) return &none;
@@ -254,6 +280,7 @@ static const AnimBase* get_base(int id) {
 
 static AnimFrame* frame_decode(const uint8_t* src, size_t size) {
 	static int16_t indices[256], tx[256], ty[256], tz[256], prev[256];
+	static uint8_t held[256];
 	if (size < 3) return NULL;
 	const AnimBase* base = get_base(src[0] << 8 | src[1]);
 	if (!base) return NULL;
@@ -274,6 +301,7 @@ static AnimFrame* frame_decode(const uint8_t* src, size_t size) {
 			ty[length] = (int16_t)(((ty[length] & 0xFF) << 3) + (ty[length] >> 8 & 7));
 			tz[length] = (int16_t)(((tz[length] & 0xFF) << 3) + (tz[length] >> 8 & 7));
 		}
+		held[length] = (uint8_t)(attributes >> 3 & 3);
 		prev[length] = -1;
 		if ((type == 1 || type == 2 || type == 3) && prevOrigin > prevUsedOrigin) {
 			prev[length] = (int16_t)prevOrigin;
@@ -286,7 +314,7 @@ static AnimFrame* frame_decode(const uint8_t* src, size_t size) {
 	f->base = base;
 	f->length = length;
 	size_t bytes = (size_t)(length + 1) * 2;
-	int16_t* block = malloc(bytes * 5);
+	int16_t* block = malloc(bytes * 5 + (size_t)length + 1);
 	if (!block) {
 		free(f);
 		return NULL;
@@ -296,6 +324,8 @@ static AnimFrame* frame_decode(const uint8_t* src, size_t size) {
 	f->y = f->x + length + 1;
 	f->z = f->y + length + 1;
 	f->prevOrigin = f->z + length + 1;
+	f->held = (uint8_t*)(f->prevOrigin + length + 1);
+	memcpy(f->held, held, (size_t)length);
 	memcpy(f->indices, indices, (size_t)length * 2);
 	memcpy(f->x, tx, (size_t)length * 2);
 	memcpy(f->y, ty, (size_t)length * 2);
@@ -313,13 +343,13 @@ int anim_frameset_loaded(int id) {
 	return find_frameset(id) != NULL;
 }
 
-static int read_frameset(int id) {
-	if (!cache || js5_load_index(cache, ARCHIVE_FRAMES) != 0) return 0;
+AnimFrameset* anim_read_frameset(int id) {
+	if (!cache || js5_load_index(cache, ARCHIVE_FRAMES) != 0) return NULL;
 	const Js5Index* index = &cache->index[ARCHIVE_FRAMES];
-	if (id < 0 || (uint32_t)id >= index->capacity || !index->groups[id].present) return 0;
+	if (id < 0 || (uint32_t)id >= index->capacity || !index->groups[id].present) return NULL;
 	const Js5Group* g = &index->groups[id];
 	Js5Buffer group = {0, 0};
-	if (js5_read_group(cache, ARCHIVE_FRAMES, (uint32_t)id, NULL, &group) != 0) return 0;
+	if (js5_read_group(cache, ARCHIVE_FRAMES, (uint32_t)id, NULL, &group) != 0) return NULL;
 	int capacity = 0;
 	for (uint32_t i = 0; i < g->size; i++) {
 		int fileId = g->fileIds ? (int)g->fileIds[i] : (int)i;
@@ -330,7 +360,7 @@ static int read_frameset(int id) {
 	if (!set || !set->frames) {
 		free(set);
 		free(group.data);
-		return 0;
+		return NULL;
 	}
 	set->id = id;
 	set->capacity = capacity;
@@ -342,21 +372,33 @@ static int read_frameset(int id) {
 		free(file.data);
 	}
 	free(group.data);
+	return set;
+}
+
+void anim_add_frameset(int id, AnimFrameset* set) {
+	if (find_frameset(id)) {
+		anim_free_frameset(set);
+		return;
+	}
+	if (!set) {
+		set = calloc(1, sizeof(AnimFrameset));
+		if (!set) return;
+		set->id = id;
+	}
 	int bucket = id & (FRAMESET_BUCKETS - 1);
 	set->next = framesets[bucket];
 	framesets[bucket] = set;
-	return 1;
 }
 
-int anim_load_frameset(int id) {
-	if (find_frameset(id)) return 1;
-	if (read_frameset(id)) return 1;
-	AnimFrameset* empty = calloc(1, sizeof(AnimFrameset));
-	if (!empty) return 0;
-	empty->id = id;
-	empty->next = framesets[id & (FRAMESET_BUCKETS - 1)];
-	framesets[id & (FRAMESET_BUCKETS - 1)] = empty;
-	return 0;
+void anim_free_frameset(AnimFrameset* f) {
+	if (!f) return;
+	for (int k = 0; k < f->capacity; k++) {
+		if (!f->frames[k]) continue;
+		free(f->frames[k]->indices);
+		free(f->frames[k]);
+	}
+	free(f->frames);
+	free(f);
 }
 
 void anim_clear_framesets(void) {
@@ -364,13 +406,7 @@ void anim_clear_framesets(void) {
 		AnimFrameset* f = framesets[i];
 		while (f) {
 			AnimFrameset* next = f->next;
-			for (int k = 0; k < f->capacity; k++) {
-				if (!f->frames[k]) continue;
-				free(f->frames[k]->indices);
-				free(f->frames[k]);
-			}
-			free(f->frames);
-			free(f);
+			anim_free_frameset(f);
 			f = next;
 		}
 		framesets[i] = NULL;
@@ -440,6 +476,9 @@ typedef struct {
 } Pose;
 
 // SoftwareModel.transformBone, for the types that move vertices.
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
 static void transform_bone(Pose* p, int type, const uint8_t* labels, int labelCount, int tx, int ty, int tz) {
 	const BoneTable* t = p->bones;
 	int32_t *vx = p->vx, *vy = p->vy, *vz = p->vz;
@@ -449,12 +488,12 @@ static void transform_bone(Pose* p, int type, const uint8_t* labels, int labelCo
 		for (int i = 0; i < labelCount; i++) {
 			int label = labels[i];
 			if (label >= t->boneCount) continue;
-			for (uint32_t k = t->start[label]; k < t->start[label + 1]; k++) {
-				int v = t->vertices[k];
-				sumX += vx[v];
-				sumY += vy[v];
-				sumZ += vz[v];
-				count++;
+			const uint16_t *at = t->vertices + t->start[label], *end = t->vertices + t->start[label + 1];
+			count += (int)(end - at);
+			for (; at < end; at++) {
+				sumX += vx[*at];
+				sumY += vy[*at];
+				sumZ += vz[*at];
 			}
 		}
 		p->originX = (count > 0 ? (int)(sumX / count) : 0) + tx;
@@ -463,6 +502,7 @@ static void transform_bone(Pose* p, int type, const uint8_t* labels, int labelCo
 		return;
 	}
 	if (type != 1 && type != 2 && type != 3) return;
+	if (type == 3 ? tx == 128 && ty == 128 && tz == 128 : !tx && !ty && !tz) return; // nothing would move
 	int sinX = sinTable[tx & 2047], cosX = cosTable[tx & 2047];
 	int sinY = sinTable[ty & 2047], cosY = cosTable[ty & 2047];
 	int sinZ = sinTable[tz & 2047], cosZ = cosTable[tz & 2047];
@@ -470,13 +510,18 @@ static void transform_bone(Pose* p, int type, const uint8_t* labels, int labelCo
 	for (int i = 0; i < labelCount; i++) {
 		int label = labels[i];
 		if (label >= t->boneCount) continue;
-		for (uint32_t k = t->start[label]; k < t->start[label + 1]; k++) {
-			int v = t->vertices[k];
-			if (type == 1) {
-				vx[v] += tx;
-				vy[v] += ty;
-				vz[v] += tz;
-			} else if (type == 2) {
+		const uint16_t *at = t->vertices + t->start[label], *end = t->vertices + t->start[label + 1];
+		if (type == 1) {
+			for (; at < end; at++) {
+				vx[*at] += tx;
+				vy[*at] += ty;
+				vz[*at] += tz;
+			}
+			continue;
+		}
+		for (; at < end; at++) {
+			int v = *at;
+			if (type == 2) {
 				int x = vx[v] - ox, y = vy[v] - oy, z = vz[v] - oz, temp;
 				if (tz != 0) {
 					temp = (y * sinZ + x * cosZ + 32767) >> 16;
@@ -524,19 +569,151 @@ static const AnimFrame* frame_of(const SeqDef* seq, int frame) {
 	return set && index < set->capacity ? set->frames[index] : NULL;
 }
 
-void anim_apply_pose(const BoneTable* bones, int32_t* vx, int32_t* vy, int32_t* vz,
-	const SeqDef* primary, int primaryFrame, const SeqDef* secondary, int secondaryFrame) {
-	if (!bones) return;
-	const AnimFrame* first = frame_of(primary, primaryFrame);
-	const AnimFrame* second = frame_of(secondary, secondaryFrame);
+static void apply_both(const BoneTable* bones, int32_t* vx, int32_t* vy, int32_t* vz, const AnimFrame* first, const AnimFrame* second, const uint8_t* group) {
 	Pose p = {bones, vx, vy, vz, 0, 0, 0};
-	if (second && first && secondary->framegroup) {
-		apply_frame(&p, second, secondary->framegroup, 0);
+	if (second && first && group) {
+		apply_frame(&p, second, group, 0);
 		p.originX = p.originY = p.originZ = 0;
-		apply_frame(&p, first, secondary->framegroup, 1);
+		apply_frame(&p, first, group, 1);
 	} else if (second) {
 		apply_frame(&p, second, NULL, 0);
 	} else if (first) {
 		apply_frame(&p, first, NULL, 0);
 	}
+}
+
+void anim_apply_pose(const BoneTable* bones, int32_t* vx, int32_t* vy, int32_t* vz,
+	const SeqDef* primary, int primaryFrame, const SeqDef* secondary, int secondaryFrame) {
+	if (!bones) return;
+	apply_both(bones, vx, vy, vz, frame_of(primary, primaryFrame), frame_of(secondary, secondaryFrame), secondary ? secondary->framegroup : NULL);
+}
+
+// ---- between two frames ----
+
+typedef struct {
+	AnimFrame frame;
+	int16_t indices[256], x[256], y[256], z[256], prev[256];
+	uint8_t held[256];
+} BlendRoom;
+
+// A turn goes the short way round.
+static int16_t between_angles(int from, int to, int gone, int length) {
+	int difference = (to - from) & 2047;
+	if (difference >= 1024) difference -= 2048;
+	return (int16_t)((from + difference * gone / length) & 2047);
+}
+
+static int16_t between(int from, int to, int gone, int length) {
+	return (int16_t)(from + (to - from) * gone / length);
+}
+
+static const AnimFrame* second_frame(const AnimStep* step, const AnimFrame* first) {
+	if (!step->seq || !first || step->gone <= 0 || step->next < 0 || step->frame < 0 || step->frame >= step->seq->frameCount) return NULL;
+	const AnimFrame* second = step->seq->delays[step->frame] > 0 ? frame_of(step->seq, step->next) : NULL;
+	return second && second->base == first->base && second != first ? second : NULL;
+}
+
+int anim_step_blends(const AnimStep* step) {
+	return step && step->seq && second_frame(step, frame_of(step->seq, step->frame)) != NULL;
+}
+
+// Model.applyAnimationBlend: every change that either frame makes, part of the way from one to the other.
+static const AnimFrame* step_frame(const AnimStep* step, BlendRoom* room) {
+	const AnimFrame* a = step ? frame_of(step->seq, step->frame) : NULL;
+	const AnimFrame* b = a ? second_frame(step, a) : NULL;
+	if (!b) return a;
+	int gone = step->gone, length = step->seq->delays[step->frame], n = 0;
+	for (int i = 0, k = 0; i < a->length || k < b->length;) {
+		int index = k >= b->length || (i < a->length && a->indices[i] <= b->indices[k]) ? a->indices[i] : b->indices[k];
+		int first = i < a->length && a->indices[i] == index ? i++ : -1, second = k < b->length && b->indices[k] == index ? k++ : -1;
+		int type = a->base->types[index], none = type == 3 ? 128 : 0;
+		int x1 = first >= 0 ? a->x[first] : none, y1 = first >= 0 ? a->y[first] : none, z1 = first >= 0 ? a->z[first] : none;
+		int x2 = second >= 0 ? b->x[second] : none, y2 = second >= 0 ? b->y[second] : none, z2 = second >= 0 ? b->z[second] : none;
+		room->indices[n] = (int16_t)index;
+		room->prev[n] = first >= 0 && a->prevOrigin[first] != -1 ? a->prevOrigin[first] : second >= 0 ? b->prevOrigin[second] : -1;
+		if ((first >= 0 && a->held[first] & 2) || (second >= 0 && b->held[second] & 1)) {
+			room->x[n] = (int16_t)x1;
+			room->y[n] = (int16_t)y1;
+			room->z[n] = (int16_t)z1;
+		} else if (type == 2) {
+			room->x[n] = between_angles(x1, x2, gone, length);
+			room->y[n] = between_angles(y1, y2, gone, length);
+			room->z[n] = between_angles(z1, z2, gone, length);
+		} else {
+			room->x[n] = between(x1, x2, gone, length);
+			room->y[n] = between(y1, y2, gone, length);
+			room->z[n] = between(z1, z2, gone, length);
+		}
+		n++;
+	}
+	room->frame = (AnimFrame){a->base, n, room->indices, room->x, room->y, room->z, room->prev, room->held};
+	return &room->frame;
+}
+
+static BlendRoom blendRooms[2]; // only one thread poses anything
+
+void anim_apply_between(const BoneTable* bones, int32_t* vx, int32_t* vy, int32_t* vz, const AnimStep* primary, const AnimStep* secondary) {
+	if (!bones) return;
+	const uint8_t* group = secondary && secondary->seq ? secondary->seq->framegroup : NULL;
+	apply_both(bones, vx, vy, vz, step_frame(primary, &blendRooms[0]), step_frame(secondary, &blendRooms[1]), group);
+}
+
+void anim_apply_alpha(const SeqDef* seq, int frame, const uint8_t* cornerBone, uint8_t* colours, int count) {
+	AnimStep step = {seq, frame, -1, 0};
+	anim_apply_alpha_between(&step, cornerBone, colours, count);
+}
+
+static void fade_frame(const AnimFrame* f, const uint8_t* mask, int maskValue, const uint8_t* cornerBone, uint8_t* colours, int count) {
+	for (int i = 0; f && i < f->length; i++) {
+		int index = f->indices[i], change = f->x[i] * 8;
+		if (f->base->types[index] != 5 || change == 0 || (mask && mask[index] != maskValue)) continue;
+		uint8_t listed[256];
+		memset(listed, 0, sizeof(listed));
+		for (int k = 0; k < f->base->boneCounts[index]; k++) listed[f->base->bones[index][k]] = 1;
+		for (int k = 0; k < count; k++) {
+			if (!listed[cornerBone[k]]) continue;
+			int solid = colours[k * 4 + 3] - change;
+			colours[k * 4 + 3] = (uint8_t)(solid < 0 ? 0 : solid > 255 ? 255 : solid);
+		}
+	}
+}
+
+void anim_apply_alpha_between(const AnimStep* step, const uint8_t* cornerBone, uint8_t* colours, int count) {
+	anim_apply_alpha_both(step, NULL, cornerBone, colours, count);
+}
+
+// The same rules as for the vertices: which of the two counts for which part of the body.
+void anim_apply_alpha_both(const AnimStep* primary, const AnimStep* secondary, const uint8_t* cornerBone, uint8_t* colours, int count) {
+	const AnimFrame *first = step_frame(primary, &blendRooms[0]), *second = step_frame(secondary, &blendRooms[1]);
+	const uint8_t* group = first && second ? secondary->seq->framegroup : NULL;
+	if (second) fade_frame(second, group, 0, cornerBone, colours, count);
+	if (first && (!second || group)) fade_frame(first, group, 1, cornerBone, colours, count);
+}
+
+int anim_fade_labels(const SeqDef* seq, uint8_t map[256]) {
+	memset(map, 0, 256);
+	const AnimFrame* f = frame_of(seq, 0);
+	if (!f) return 0;
+	uint32_t with[256] = {0}; // what each label fades with, as a sum over the changes it is in
+	uint8_t never[256];
+	int any = 0, none = -1;
+	memset(never, 1, sizeof(never));
+	for (int i = 0; i < f->base->transforms; i++) {
+		if (f->base->types[i] != 5) continue;
+		for (int k = 0; k < f->base->boneCounts[i]; k++) {
+			int label = f->base->bones[i][k];
+			with[label] = with[label] * 31u + (uint32_t)i + 1u;
+			never[label] = 0;
+			any = 1;
+		}
+	}
+	for (int l = 255; l >= 0; l--) if (never[l]) none = l;
+	for (int l = 0; l < 256; l++) {
+		map[l] = (uint8_t)(never[l] ? none : l);
+		for (int k = 0; k < l && !never[l]; k++) if (!never[k] && with[k] == with[l]) {
+			map[l] = (uint8_t)k;
+			break;
+		}
+	}
+	return any ? (none < 0 ? 256 : none) + 1 : 0;
 }

@@ -1,0 +1,70 @@
+; For triangles with a texture. Part of the vertex is its place in the texture, as mesh.h describes, and the colour is only light.
+; The matrix has to stay first, so that it is in the same registers as in the other shaders.
+
+.fvec mvp[4]
+.fvec tint       ; the light of the place
+.fvec lampAt[16] ; where each lamp is, and one over the square of how far it reaches
+.fvec lampIn[16] ; its colour now
+.ivec lampCount
+.bool lit
+.fvec shift ; how far the texture has slid, and what brings the second number back to nought
+
+.constf myconst(0.0, 1.0, 0.0, 0.0)
+.constf facing(1.4, 0.6, 0.0, 0.0)
+.constf scale(0.0009765625, 0.25, 0.00392156862, 1.0)
+.alias unit   scale.xxxx
+.alias high   scale.yyyy
+.alias inv255 scale.zzzz
+.alias ones   myconst.yyyy
+.alias zeros  myconst.xxxx
+
+.out outpos position
+.out outclr color
+.out outtex texcoord0
+
+.alias inpos v0
+.alias inclr v1
+
+.proc main
+	mov r0.xyz, inpos
+	mov r0.w, ones
+
+	dp4 outpos.x, mvp[0], r0
+	dp4 outpos.y, mvp[1], r0
+	dp4 outpos.z, mvp[2], r0
+	dp4 outpos.w, mvp[3], r0
+
+	mov r1.x, inpos.w
+	mov r1.y, inclr.y
+	mul r1.xy, unit, r1.xy
+	mul r2.x, high, inclr.z
+	add r1.y, r1.y, r2.x
+	mov r1.zw, shift.zw
+	add outtex.xy, shift.xy, r1.xy
+	mov outtex.zw, r1.zw
+	; Each lamp is strongest right under it and fades with the square of the distance. What faces away is only guessed at,
+	; since vertices do not say where they face: what is above a lamp gets little.
+	mov r5, ones
+	ifu lit
+		for lampCount
+			add r3.xyz, lampAt[aL], -r0
+			dp3 r4.x, r3, r3
+			mul r4.y, lampAt[aL].w, r4.x
+			add r4.y, ones, -r4.y
+			max r4.y, zeros, r4.y
+			rsq r4.x, r4.x
+			mul r4.z, r4.x, -r3.y
+			mul r4.z, facing.x, r4.z
+			add r4.z, facing.y, r4.z
+			max r4.z, zeros, r4.z
+			mul r4.y, r4.y, r4.z
+			min r4.y, ones, r4.y
+			mul r4.xyz, lampIn[aL].xyz, r4.yyy
+			add r5.xyz, r5.xyz, r4.xyz
+		.end
+	.end
+	mul r5, tint, r5
+	mul r5, inv255, r5
+	mul outclr, r5, inclr.xxxw
+	end
+.end

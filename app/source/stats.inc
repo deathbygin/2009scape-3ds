@@ -72,15 +72,15 @@ static void drawStats(u8* fb, int width) {
 	for (int i = 0; i < SKILL_COUNT; i++) {
 		int x, y, skill = SKILL_PLACES[i].skill;
 		statsCell(i, width, &x, &y);
-		fillRect(fb, width, x + 1, y + 1, STATS_CELL_W - 2, STATS_CELL_H - 2, 74, 63, 48);
+		skinCell(fb, width, x + 1, y + 1, STATS_CELL_W - 2, STATS_CELL_H - 2, SKIN_PLAIN);
 		drawSprite(fb, width, &skillIcons[i], x + (STATS_CELL_W - 25) / 2, y + 1);
 		char text[12];
 		snprintf(text, sizeof(text), "%d/%d", net.skillLevel[skill], baseLevel(skill));
-		drawText(fb, width, x + (STATS_CELL_W - (int)strlen(text) * 8) / 2, y + 28, text, 255, 255, 0);
+		drawText(fb, width, x + (STATS_CELL_W - textWidth(text)) / 2, y + 28, text, 255, 255, 0);
 	}
 	char line[64];
 	snprintf(line, sizeof(line), "Total level: %d", totalLevel());
-	drawText(fb, width, (width - (int)strlen(line) * 8) / 2, CONTENT_BOTTOM - 10, line, 255, 255, 255);
+	drawText(fb, width, (width - textWidth(line)) / 2, CONTENT_BOTTOM - 10, line, 255, 255, 255);
 }
 
 // Opens the guide for a skill, which the server decides: right after a level-up it shows that page instead.

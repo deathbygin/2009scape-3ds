@@ -1,0 +1,35 @@
+; For pictures over the game: the place on the screen and the place in the picture come together in one attribute.
+; The matrix has to stay first, so that it is in the same registers as in the other shader.
+
+.fvec mvp[4]
+.fvec worldLight[33] ; the other shaders' own, which have to stay as they are
+
+.constf myconst(0.0, 1.0, 0.00392156862, 0.0)
+.constf texscale(0.001953125, -0.00390625, 0.0, 1.0)
+.alias zeros  myconst.xxxx
+.alias ones   myconst.yyyy
+.alias inv255 myconst.zzzz
+
+.out outpos position
+.out outclr color
+.out outtex texcoord0
+
+.alias inpos v0
+.alias inclr v1
+
+.proc main
+	mov r0.xy, inpos.xy
+	mov r0.z, zeros
+	mov r0.w, ones
+
+	dp4 outpos.x, mvp[0], r0
+	dp4 outpos.y, mvp[1], r0
+	dp4 outpos.z, mvp[2], r0
+	dp4 outpos.w, mvp[3], r0
+
+	mul r1.xy, texscale.xy, inpos.zw
+	add outtex.xy, texscale.zw, r1.xy
+	mov outtex.zw, zeros
+	mul outclr, inv255, inclr
+	end
+.end

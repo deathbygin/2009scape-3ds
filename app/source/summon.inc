@@ -151,12 +151,8 @@ static void updateSummon(void) {
 	// Drawn only when first needed. It stays still, because a moving head would redraw the panel all the time.
 	int follower = net.varps[VARP_FOLLOWER];
 	if (panelTab == TAB_SUMMONING && mapVisible() && follower >= 0 && follower != summonHeadFor) {
-		u32 start = (u32)nowMs();
 		summonHeadFor = follower;
 		summonHeadReady = renderNpcHead(follower, summonHead);
-		char line[64];
-		snprintf(line, sizeof(line), "summon head npc=%d ok=%d ms=%d", follower, summonHeadReady, (int)((u32)nowMs() - start));
-		logLine(line);
 		panelDirty = true;
 	}
 }
@@ -172,7 +168,7 @@ static void drawSummonValue(u8* fb, int x, int y, int width, const char* name, c
 static void drawSummon(u8* fb, int width) {
 	if (!summonOpen()) {
 		const char* text = "You have no follower";
-		drawText(fb, width, (width - (int)strlen(text) * 8) / 2, 116, text, 200, 190, 170);
+		drawText(fb, width, (width - textWidth(text)) / 2, 116, text, 200, 190, 170);
 		return;
 	}
 	char name[32];
@@ -185,7 +181,7 @@ static void drawSummon(u8* fb, int width) {
 			}
 		}
 	}
-	drawText(fb, width, SUMMON_TEXT_X, CONTENT_TOP + 6, name, 255, 152, 31);
+	drawHeading(fb, width, SUMMON_TEXT_X, CONTENT_TOP + 6, name);
 	int y = CONTENT_TOP + 22;
 	if (summonIsPet()) {
 		drawSummonValue(fb, SUMMON_TEXT_X, y, width, "Hunger", summonText(SUMMON_HUNGER));
@@ -202,8 +198,7 @@ static void drawSummon(u8* fb, int width) {
 		int x, by, w;
 		summonPlace(buttons, i, width, &x, &by, &w);
 		bool lit = b->special && castComponent == b->component && castInterface == SUMMON_INTERFACE;
-		fillRect(fb, width, x, by, w, SUMMON_BUTTON_H, 110, 90, 60);
-		fillRect(fb, width, x + 2, by + 2, w - 4, SUMMON_BUTTON_H - 4, lit ? 120 : 84, lit ? 60 : 68, lit ? 40 : 46);
-		drawText(fb, width, x + (w - (int)strlen(b->label) * 8) / 2, by + 8, b->label, 255, 255, 255);
+		skinButton(fb, width, x, by, w, SUMMON_BUTTON_H, lit ? SKIN_LIT : SKIN_PLAIN);
+		drawText(fb, width, x + (w - textWidth(b->label)) / 2, by + 8, b->label, 255, 255, 255);
 	}
 }
