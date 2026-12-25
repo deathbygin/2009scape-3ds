@@ -409,6 +409,14 @@ static const char* const* getRun(bool* whole) {
 	return rc == GET_DISK ? DISK : rc == GET_WRONG ? WRONG : rc == GET_REFUSED || !ever ? NO_SERVER : LOST;
 }
 
+// The network takes a megabyte that the game has other uses for until someone logs in.
+static void getGiveBack(void) {
+	if (!socBuffer) return;
+	socExit();
+	free(socBuffer);
+	socBuffer = NULL;
+}
+
 // Returns false if the player leaves without them.
 static bool getFilesPage(bool none) {
 	static const char* const NONE[] = {"The SD card has no game files yet.", "They can be downloaded over Wi-Fi.", "It is about 95 MB, only needed once.", NULL};
@@ -437,18 +445,13 @@ static bool getFilesPage(bool none) {
 		hidScanInput();
 		u32 down = hidKeysDown();
 		if ((down & KEY_START) || ((down & KEY_TOUCH) && getPressed(GET_NO_X))) break;
-		if ((down & KEY_A) || ((down & KEY_TOUCH) && getPressed(GET_YES_X)) || (getTest && !pressed)) {
+		if ((down & (KEY_A | KEY_ZR)) || ((down & KEY_TOUCH) && getPressed(GET_YES_X)) || (getTest && !pressed)) {
 			pressed = dirty = true;
 			trouble = getRun(&whole);
 		}
 		gspWaitForVBlank();
 	}
 	aptSetSleepAllowed(true);
-	// It takes a megabyte that the game has other uses for until someone logs in.
-	if (socBuffer) {
-		socExit();
-		free(socBuffer);
-		socBuffer = NULL;
-	}
+	getGiveBack();
 	return whole;
 }

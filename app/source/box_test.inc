@@ -134,13 +134,15 @@ static bool boxTest(void) {
 	panelDirty = true;
 	gameFrames(1200);
 	boxShot(GFX_BOTTOM, "map");
+	openTab(TAB_OPTIONS);
+	boxShot(GFX_BOTTOM, "settings");
 	tapWidget(WIDGET_CONTROLS);
 	gameFrames(300);
 	bool page = pageKind == PAGE_CONTROLS;
 	boxShot(GFX_BOTTOM, "controls0");
 	float near = zoom;
 	int last = -1, shots = 1;
-	while (page && pageScroll != last && shots < 8) {
+	while (page && pageScroll != last && shots < 16) {
 		char name[16];
 		last = pageScroll;
 		for (int i = 0; i < 50; i++) {
@@ -156,4 +158,134 @@ static bool boxTest(void) {
 	bool gone = pageKind == PAGE_NONE;
 	fprintf(testOut, "controls page=%d end=%d gone=%d server=%s\n", page, end, gone, SERVER_USUAL);
 	return top && moved >= 8 && follows && shut && corner && below && touch && above && carried && dropped && kept && pressed && page && end && gone;
+}
+
+// Where the middle of a widget is, or -1.
+static int widgetX(int width, int id) {
+	Widget widgets[MAX_WIDGETS];
+	int count = panelLayout(width, widgets);
+	for (int i = 0; i < count; i++) if (widgets[i].id == id) return widgets[i].x + widgets[i].w / 2;
+	return -1;
+}
+
+// Presses a scheme (-1 and -2) or a switch (from 1) of the Controls page, wherever it is.
+static bool pressControl(int which) {
+	pageScroll = 0;
+	for (int y = PAGE_TOP + 2; y < PAGE_BOTTOM + 200; y += 4) for (int x = 20; x < 300; x += 130) {
+		int hit = 0;
+		if (y - pageScroll >= PAGE_BOTTOM - 2) scrollList(&pageScroll, pageScroll + 100, PAGE_BOTTOM - PAGE_TOP, controlsTotal(320));
+		controlsLay(NULL, 320, x, y - pageScroll, &hit);
+		if (hit != which || y - pageScroll >= PAGE_BOTTOM - 2) continue;
+		tap(x, y - pageScroll);
+		gameFrames(200);
+		return true;
+	}
+	return false;
+}
+
+static void openControls(void) {
+	if (gameOnBottom) swapScreens();
+	openTab(TAB_OPTIONS);
+	gameFrames(200);
+	tapWidget(WIDGET_CONTROLS);
+	gameFrames(200);
+}
+
+static void shutControls(void) {
+	tap(320 - CLOSE_W / 2, 8);
+	gameFrames(200);
+}
+
+// The Swap button on the game, the two schemes, what can be hidden, L and R for the tabs, and ZL and ZR.
+static bool pawsTest(void) {
+	static const int OURS[5] = {PREF_LEFTPAW, PREF_NO_SWAP, PREF_NO_HEALTH, PREF_NO_PRAYER, PREF_LR_TABS};
+	for (int i = 0; i < 5; i++) prefs[OURS[i]] = 0;
+	overHome();
+	if (gameOnBottom) swapScreens();
+	for (int i = 0; i < 3; i++) addOverlayText("A long line of what the game says at the foot of the screen, which has to stay clear of the button in the corner.", 255, 255, 255, (u32)nowMs() + 60000);
+	gameFrames(500);
+	// Rightpaw to begin with, on both screens, and the button works from each.
+	bool right = swapSpot.shown && swapSpot.x > 300 && widgetX(320, WIDGET_SWAP) > 250 && widgetX(320, WIDGET_TAB_CHAT) < 60;
+	cursorTo(swapSpot.x + 15, swapSpot.y + 11);
+	bool tipped = strcmp(tip.entry.label, "Swap screens") == 0;
+	boxShot(GFX_TOP, "paws_right_top");
+	long sent = actionsSent, walks = net.walksSent;
+	padKey(KEY_ZR);
+	gameFrames(300);
+	bool cursorSwap = gameOnBottom;
+	bool low = swapSpot.shown && swapSpot.x > 250 && swapSpot.x < 320;
+	boxShot(GFX_BOTTOM, "paws_right_bottom");
+	boxShot(GFX_TOP, "paws_right_panel");
+	tap(swapSpot.x + 15, swapSpot.y + 11);
+	gameFrames(300);
+	bool touchSwap = !gameOnBottom && actionsSent == sent && net.walksSent == walks;
+	fprintf(testOut, "paws right=%d tip=%d cursor=%d low=%d touch=%d\n", right, tipped, cursorSwap, low, touchSwap);
+
+	openControls();
+	bool opened = pageKind == PAGE_CONTROLS;
+	bool pressed = pressControl(-1);
+	bool left = opened && pressed && prefs[PREF_LEFTPAW];
+	boxShot(GFX_BOTTOM, "paws_page_left");
+	shutControls();
+	left = left && swapSpot.shown && swapSpot.x < 20 && widgetX(320, WIDGET_SWAP) < 60 && widgetX(320, WIDGET_TAB_CHAT) > 250;
+	boxShot(GFX_TOP, "paws_left_top");
+	boxShot(GFX_BOTTOM, "paws_left_panel");
+	cursorTo(swapSpot.x + 15, swapSpot.y + 11);
+	padKey(KEY_A);
+	gameFrames(300);
+	left = left && gameOnBottom;
+	boxShot(GFX_BOTTOM, "paws_left_bottom");
+	fprintf(testOut, "paws opened=%d left=%d orbs=%d\n", opened, left, orbsDrawn);
+
+	openControls();
+	int orbs = orbsDrawn;
+	bool hid = pressControl(2) && prefs[PREF_NO_HEALTH] && orbsDrawn == orbs - 1;
+	hid = pressControl(3) && prefs[PREF_NO_PRAYER] && orbsDrawn == orbs - 2 && hid;
+	hid = pressControl(1) && prefs[PREF_NO_SWAP] && !swapSpot.shown && hid;
+	bool page = pressControl(4) && prefs[PREF_LR_TABS];
+	boxShot(GFX_BOTTOM, "paws_page_off");
+	shutControls();
+	boxShot(GFX_TOP, "paws_hidden");
+	// They are still so after a new start.
+	memset(prefs, 0, sizeof(prefs));
+	prefsLoad();
+	bool kept = true;
+	for (int i = 0; i < 5; i++) kept = kept && prefs[OURS[i]] == 1;
+
+	panelTab = TAB_MAP;
+	gameFrames(100);
+	float near = zoom;
+	int seen = 0, steps = 0;
+	bool order = true;
+	do {
+		int was = panelTab;
+		padKey(KEY_R);
+		steps++;
+		seen |= 1 << panelTab;
+		int now = panelTab;
+		padKey(KEY_L);
+		order = order && panelTab == was;
+		padKey(KEY_R);
+		order = order && panelTab == now;
+	} while (panelTab != TAB_MAP && steps < 40);
+	bool tabs = order && steps == TAB_COUNT + 2 && seen == (1 << (TAB_COUNT + 2)) - 1 && zoom == near;
+	handleInput(0, KEY_DUP, NO_TOUCH, NO_PAD);
+	tabs = tabs && zoom < near;
+	fprintf(testOut, "paws hid=%d switch=%d kept=%d tabs=%d steps=%d seen=%x order=%d\n", hid, page, kept, tabs, steps, seen, order);
+
+	openControls();
+	bool back = pressControl(4) && pressControl(1) && pressControl(2) && pressControl(3) && pressControl(-2);
+	for (int i = 0; i < 5; i++) back = back && !prefs[OURS[i]];
+	shutControls();
+	near = zoom;
+	handleInput(KEY_R, KEY_R, NO_TOUCH, NO_PAD);
+	back = back && zoom < near && panelTab == TAB_OPTIONS && orbsDrawn == orbs && swapSpot.shown;
+	handleInput(0, 0, NO_TOUCH, NO_PAD);
+	// ZL is the list, over the game and in the bag.
+	cursorTo(200, 120);
+	padKey(KEY_ZL);
+	bool list = menuOpen && menuOverGame();
+	padKey(KEY_B);
+	fprintf(testOut, "paws back=%d list=%d\n", back, list);
+	return right && tipped && cursorSwap && low && touchSwap && left && hid && page && kept && tabs && back && list;
 }

@@ -4,8 +4,14 @@ static RoofMap* roofMap; // for the map on screen
 static u8 (*roofHidden)[SCENE_SIZE][SCENE_SIZE];
 static bool roofAny = false, roofStale = true, roofsKept = false; // kept is for comparisons in the self-test
 static long roofSearches = 0;
-#define PREF_COUNT 24
+#define PREF_COUNT 29
 #define PREF_HINT_FOLDED 23 // ours: the box with hints is folded down to its tab
+// Also ours, from the Controls page. Each is 0 for how it is at first.
+#define PREF_LEFTPAW 24   // Swap on the left and Chat on the right, instead of the other way round
+#define PREF_NO_SWAP 25   // no Swap button on the game
+#define PREF_NO_HEALTH 26 // no hitpoints on the game
+#define PREF_NO_PRAYER 27 // no prayer points on the game
+#define PREF_LR_TABS 28   // L and R go through the tabs instead of zooming
 static int prefs[PREF_COUNT]; // in prefs.inc
 static double roofMsMax = 0;
 

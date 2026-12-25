@@ -899,9 +899,10 @@ static void pressPanel(int x, int y, int width) {
 // A plain press does whatever the top of the menu would do.
 static bool hintPress(int x, int y);
 static bool rulesPress(int x, int y);
+static bool swapPress(int x, int y);
 
 static void pressGame(int x, int y, int width) {
-	if (!online || net.inLobby || rulesPress(x, y) || hintPress(x, y)) return;
+	if (!online || net.inLobby || rulesPress(x, y) || hintPress(x, y) || swapPress(x, y)) return;
 	buildMenu(x, y, width);
 	if (menuEntries[0].kind != ENTRY_CANCEL) runEntry(&menuEntries[0]);
 }
@@ -924,7 +925,7 @@ static bool bagByCursor = false;
 
 static bool bagCursorBegin(void) {
 	int slot = bagSlotAt((int)cursorX, (int)cursorY, 400);
-	if (slot < 0 || usingSlot >= 0 || bagItemAt(slot) < 0 || dialogInFront() || pageActive() || guideActive() || journalActive() || screenActive()) return false;
+	if (slot < 0 || usingSlot >= 0 || bagItemAt(slot) < 0) return false;
 	touchPending = false;
 	bagByCursor = true;
 	bagPressSlot = slot;
@@ -1001,7 +1002,32 @@ static void padSettle(circlePosition* pad) {
 	pad->dy = (s16)lroundf(pad->dy * scale);
 }
 
+// The two small buttons at the back are a mouse's: ZR is A, and ZL is Y.
+static u32 mouseKeys(u32 keys) {
+	if (keys & KEY_ZR) keys |= KEY_A;
+	if (keys & KEY_ZL) keys |= KEY_Y;
+	return keys;
+}
+
+// L and R go through what can be pressed around the panel, from Map to Chat, and round again. It is a press on that tab.
+static void tabStep(int step) {
+	if (!tabInFront()) return;
+	const int count = TAB_COUNT + 2;
+	int at = panelTab == TAB_MAP ? 0 : panelTab == TAB_CHAT ? count - 1 : panelTab + 1;
+	for (int i = 0; i < count; i++) {
+		at = (at + step + count) % count;
+		int tab = at == 0 ? TAB_MAP : at == count - 1 ? TAB_CHAT : at - 1;
+		if (tab < TAB_COUNT && (tabToCome(tab) || net_component_hidden(&net, 548 << 16 | tabComponent(tab)) == 1)) continue;
+		if (tab < TAB_COUNT) pressTab(tab);
+		else panelTab = tab;
+		panelDirty = true;
+		return;
+	}
+}
+
 static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition pad) {
+	down = mouseKeys(down);
+	held = mouseKeys(held);
 	if (menuOpen) {
 		handleMenu(down, touch, pad);
 		return;
@@ -1042,7 +1068,9 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 	if (online) {
 		float mx = pad.dx / 156.0f, my = pad.dy / 156.0f;
 		const bool scrolls = controlsScroll(held & KEY_DUP ? -PAPER_STEP : held & KEY_DDOWN ? PAPER_STEP : 0);
-		const u32 zoomKeys = worldMapShows() ? 0 : reading || scrolls ? KEY_L | KEY_R : KEY_L | KEY_R | KEY_DUP | KEY_DDOWN;
+		const u32 shoulders = prefs[PREF_LR_TABS] ? 0 : KEY_L | KEY_R;
+		const u32 zoomKeys = worldMapShows() ? 0 : reading || scrolls ? shoulders : shoulders | KEY_DUP | KEY_DDOWN;
+		if (!shoulders && (down & (KEY_L | KEY_R)) && !worldMapShows() && bagPressSlot < 0) tabStep(down & KEY_R ? 1 : -1);
 		if (held & zoomKeys & (KEY_R | KEY_DUP) && zoom > 5.0f) zoom -= 0.2f;
 		if (held & zoomKeys & (KEY_L | KEY_DDOWN) && zoom < 30.0f) zoom += 0.2f;
 		if (held & KEY_CSTICK_UP) cameraTiltBy(0.02f);
@@ -1058,6 +1086,8 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 		}
 		if ((down & KEY_Y) && !gameOnBottom) {
 			openMenu((int)cursorX, (int)cursorY, 400);
+		} else if ((down & KEY_Y) && pageCursorMenu((int)cursorX, (int)cursorY, 400)) {
+			// the page has every press, whether or not there was anything to list
 		} else if ((down & KEY_Y) && openScreenMenu((int)cursorX, (int)cursorY, 400)) {
 			// that was all of it
 		} else if ((down & KEY_Y) && openMusicMenu((int)cursorX, (int)cursorY, 400)) {
@@ -1084,7 +1114,7 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 		if (gameOnBottom) {
 			// Wait to see whether this is a tap or a long press. The choices are fixed now,
 			// so they describe what was under the stylus even if an NPC then walks away.
-			touchPending = online && !net.inLobby && !rulesPress(touch.px, touch.py) && !hintPress(touch.px, touch.py);
+			touchPending = online && !net.inLobby && !rulesPress(touch.px, touch.py) && !hintPress(touch.px, touch.py) && !swapPress(touch.px, touch.py);
 			if (touchPending) buildMenu(touch.px, touch.py, 320);
 			touchStart = nowMs();
 		} else if (!worldMapTouchBegin(touch.px, touch.py) && !screenTouchBegin(touch.px, touch.py)) {

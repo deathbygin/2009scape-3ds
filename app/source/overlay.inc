@@ -8,6 +8,7 @@
 #define OVERHEAD_LIMIT 12
 #define OVERHEAD_LINES 3
 #define OVERLAY_MAX_WIDTH 300
+#define OVERLAY_TEXT_WIDTH 272 // leaves room for the Swap button beside it
 #define HIT_SHOW_MS 1400  // 70 ticks of the client
 #define BAR_SHOW_MS 6000  // 300 ticks
 #define HIT_KINDS 8
@@ -117,7 +118,7 @@ static void addOverlayText(const char* text, u8 r, u8 g, u8 b, u32 until) {
 		if (*at == ' ') lastSpace = length;
 		width += smallFont.advance[(u8)*at];
 		length++;
-		if (width <= OVERLAY_MAX_WIDTH) continue;
+		if (width <= OVERLAY_TEXT_WIDTH) continue;
 		int take = lastSpace > 0 ? lastSpace : length - 1;
 		snprintf(row, sizeof(row), "%.*s", take, start);
 		addOverlayRow(row, r, g, b, until);
@@ -502,6 +503,22 @@ static void putHints(int width);
 #define SPLIT_ROWS 5
 #define SPLIT_VERTS 7000 // the most they may take, so that there is room for everything else
 
+// The button that swaps the screens, small and see-through in a bottom corner of the game: the right one, or the left one
+// for Leftpaw. What is written at the foot of the game keeps clear of it.
+#define GAME_SWAP_W 30
+#define GAME_SWAP_H 22
+#define GAME_SWAP_AROUND 5 // a press this near still counts
+#define GAME_SWAP_ROOM (GAME_SWAP_W + 6)
+static struct { bool shown; int x, y; } swapSpot;
+
+static bool swapWanted(void) {
+	return !prefs[PREF_NO_SWAP];
+}
+
+static int footLeft(void) {
+	return swapWanted() && prefs[PREF_LEFTPAW] ? 4 + GAME_SWAP_ROOM : 4;
+}
+
 // Messages between friends stay on the screen when they are set apart, up to five lines with the newest at the bottom.
 static struct { char text[NET_CHAT_TEXT + 32]; } splitRows[SPLIT_ROWS]; // newest first
 static int splitCount;
@@ -509,7 +526,7 @@ static int splitCount;
 static void updateSplit(int width) {
 	static long chatSeen = -1, filterSeen = -1;
 	static int widthSeen, onSeen;
-	int on = chatSplit(), room = width - 10;
+	int on = chatSplit() + (swapWanted() ? 2 : 0), room = width - 10 - (swapWanted() ? GAME_SWAP_ROOM : 0);
 	if (chatSeen == net.chatVersion && filterSeen == net.filterVersion && widthSeen == width && onSeen == on) return;
 	chatSeen = net.chatVersion;
 	filterSeen = net.filterVersion;
@@ -517,7 +534,7 @@ static void updateSplit(int width) {
 	onSeen = on;
 	splitCount = 0;
 	long first = net.chatVersion > NET_CHAT_LINES ? net.chatVersion - NET_CHAT_LINES : 0;
-	for (long i = net.chatVersion - 1; on && i >= first && splitCount < SPLIT_ROWS; i--) {
+	for (long i = net.chatVersion - 1; (on & 1) && i >= first && splitCount < SPLIT_ROWS; i--) {
 		const NetChat* line = &net.chat[i % NET_CHAT_LINES];
 		char plain[NET_CHAT_TEXT], text[NET_CHAT_TEXT + 32], parts[3][NET_CHAT_TEXT + 32];
 		u8 r, g, b;
@@ -547,10 +564,10 @@ static void putSplit(int bottom, int width) {
 	for (int i = 0; i < splitCount; i++) {
 		int before = overlayVerts, top = bottom - (i + 1) * rowHeight;
 		overlaySolid = 130;
-		putBlock(2, top, font_width(&smallFont, splitRows[i].text) + 4, rowHeight, 1, 1, 1, width);
+		putBlock(footLeft() - 2, top, font_width(&smallFont, splitRows[i].text) + 4, rowHeight, 1, 1, 1, width);
 		overlaySolid = 255;
 		overlayMost = room;
-		putGlyphs(&smallFont, splitRows[i].text, 4, top, 0, 255, 255, width);
+		putGlyphs(&smallFont, splitRows[i].text, footLeft(), top, 0, 255, 255, width);
 		overlayMost = OVERLAY_VERTS;
 		if (overlayVerts + 6 > room) { // it did not fit, and half a line is worse than none
 			overlayVerts = before;
@@ -657,6 +674,19 @@ static int putDialogHint(int bottom, int width) {
 	return high + HINT_TAB_H + 3;
 }
 
+// ---- swapping the screens from the game ----
+
+static bool swapAt(int x, int y) {
+	return swapSpot.shown && x >= swapSpot.x - GAME_SWAP_AROUND && x < swapSpot.x + GAME_SWAP_W + GAME_SWAP_AROUND && y >= swapSpot.y - GAME_SWAP_AROUND && y < swapSpot.y + GAME_SWAP_H + GAME_SWAP_AROUND;
+}
+
+static bool swapPress(int x, int y) {
+	if (!swapAt(x, y)) return false;
+	swapScreens();
+	swapSpot.shown = false; // until it is drawn on the other screen
+	return true;
+}
+
 // ---- the rules a new player has to agree to ----
 
 // After Tutorial Island the server opens its rules and holds the player there until "::confirmrules" and a number are
@@ -742,6 +772,12 @@ static void updateTip(void) {
 	if (rulesAt((int)cursorX, (int)cursorY, 400)) {
 		MenuEntry* e = &tip.entry;
 		snprintf(e->label, sizeof(e->label), "Chat");
+		e->nameAt = e->levelAt = 0;
+		e->nameRgb = 0xFFFFFF;
+		tip.more = 0;
+	} else if (swapAt((int)cursorX, (int)cursorY)) {
+		MenuEntry* e = &tip.entry;
+		snprintf(e->label, sizeof(e->label), "Swap screens");
 		e->nameAt = e->levelAt = 0;
 		e->nameRgb = 0xFFFFFF;
 		tip.more = 0;
@@ -842,14 +878,15 @@ static void drawTextOverlay(void) {
 		char text[48];
 		snprintf(text, sizeof(text), "System update in: %d:%02d", restart / 60, restart % 60);
 		rowsEnd -= rowHeight;
-		putText(&smallFont, text, 4, rowsEnd, 255, 255, 0, width);
+		putText(&smallFont, text, footLeft(), rowsEnd, 255, 255, 0, width);
 	}
 	for (int i = 0; i < overlayRowCount; i++) {
 		const OverlayRow* row = &overlayRows[i];
-		putText(&smallFont, row->text, 4, rowsEnd - (overlayRowCount - i) * rowHeight, row->r, row->g, row->b, width);
+		putText(&smallFont, row->text, footLeft(), rowsEnd - (overlayRowCount - i) * rowHeight, row->r, row->g, row->b, width);
 	}
 	updateSplit(width);
 	putSplit(rowsEnd - overlayRowCount * rowHeight - 2, width);
+	putSwapButton(width);
 	putRulesButton(width);
 	overlayMost = OVERLAY_VERTS;
 	menuVerts = 0;

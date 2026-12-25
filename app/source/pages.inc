@@ -24,7 +24,7 @@ static const PageType PAGE_TYPES[] = {
 	[PAGE_HOUSE - PAGE_QUICK] = {updateSettings, drawSettings, NULL, pressSettings, NULL, NULL, NULL, NULL},
 	[PAGE_STATS - PAGE_QUICK] = {updateStats, drawBonuses, statsTotal, pressBonuses, pressStatsCell, openStatsMenu, runStats, NULL},
 	[PAGE_DEATH - PAGE_QUICK] = {updateDeath, drawDeath, deathTotal, NULL, pressDeathCell, NULL, NULL, NULL},
-	[PAGE_CONTROLS - PAGE_QUICK] = {updateReport, drawControls, controlsTotal, NULL, NULL, NULL, NULL, closeControls},
+	[PAGE_CONTROLS - PAGE_QUICK] = {updateReport, drawControls, controlsTotal, NULL, pressControlsCell, NULL, NULL, closeControls},
 };
 
 static const PageType* pageType(void) {

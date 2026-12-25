@@ -9,6 +9,12 @@ typedef struct {
 
 // The newest comes first. Older ones are left out once there is no more room.
 static const UpdateEntry UPDATES[] = {
+	{"1.1-beta: Updates and controls.",
+		{"The app now updates itself when a new version is released.",
+		 "There is a Swap button on the game screen, and ZR and ZL work as left and right click.",
+		 "The Controls page is now on the Settings tab, with button layouts and other options to choose from.",
+		 "Fixed: presses in a shop reached the inventory behind it."},
+		NULL},
 	{"1.0-beta: Initial release.",
 		{"I hope you enjoy playing 2009scape on your 3DS device! As this is the first build of the 3DS client, your feedback is greatly "
 		 "appreciated! Please post any issues you encounter to the github page so that they can be fixed promptly!"},

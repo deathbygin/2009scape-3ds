@@ -47,7 +47,7 @@ static bool quitInput(u32 down, touchPosition touch, bool* used) {
 		bagPressSlot = -1;
 		return false;
 	}
-	if (down & KEY_A) return true;
+	if (down & (KEY_A | KEY_ZR)) return true;
 	if (down & (KEY_B | KEY_START)) quitClose();
 	else if ((down & KEY_TOUCH) && touch.py >= QUIT_BUTTON_Y && touch.py < QUIT_BUTTON_Y + QUIT_BUTTON_H) {
 		if (touch.px >= QUIT_YES_X && touch.px < QUIT_YES_X + QUIT_BUTTON_W) return true;

@@ -70,7 +70,7 @@ static void putOrbs(int width) {
 	int left = width - ORB_W - 3, top = 3;
 	orbsDrawn = 0;
 	for (int i = 0; i < 2; i++) {
-		if (!net_interface_is_open(&net, SCREENS[i])) continue;
+		if (!net_interface_is_open(&net, SCREENS[i]) || prefs[i ? PREF_NO_PRAYER : PREF_NO_HEALTH]) continue;
 		if (!orbSprites[i].runs) makeRuns(PICTURES[i], 0, &orbSprites[i]);
 		int percent = orbPercent(SKILLS[i]), full = percent < 0 ? 0 : percent > 100 ? 100 : percent;
 		u32 rgb = orbColour(percent);
@@ -92,4 +92,35 @@ static void putOrbs(int width) {
 		top += ORB_H + ORB_GAP;
 		orbsDrawn++;
 	}
+}
+
+// Above whatever the server or a hint has in that corner.
+static void putSwapButton(int width) {
+	swapSpot.shown = swapWanted();
+	if (!swapSpot.shown) return;
+	int left = prefs[PREF_LEFTPAW] ? 3 : width - GAME_SWAP_W - 3, bottom = SCREEN_H - 3;
+	if (hintTab.shown && hintTab.open && hintTab.boxX < left + GAME_SWAP_W + 2 && hintTab.boxX + hintTab.boxW > left - 2) bottom = hintTab.boxY - 3;
+	for (int i = 0; overlayPicture && i < overlayPartCount; i++) {
+		const OverlayPart* p = &overlayParts[i];
+		if (p->w > 300 || p->h > 90 || p->x >= left + GAME_SWAP_W || p->x + p->w <= left || p->y >= bottom || p->y + p->h <= bottom - GAME_SWAP_H || p->y - 3 < SCREEN_H / 2) continue;
+		bottom = p->y - 3;
+		i = -1;
+	}
+	int top = bottom - GAME_SWAP_H, x = left + 9, y = top + 5;
+	bool over = !gameOnBottom && swapAt((int)cursorX, (int)cursorY);
+	swapSpot.x = left;
+	swapSpot.y = top;
+	overlaySolid = over ? 190 : 90;
+	putBlock(left + 1, top, GAME_SWAP_W - 2, GAME_SWAP_H, 30, 25, 18, width);
+	putBlock(left, top + 1, 1, GAME_SWAP_H - 2, 30, 25, 18, width);
+	putBlock(left + GAME_SWAP_W - 1, top + 1, 1, GAME_SWAP_H - 2, 30, 25, 18, width);
+	overlaySolid = over ? 255 : 150;
+	// One arrow up and one down.
+	for (int i = 0; i < 4; i++) {
+		putBlock(x - i, y + i, 2 * i + 1, 1, 255, 235, 190, width);
+		putBlock(x + 11 - i, y + 11 - i, 2 * i + 1, 1, 255, 235, 190, width);
+	}
+	putBlock(x - 1, y + 4, 3, 8, 255, 235, 190, width);
+	putBlock(x + 10, y, 3, 8, 255, 235, 190, width);
+	overlaySolid = 255;
 }

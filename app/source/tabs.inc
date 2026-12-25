@@ -461,7 +461,7 @@ static void combatPlace(int index, int width, int* x, int* y, int* w) {
 }
 
 static int combatButtonAt(int px, int py, int width) {
-	if (panelTab != TAB_COMBAT || !mapVisible() || dialogActive() || journalActive()) return -1;
+	if (panelTab != TAB_COMBAT || !tabInFront()) return -1;
 	for (int i = 0; i < combatButtonCount; i++) {
 		int x, y, w;
 		combatPlace(i, width, &x, &y, &w);

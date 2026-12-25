@@ -33,7 +33,8 @@ include $(DEVKITARM)/3ds_rules
 #---------------------------------------------------------------------------------
 TARGET		:=	rs3ds_client
 APP_TITLE	:=	2009scape 3DS
-APP_DESCRIPTION	:=	Version 1.0-beta
+APP_VERSION	:=	$(shell sed -n 's/^.define APP_VERSION "\(.*\)"/\1/p' $(TOPDIR)/source/version.h)
+APP_DESCRIPTION	:=	Version $(APP_VERSION)
 APP_AUTHOR	:=	deathbygin
 BUILD		:=	build
 SOURCES		:=	source ../core
@@ -198,6 +199,8 @@ else
 # main targets
 #---------------------------------------------------------------------------------
 $(OUTPUT).3dsx	:	$(OUTPUT).elf $(_3DSXDEPS)
+
+$(OUTPUT).smdh	:	$(TOPDIR)/source/version.h
 
 $(OFILES_SOURCES) : $(HFILES)
 

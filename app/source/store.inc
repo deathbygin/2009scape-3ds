@@ -567,6 +567,14 @@ static bool openPageMenu(int x, int y, int width) {
 	return true;
 }
 
+// The same for the cursor, which has no list to hold on. False only if no page is open.
+static bool pageCursorMenu(int x, int y, int width) {
+	if (!pageActive()) return false;
+	int top, bottom, total;
+	if (activeList(&top, &bottom, &total) && y >= top && y < bottom && x < width - SCROLL_W) openPageMenu(x, y, width);
+	return true;
+}
+
 static bool runPage(const void* entry) {
 	const MenuEntry* e = entry;
 	if (e->kind != ENTRY_PAGE) return false;

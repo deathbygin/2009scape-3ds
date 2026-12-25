@@ -95,7 +95,7 @@ static void bagCell(int slot, int width, int* x, int* y) {
 }
 
 static int bagSlotAt(int px, int py, int width) {
-	if (panelTab != TAB_BAG || !mapVisible() || dialogActive() || tabEmpty(TAB_BAG)) return -1;
+	if (panelTab != TAB_BAG || !tabInFront() || tabEmpty(TAB_BAG)) return -1;
 	for (int slot = 0; slot < BAG_SLOTS; slot++) {
 		int x, y;
 		bagCell(slot, width, &x, &y);

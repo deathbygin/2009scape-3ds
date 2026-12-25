@@ -267,6 +267,7 @@ static void drawPage(u8* fb, int width);
 static bool pressPage(int x, int y, int width);
 static void pressPageCell(int x, int y, int width);
 static bool openPageMenu(int x, int y, int width);
+static bool pageCursorMenu(int x, int y, int width);
 static bool runPage(const void* entry);
 static int* pageList(int* top, int* bottom, int* total);
 static void updateStore(void);
@@ -305,6 +306,7 @@ static void updateScreens(void);
 static void updateOverlays(double frameMs);
 static void updateOrbs(void);
 static void putOrbs(int width);
+static void putSwapButton(int width);
 static void drawOverlayPicture(void);
 static void putOverlays(int width, double cycles, int* at);
 static void drawOverlayPart(int from, int to);
@@ -856,6 +858,7 @@ static void frameTick(double frameMs, bool* sceneReady) {
 	cursorFollow();
 }
 
+#include "version.h"
 #include "login.inc"
 #include "updatelog.inc"
 #include "guide.inc"
@@ -879,8 +882,9 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "lowmem.inc"
 #include "loading.inc"
 #include "getfiles.inc"
+#include "update.inc"
 
-int main(void) {
+int main(int argc, char** argv) {
 	clockBegin();
 #ifndef RS3DS_NO_L2
 	osSetSpeedupEnable(true);
@@ -902,6 +906,13 @@ int main(void) {
 	lampsInit();
 
 	prefsLoad();
+	if (updatePage(argc, argv)) {
+		irrstExit();
+		C3D_Fini();
+		gfxExit();
+		updateStart();
+		return 0;
+	}
 	world_step_hook = loadingOpened;
 	int opened = world_open(&world, "sdmc:/3ds/rs3ds/cache", "sdmc:/3ds/rs3ds/xteas.json", brightnessPower(prefs[PREF_BRIGHTNESS]));
 	bool left = false;

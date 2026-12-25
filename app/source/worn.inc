@@ -46,7 +46,7 @@ static void wornCell(const WornPlace* p, int width, int* x, int* y) {
 }
 
 static int wornSlotAt(int px, int py, int width) {
-	if (panelTab != TAB_WORN || !mapVisible() || dialogActive() || tabEmpty(TAB_WORN)) return -1;
+	if (panelTab != TAB_WORN || !tabInFront() || tabEmpty(TAB_WORN)) return -1;
 	for (int i = 0; i < WORN_PLACE_COUNT; i++) {
 		int x, y;
 		wornCell(&WORN_PLACES[i], width, &x, &y);

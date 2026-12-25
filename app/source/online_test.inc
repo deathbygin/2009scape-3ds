@@ -1985,11 +1985,103 @@ static bool diaryFocusTest(void) {
 	return swapped && opened == 6 && back;
 }
 
+// What the tab behind a page answers to, counted over the whole panel. While a page covers it, that must be nothing.
+static int tabSpotsFound(int tab, int width) {
+	int before = panelTab, found = 0;
+	panelTab = tab;
+	for (int y = 0; y < SCREEN_H; y += 4)
+		for (int x = 0; x < width; x += 4)
+			if (bagSlotAt(x, y, width) >= 0 || wornSlotAt(x, y, width) >= 0 || statsPlaceAt(x, y, width) >= 0 || combatButtonAt(x, y, width) >= 0 || summonButtonAt(x, y, width) >= 0) found++;
+	panelTab = before;
+	return found;
+}
+
+static int tabSpotsAll(int width, int* tabs) {
+	static const int TABS[] = {TAB_BAG, TAB_WORN, TAB_STATS, TAB_COMBAT};
+	int all = 0;
+	*tabs = 0;
+	for (int i = 0; i < 4; i++) {
+		int found = tabSpotsFound(TABS[i], width);
+		all += found;
+		if (found) (*tabs)++;
+	}
+	return all;
+}
+
+// A slot of the page lying over a filled slot of the bag tab, which is where a press could go through.
+static int pageSlotOverBag(int item, int width) {
+	const NetInv* inv = pageInventory();
+	for (int i = 0; inv && i < inv->count; i++) {
+		int px, py;
+		if (inv->items[i] != item) continue;
+		pageCell(i, width, &px, &py);
+		px += 20;
+		py += 18;
+		for (int slot = 0; slot < BAG_SLOTS; slot++) {
+			int x, y;
+			bagCell(slot, width, &x, &y);
+			if (bagItemAt(slot) >= 0 && px >= x && py >= y && px < x + BAG_CELL_W && py < y + BAG_CELL_H) return i;
+		}
+	}
+	return -1;
+}
+
+static void cursorPress(u32 key, int x, int y) {
+	cursorX = (float)x;
+	cursorY = (float)y;
+	handleInput(key, key, NO_TOUCH, NO_PAD);
+	frameTick(16.7, testScene);
+	handleInput(0, 0, NO_TOUCH, NO_PAD);
+	frameTick(16.7, testScene);
+}
+
+// Sells with the bag tab behind the shop, by stylus or by cursor: the first option by a press, then one from the menu.
+static bool shopOverBagTest(bool cursor) {
+	const int LOGS = 1511, width = cursor ? 400 : 320;
+	pageScroll = 0;
+	int slot = pageSlotOverBag(LOGS, width), x, y;
+	if (slot < 0) {
+		fprintf(testOut, "shop over bag cursor=%d: no slot\n", cursor);
+		return false;
+	}
+	pageCell(slot, width, &x, &y);
+	x += 20;
+	y += 18;
+	long sent = net.buttonsSent, messages = net.messages;
+	if (cursor) cursorPress(KEY_A, x, y);
+	else tap(x, y);
+	gameFrames(1000);
+	bool valued = net.buttonsSent == sent + 1 && net.messages > messages && strstr(net.lastMessage, "shop will buy");
+	fprintf(testOut, "shop over bag cursor=%d slot=%d valued=%d last='%.60s'\n", cursor, slot, valued, net.lastMessage);
+	if (menuOpen) closeMenu();
+	cancelUse();
+	if (cursor) cursorPress(KEY_Y, x, y);
+	else holdFor(x, y, BAG_HOLD_MS + 300, 0);
+	gameFrames(200);
+	int logs = bagCount(LOGS), coins = bagCount(995), pick = -1;
+	bool page = menuOpen && menuEntries[0].kind == ENTRY_PAGE;
+	for (int i = 0; menuOpen && i < menuCount; i++) if (strncmp(menuEntries[i].label, "Sell 1 ", 7) == 0) pick = i;
+	fprintf(testOut, "shop over bag cursor=%d menu=%d page=%d first='%s'\n", cursor, menuOpen, page, menuOpen ? menuEntries[0].label : "");
+	panelDirty = true;
+	gameFrames(1200);
+	capture(cursor ? GFX_TOP : GFX_BOTTOM, cursor ? AUTOTEST_DIR "autotest_shop_over_wide.bmp" : AUTOTEST_DIR "autotest_shop_over.bmp");
+	if (pick >= 0) tapMenuRow(pick);
+	else if (menuOpen) closeMenu();
+	gameFrames(1500);
+	bool sold = pick >= 0 && bagCount(LOGS) == logs - 1 && bagCount(995) > coins;
+	fprintf(testOut, "shop over bag cursor=%d sold=%d logs=%d->%d coins=%d->%d\n", cursor, sold, logs, bagCount(LOGS), coins, bagCount(995));
+	return valued && page && sold;
+}
+
 // Trades with a shopkeeper: value, buy and sell, each a single press.
 static bool shopFocusTest(void) {
 	net_command(&net, "tele 3212 3246 0");
 	gameFrames(9000);
+	net_command(&net, "empty");
+	gameFrames(800);
 	net_command(&net, "item 995 2000");
+	gameFrames(1000);
+	net_command(&net, "item 1511 20");
 	gameFrames(1000);
 	int option = -1, index = -1;
 	for (int i = 0; i < net.npcCount && index < 0; i++) {
@@ -2031,9 +2123,26 @@ static bool shopFocusTest(void) {
 	gameFrames(1500);
 	sold = sold && bagCount(item) == before;
 	fprintf(testOut, "shop sold=%d coins_now=%d last='%.60s'\n", sold, bagCount(995), net.lastMessage);
+	int tab = panelTab, tabs, tabsAfter;
+	panelTab = TAB_BAG;
+	panelDirty = true;
+	bool stylus = shopOverBagTest(false);
+	handleInput(KEY_SELECT, KEY_SELECT, NO_TOUCH, NO_PAD);
+	gameFrames(500);
+	bool cursor = shopOverBagTest(true);
+	handleInput(KEY_SELECT, KEY_SELECT, NO_TOUCH, NO_PAD);
+	gameFrames(500);
+	int covered = tabSpotsAll(320, &tabs) + tabSpotsAll(400, &tabs);
 	tap(320 - 20, 8);
 	for (int t = 0; t < 30 && pageActive(); t++) gameFrames(100);
-	return valued && bought && sold && !pageActive();
+	bool closed = !pageActive();
+	int open = tabSpotsAll(320, &tabsAfter);
+	tapSlot(findInBag(1511)); // with the shop gone the tab must answer again
+	bool bagBack = usingSlot >= 0 || menuOpen;
+	cancelUse();
+	panelTab = tab;
+	fprintf(testOut, "shop over tabs stylus=%d cursor=%d covered_spots=%d open_spots=%d open_tabs=%d bag_back=%d\n", stylus, cursor, covered, open, tabsAfter, bagBack);
+	return valued && bought && sold && closed && stylus && cursor && covered == 0 && tabsAfter >= 3 && bagBack; // the fighting tab has nothing to press until it is first shown
 }
 
 // Starts a fight and waits for a splat to land, then checks it goes away on time.
@@ -4548,6 +4657,7 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "shadow") == 0) ok = shadowTest();
 	if (strcmp(testFocus, "pad") == 0) ok = padTest();
 	if (strcmp(testFocus, "box") == 0) ok = boxTest();
+	if (strcmp(testFocus, "paws") == 0) ok = pawsTest();
 	if (strcmp(testFocus, "prospect") == 0) ok = prospectTest();
 	if (strcmp(testFocus, "style") == 0) ok = styleTest();
 	if (strcmp(testFocus, "rules") == 0) ok = rulesTest();
@@ -4668,6 +4778,7 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "reconnect") == 0) ok = reconnectFocusTest();
 	if (strcmp(testFocus, "effects") == 0) ok = effectsFocusTest();
 	if (strcmp(testFocus, "hits") == 0) ok = hitsFocusTest();
+	if (strcmp(testFocus, "shop") == 0) ok = shopFocusTest();
 	if (strcmp(testFocus, "store") == 0) {
 		bool bank = bankFocusTest();
 		bool shop = shopFocusTest();

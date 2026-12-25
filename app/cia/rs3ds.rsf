@@ -110,7 +110,7 @@ AccessControlInfo:
     - $hostio0
     - $hostio1
     - ac:u
-    - boss:U
+    - am:net
     - cam:u
     - cecd:u
     - cfg:u

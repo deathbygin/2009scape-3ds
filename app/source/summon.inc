@@ -100,7 +100,7 @@ static void summonPlace(const SummonButton* buttons, int index, int width, int* 
 }
 
 static int summonButtonAt(int px, int py, int width) {
-	if (panelTab != TAB_SUMMONING || !summonOpen() || !mapVisible() || dialogActive() || journalActive()) return -1;
+	if (panelTab != TAB_SUMMONING || !summonOpen() || !tabInFront()) return -1;
 	SummonButton buttons[SUMMON_BUTTONS];
 	int count = summonButtons(buttons);
 	for (int i = 0; i < count; i++) {

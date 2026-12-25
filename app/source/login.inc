@@ -248,7 +248,7 @@ static void loginDrawBottom(void) {
 		drawLoginButton(fb, "Log In", LOGIN_BUTTON_X);
 		drawLoginButton(fb, "Exit", EXIT_BUTTON_X);
 		}
-		drawCentred(fb, 320, &smallFont, "Unofficial 3DS Client - 1.0-beta", 160, 226, 255, 255, 255);
+		drawCentred(fb, 320, &smallFont, "Unofficial 3DS Client - " APP_VERSION, 160, 226, 255, 255, 255);
 		GSPGPU_FlushDataCache(fb, 320 * SCREEN_H * 3);
 		gfxScreenSwapBuffers(GFX_BOTTOM, false);
 		gspWaitForVBlank();

@@ -59,7 +59,7 @@ static void statsCell(int place, int width, int* x, int* y) {
 }
 
 static int statsPlaceAt(int px, int py, int width) {
-	if (panelTab != TAB_STATS || !mapVisible() || dialogActive()) return -1;
+	if (panelTab != TAB_STATS || !tabInFront()) return -1;
 	for (int i = 0; i < SKILL_COUNT; i++) {
 		int x, y;
 		statsCell(i, width, &x, &y);

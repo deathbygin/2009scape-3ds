@@ -14,7 +14,7 @@ An unofficial 2009scape client for the New Nintendo 3DS
 
 2009scape 3DS is a native client for 2009scape, written in C for the New Nintendo 3DS. It connects to the live 2009scape server, so you can play on your existing account or make a new one from the login screen. It does **NOT** connect to official RuneScape or OSRS servers. In theory, it should support any vanilla 530-based server with little modification. The game will **only run on a NEW Nintendo 3DS**.
 
-The game runs on one screen and the menus on the other. Press Select at any time to swap them: play on the top screen with the cursor, or on the bottom screen with the stylus.
+The game runs on one screen and the menus on the other. Press Select, or a Swap button on either screen, at any time to swap them: play on the top screen with the cursor, or on the bottom screen with the stylus.
 
 <table align="center">
   <tr>
@@ -41,6 +41,8 @@ You need a New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The 
 
 The first start takes longer than usual while the game prepares its textures.
 
+When a newer version is on the Releases page, the app offers to download and install it as it starts. It updates whichever kind you have, the .cia or the .3dsx, and you can skip it. Version 1.0-beta cannot do this yet, so update that one by hand.
+
 To install straight from the console, open FBI, choose Remote Install, then Scan QR Code, and point the camera at this:
 
 <p align="center">
@@ -54,16 +56,22 @@ To install straight from the console, open FBI, choose Remote Install, then Scan
 | Select | Swap the game and the menus between the screens |
 | Start | Quit, after asking first |
 | Circle Pad | Move the cursor on the top screen |
-| Tap, or A | Do the first available action, such as walk, talk or use |
-| Hold, or Y | Show every available action |
-| Drag, or hold A | Move an item in the inventory |
+| Tap, A or ZR | Click: do the first available action, such as walk, talk or use |
+| Hold, Y or ZL | Right click: show every available action |
+| Drag, or hold A | Click and drag: move an item in the inventory |
 | B | Stop using an item or casting a spell |
-| L and R | Zoom out and in |
+| L and R | Zoom out and in, or go through the tabs if you turn that on |
 | D-pad up and down | Zoom in and out, or scroll a page |
 | D-pad left and right | Turn the camera, or turn the pages of a book |
 | C-stick | Turn and tilt the camera |
 
-The stylus controls the bottom screen and the cursor controls the top screen, whichever way round the game and menus are. This list is also in the game, under the Controls button on the Map tab.
+The stylus controls the bottom screen and the cursor controls the top screen, whichever way round the game and menus are.
+
+The Controls button on the Settings tab shows all of this in the game. There you can also:
+
+- choose where Swap and Chat are: Rightpaw (the default) has Swap on the right, and Leftpaw has it on the left
+- hide the Swap button, health or prayer on the game screen
+- turn on L/R Tab Switching
 
 ## Feedback
 
