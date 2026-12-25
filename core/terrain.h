@@ -76,6 +76,8 @@ typedef struct {
 	Seabed* seabed; // NULL if there is none. terrain_scene_free drops it
 	MapLights* lights; // the same
 	int originX, originY; // world tile at scene position 0,0
+	uint8_t blank[SCENE_LEVELS][105][105]; // set where there is no land, which is shaded from the start
+	const uint16_t* only; // when set, a bit for each 8x8-tile sector to build tiles for, a row for each from the south
 } TerrainScene;
 
 int terrain_load_types(Js5Cache* cache, TerrainTypes* types);
@@ -90,6 +92,7 @@ int32_t terrain_overlay_colour(const TerrainTypes* types, const uint32_t* palett
 
 void terrain_scene_init(TerrainScene* scene, int originX, int originY);
 void terrain_scene_free(TerrainScene* scene);
+void terrain_drop_tiles(TerrainScene* scene); // and the shadows, so that some can be built again
 
 // Reads one 64x64 map file placed at local position localX, localY. Returns 0 on success.
 int terrain_read_region(TerrainScene* scene, const uint8_t* data, size_t size, int localX, int localY);

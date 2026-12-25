@@ -30,7 +30,32 @@ typedef struct SceneBase {
 	int32_t* triangleBones; // of what is animated, for its transparency
 } SceneBase;
 
-enum { ENTITY_LIT = 1, ENTITY_RAW = 2, ENTITY_DYNAMIC = 3 };
+enum { ENTITY_LIT = 1, ENTITY_RAW = 2, ENTITY_DYNAMIC = 3, ENTITY_FAR = 4 }; // far ones are placed but have no geometry
+
+// The 8x8-tile sectors to make geometry for. Everything else about the scene stays whole: the ground, the minimap,
+// roofs, sounds and variants. All of it is made when on is 0.
+#define SCENE_SECTORS 13
+#define SCENE_WINDOW_MARGIN 3 // tiles round one whose objects are made too, since light is shared between neighbours
+typedef struct {
+	int on;
+	int more; // only the geometry is wanted, because the rest is there from an earlier build
+	uint16_t rows[SCENE_SECTORS]; // a bit for each sector from west to east, southernmost row first
+} SceneWindow;
+
+static inline int window_has(const SceneWindow* w, int sectorX, int sectorY) {
+	return sectorX >= 0 && sectorY >= 0 && sectorX < SCENE_SECTORS && sectorY < SCENE_SECTORS && (w->rows[sectorY] >> sectorX & 1);
+}
+
+// Every object the map files place, in their order, so that more of a scene can be made without reading them again.
+typedef struct {
+	uint16_t id;
+	uint8_t shape, orientation, plane, x, y;
+} PlacedLoc;
+
+typedef struct {
+	PlacedLoc* locs;
+	int count, room, failed;
+} PlacedList;
 
 typedef struct {
 	SceneBase* base;
@@ -139,6 +164,8 @@ typedef struct {
 	SceneState* states; // the objects with variants. scene_free drops these
 	int stateCount, stateRoom;
 	const int32_t* varps; // the server's variables, which choose the variants. All 0 when NULL
+	SceneWindow window;
+	PlacedList* record; // when set, what is placed is added to it
 	int keepBones; // set when an object is about to be animated that does not move by itself
 	struct SceneSunk* sunk; // the objects under water, NULL if there are none. scene_free drops them
 	const volatile int* cancel; // when set and nonzero, building stops early and the scene is only good for freeing
@@ -146,6 +173,7 @@ typedef struct {
 
 void scene_init(Scene* s, Js5Cache* cache, const TerrainTypes* types, int originX, int originY);
 void scene_free(Scene* s);
+void scene_free_objects(Scene* s); // all but the terrain, after which more can be built on it
 
 // Adds one placement, as SceneGraph.addLoc does. Terrain must already be read.
 void scene_add_loc(Scene* s, const LocPlacement* p);

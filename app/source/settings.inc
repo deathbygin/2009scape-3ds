@@ -24,7 +24,11 @@ typedef struct {
 
 static const SettingRow GRAPHICS_ROWS[] = {
 	{"Brightness", {"1", "2", "3", "4"}},
+#ifdef OLD3DS
+	{"View distance", {"12", "15", "18", "20"}},
+#else
 	{"View distance", {"15", "20", "25", "28"}},
+#endif
 	{"Floors shown", {"Yours", "All"}},
 	{"Remove roofs", {"Always", "Selective"}},
 	{"Ground decor", {"Off", "On"}},
