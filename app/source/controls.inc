@@ -19,14 +19,9 @@ static const struct {
 	{"B", "Stops using an item or casting a spell"},
 	{"The view", NULL},
 	{"L / R", "Zoom out and in"},
-#ifdef OLD3DS
-	{"D-pad up/down", "Tilt the view"},
-	{"D-pad left/right", "Turn the view"},
-#else
 	{"D-pad up/down", "Zoom in and out"},
 	{"D-pad left/right", "Turn the view"},
 	{"C-stick", "Turn and tilt the view"},
-#endif
 	{"Compass", "Press it on the Map tab to face north"},
 	{"Option box", NULL},
 	{"D-pad, A", "Choose a line"},

@@ -17,10 +17,15 @@
 !/app/cia/build.sh
 !/app/cia/make_art.py
 !/app/cia/rs3ds.rsf
-!/app/cia/build_old.sh
-!/app/cia/rs3ds_old.rsf
 
 /core/*
 !/core/*.c
 !/core/*.h
 !/core/*.inc
+
+!/old3ds/
+/old3ds/*
+!/old3ds/build.sh
+!/old3ds/source/
+!/old3ds/core/
+!/old3ds/cia/

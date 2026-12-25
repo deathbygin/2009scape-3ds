@@ -4,9 +4,7 @@
 
 #include "scene.h"
 
-#ifndef MESH_MAX_CHUNKS // an Old 3DS holds only part of a map
 #define MESH_MAX_CHUNKS 320
-#endif
 #define MESH_VERTEX_SIZE 12
 #define MESH_SECTOR_GRID 13
 
@@ -58,13 +56,7 @@ typedef struct {
 	uint16_t id;
 } MeshObject;
 
-#ifndef MESH_MAX_OBJECTS
 #define MESH_MAX_OBJECTS 60000
-#endif
-
-typedef struct {
-	size_t at, size;
-} MeshSpan;
 
 // Where each tile of each floor ends within a cell, in triangles from its start, so that floors above can be left out.
 // First the main part and then the ground decor, each by floor and then by tile: x and y odd are 2 and 1.
@@ -80,8 +72,6 @@ typedef struct {
 	long triangles, vertices;
 	MeshObject* objects;
 	uint32_t objectCount;
-	MeshSpan* spans; // what is taken of the pool, in order. When set, chunks go between, and mesh_build adds to it. Room for MESH_MAX_CHUNKS
-	uint32_t spanCount;
 } Mesh;
 
 // Fills mesh using pool, which must be GPU-accessible on the 3DS. Returns 0 on success.

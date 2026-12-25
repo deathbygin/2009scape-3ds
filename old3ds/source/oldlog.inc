@@ -1,11 +1,27 @@
-// Old 3DS only: writes what the memory and the time go to, so that one run on a console tells where it stands. Each line
+// Old 3DS only, and only when there is a file old3ds_log_on.txt beside the game's others, since writing to the card holds the
+// game up: writes what the memory and the time go to, so that one run on a console tells where it stands. Each line
 // is on the card before anything else happens, so the last one shows how far it came.
 
 #include <stdarg.h>
 
 #define OLD_LOG_FILE "sdmc:/3ds/rs3ds/old3ds_log.txt"
 #define OLD_LOG_BEFORE "sdmc:/3ds/rs3ds/old3ds_log_before.txt"
+#define OLD_LOG_SWITCH "sdmc:/3ds/rs3ds/old3ds_log_on.txt"
 #define OLD_LOG_EVERY_MS 10000
+
+static bool oldLogOn = false, oldLogHeld = false; // held while the self-test does its own counting
+
+static void oldLogBegin(void) {
+	struct stat there;
+	oldLogOn = stat(OLD_LOG_SWITCH, &there) == 0;
+}
+
+// What the map on screen was built with, and what the next is. What is off is not made at all, which spares the time and
+// memory, so turning something on builds a new map when the player next comes to another area.
+typedef struct { bool sea, shadows, decor; } MapDetail;
+static MapDetail mapDetail, jobDetail;
+static MapDetail detailWanted(void);
+static bool detailChanged(void);
 
 static int systemCoreShare = 0; // percent of the system's processor core that may be used
 static long oldLogLines = 0;
@@ -31,7 +47,7 @@ static void partEnd(int part, u64 since) {
 }
 
 static void oldLog(const char* format, ...) {
-	if (oldLogLines > 4000) return; // hours of play
+	if (!oldLogOn || oldLogLines > 4000) return; // hours of play
 	if (!oldLogLines) { // the last run's is kept beside it
 		remove(OLD_LOG_BEFORE);
 		rename(OLD_LOG_FILE, OLD_LOG_BEFORE);
@@ -48,6 +64,7 @@ static void oldLog(const char* format, ...) {
 }
 
 static void oldLogMemory(const char* where) {
+	if (!oldLogOn) return;
 	struct mallinfo info = mallinfo();
 	oldLog("%s: heap used=%lu KB, reached=%lu of %lu KB; linear free=%lu KB; vram free=%lu KB", where, (unsigned long)info.uordblks >> 10, (unsigned long)info.arena >> 10,
 		(unsigned long)__ctru_heap_size >> 10, (unsigned long)linearSpaceFree() >> 10, (unsigned long)vramSpaceFree() >> 10);

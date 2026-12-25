@@ -66,12 +66,10 @@ int world_build(World* w, Scene* scene, int tileX, int tileY, WorldClock clock, 
 }
 
 // The client leaves a few regions around the tutorial and fishing areas empty.
-int world_leaves_out(int zoneX, int zoneY) {
-	return ((zoneX / 8 == 48 || zoneX / 8 == 49) && zoneY / 8 == 48) || (zoneX / 8 == 48 && zoneY / 8 == 148);
-}
-
 static int region_blacklisted(int zoneX, int zoneY, int rx, int ry) {
-	return world_leaves_out(zoneX, zoneY) && (ry == 49 || ry == 149 || ry == 147 || rx == 50 || (rx == 49 && ry == 47));
+	int listed = (zoneX / 8 == 48 || zoneX / 8 == 49) && zoneY / 8 == 48;
+	if (zoneX / 8 == 48 && zoneY / 8 == 148) listed = 1;
+	return listed && (ry == 49 || ry == 149 || ry == 147 || rx == 50 || (rx == 49 && ry == 47));
 }
 
 // ---- scenes put together from pieces ----
@@ -324,37 +322,11 @@ static void build_regions(World* w, Scene* scene, int zoneX, int zoneY, const in
 	}
 }
 
-int world_build_more(World* w, Scene* scene, const PlacedList* placed, int zoneX, int zoneY, const int32_t (*pieces)[WORLD_ZONES][WORLD_ZONES]) {
-	scene->record = NULL;
-	scene->window.on = scene->window.more = 1;
-	terrain_drop_tiles(&scene->terrain);
-	for (int i = 0; i < placed->count && !w->cancel; i++) {
-		const PlacedLoc* l = &placed->locs[i];
-		LocPlacement p = {l->id, l->shape, l->orientation, l->plane, l->x, l->y};
-		scene_add_loc(scene, &p);
-	}
-	scene_drop_models(scene);
-	scene->terrain.only = scene->window.rows;
-	int rc = terrain_build(&scene->terrain, &w->types, w->palette, 0, 0, 1, 0);
-	scene->terrain.only = NULL;
-	if (rc != 0) return rc;
-	scene_merge(scene);
-	if (!w->cancel) read_sunk(w, scene, zoneX, zoneY, pieces);
-	if (w->cancel) return WORLD_CANCELLED;
-	scene_resolve_dynamic(scene);
-	scene_find_floors(scene);
-	scene_drop_sources(scene);
-	return 0;
-}
-
 int world_build_zone(World* w, Scene* scene, int zoneX, int zoneY, const int32_t (*keys)[4], int keyCount, const int32_t (*pieces)[WORLD_ZONES][WORLD_ZONES], WorldClock clock, WorldTiming* timing) {
 	long t0 = now(clock), t1 = t0;
 	scene_init(scene, &w->cache, &w->types, (zoneX - 6) * 8, (zoneY - 6) * 8);
 	scene->cancel = &w->cancel;
 	scene->varps = w->varps;
-	scene->window = w->window;
-	scene->record = w->record;
-	if (w->record) w->record->count = w->record->failed = 0;
 	scene->terrain.seabed = calloc(1, sizeof(Seabed)); // without it water is only its surface
 	scene->terrain.lights = malloc(sizeof(MapLights));
 	if (scene->terrain.lights) lights_init(scene->terrain.lights);

@@ -318,17 +318,6 @@ void terrain_scene_init(TerrainScene* scene, int originX, int originY) {
 	ensure_cos();
 }
 
-void terrain_drop_tiles(TerrainScene* scene) {
-	free(scene->plain);
-	free(scene->shaped);
-	scene->plain = NULL;
-	scene->shaped = NULL;
-	scene->plainCount = scene->plainCapacity = scene->shapedCount = scene->shapedCapacity = 0;
-	memset(scene->plainIndex, 0xFF, sizeof(scene->plainIndex));
-	memset(scene->shapedIndex, 0xFF, sizeof(scene->shapedIndex));
-	for (int l = 0; l < SCENE_LEVELS; l++) for (int x = 0; x < 105; x++) for (int y = 0; y < 105; y++) scene->shadow[l][x][y] = scene->blank[l][x][y] ? 127 : 0;
-}
-
 void terrain_scene_free(TerrainScene* scene) {
 	free(scene->plain);
 	free(scene->shaped);
@@ -455,7 +444,7 @@ static void clear_area(TerrainScene* s, int level, int x, int y, int n) {
 	int32_t (*below)[105] = level > 0 ? s->heights[level - 1] : NULL;
 	for (int i = x; i <= x + n; i++)
 		for (int j = y; j <= y + n; j++)
-			if (i >= 0 && i < SCENE_SIZE && j >= 0 && j < SCENE_SIZE) s->shadow[level][i][j] = 127, s->blank[level][i][j] = 1;
+			if (i >= 0 && i < SCENE_SIZE && j >= 0 && j < SCENE_SIZE) s->shadow[level][i][j] = 127;
 	for (int i = x; i < x + n; i++)
 		for (int j = y; j < y + n; j++)
 			if (i >= 0 && i < SCENE_SIZE && j >= 0 && j < SCENE_SIZE) h[i][j] = level <= 0 ? 0 : below[i][j];
@@ -748,7 +737,6 @@ int terrain_build(TerrainScene* s, const TerrainTypes* types, const uint32_t* pa
 		blend_underlay(s->underlay[level], types, colors);
 		for (int i = 1; i < 103; i++) {
 			for (int j = 1; j < 103; j++) {
-				if (s->only && !(s->only[j >> 3] >> (i >> 3) & 1)) continue;
 				if (!(allLevelsVisible || (s->flags[0][i][j] & 2) != 0 ||
 					((s->flags[level][i][j] & 0x10) == 0 && render_level(s, i, j, level) == centralPlane))) continue;
 				int under = s->underlay[level][i][j], over = s->overlay[level][i][j];

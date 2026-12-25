@@ -57,9 +57,6 @@ void shadow_triangles(ShadowBits* b, const uint8_t* vertices, const uint16_t* in
 // How high the ground at the foot of the map is, under the middle of an object.
 int shadow_ground(const int32_t (*heights)[105], int x, int y, int width, int length);
 
-// Everything in a mesh, added to a whole map, whose south-west corner is at left and low in the mesh's own units.
-void shadow_objects(ShadowBits* b, const Mesh* mesh, const int32_t (*heights)[105][105], int left, int low);
-
 // Everything in the mesh, and all floors, on a whole map.
 void shadow_whole(ShadowBits* b, const Mesh* mesh, const ShadowShapes shapes, const ShadowFloors floors, const int32_t (*heights)[105][105]);
 

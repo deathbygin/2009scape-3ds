@@ -71,11 +71,7 @@ static void brightnessUpdate(void) {
 	brightnessShown = prefs[PREF_BRIGHTNESS];
 	terrain_build_palette(world.palette, brightnessPower(brightnessShown));
 	for (u32 i = 0; i < mesh.chunkCount; i++) recolour(table, mesh.chunks[i].vertices + 8, mesh.chunks[i].vertexCount, MESH_VERTEX_SIZE, NULL);
-#ifdef OLD3DS
-	if (mesh.pool) GSPGPU_FlushDataCache(mesh.pool, meshReach());
-#else
 	if (mesh.pool) GSPGPU_FlushDataCache(mesh.pool, mesh.poolUsed);
-#endif
 	for (int i = 0; i < dynamicCount; i++) recolour(table, dynamicObjects[i].vertices + 8, dynamicObjects[i].vertexCount, MESH_VERTEX_SIZE, NULL);
 	GSPGPU_FlushDataCache(dynamicPool, (u32)dynamicUsed);
 	for (int k = 0; k < 2; k++) {

@@ -103,19 +103,6 @@ static void place_objects(Builder* b) {
 	}
 }
 
-// Takes the first place large enough between what is taken. Returns where in the pool, or -1.
-static long find_room(Mesh* m, size_t size) {
-	if (!m->spans) return m->poolUsed + size > m->poolSize ? -1 : (long)m->poolUsed;
-	size_t at = 0;
-	uint32_t i = 0;
-	for (; i < m->spanCount && m->spans[i].at - at < size; i++) at = m->spans[i].at + m->spans[i].size;
-	if ((i == m->spanCount && m->poolSize - at < size) || m->spanCount >= MESH_MAX_CHUNKS) return -1;
-	memmove(&m->spans[i + 1], &m->spans[i], sizeof(MeshSpan) * (m->spanCount - i));
-	m->spans[i] = (MeshSpan){at, size};
-	m->spanCount++;
-	return (long)at;
-}
-
 static int finish_chunk(Builder* b) {
 	Mesh* m = b->mesh;
 	MeshChunk* c = b->chunk;
@@ -139,20 +126,22 @@ static int finish_chunk(Builder* b) {
 	size_t a = (vertexBytes + 15) & ~(size_t)15;
 	size_t i = (total * 2 + 15) & ~(size_t)15, r = (runs * sizeof(MeshRun) + 15) & ~(size_t)15;
 	size_t g = ((b->groundCount + b->washCount) * 2 + 15) & ~(size_t)15;
-	long room = find_room(m, a + i + r + g);
-	if (room < 0) return -1;
-	c->vertices = m->pool + room;
+	if (m->poolUsed + a + i + r + g > m->poolSize) return -1;
+	c->vertices = m->pool + m->poolUsed;
 	memcpy(c->vertices, b->vertices, vertexBytes);
-	c->indices = (uint16_t*)(c->vertices + a);
+	m->poolUsed += a;
+	c->indices = (uint16_t*)(m->pool + m->poolUsed);
 	memcpy(c->indices, b->indices, (size_t)b->indexCount * 2);
-	c->runs = (MeshRun*)(c->vertices + a + i);
-	c->ground = (uint16_t*)(c->vertices + a + i + r);
+	m->poolUsed += i;
+	c->runs = (MeshRun*)(m->pool + m->poolUsed);
+	m->poolUsed += r;
+	c->ground = (uint16_t*)(m->pool + m->poolUsed);
 	c->groundCount = b->groundCount;
 	memcpy(c->ground, b->ground, (size_t)b->groundCount * 2);
 	c->wash = c->ground + b->groundCount;
 	c->washCount = b->washCount;
 	memcpy(c->wash, b->wash, (size_t)b->washCount * 2);
-	m->poolUsed += a + i + r + g;
+	m->poolUsed += g;
 	uint32_t at = b->indexCount;
 	for (uint32_t k = 0; k < b->segmentCount; k++) {
 		if (k == 0 || !same_run(&seg[k], &seg[k - 1])) c->runs[c->runCount++] = (MeshRun){.start = at, .cell = seg[k].cell, .part = seg[k].part, .count = 0, .texture = seg[k].texture};
@@ -707,11 +696,7 @@ void mesh_trim(Mesh* m, uint8_t* pool, int minX, int minY, int maxX, int maxY) {
 int mesh_build(Mesh* mesh, const Scene* scene, const uint32_t* palette, uint8_t* pool, size_t poolSize) {
 	MeshObject* objects = mesh->objects;
 	MeshParts* parts = mesh->parts;
-	MeshSpan* spans = mesh->spans;
-	uint32_t spanCount = mesh->spanCount;
 	memset(mesh, 0, sizeof(*mesh));
-	mesh->spans = spans;
-	mesh->spanCount = spanCount;
 	mesh->objects = objects ? objects : malloc(sizeof(MeshObject) * MESH_MAX_OBJECTS);
 	mesh->parts = parts ? parts : malloc(sizeof(MeshParts) * MESH_MAX_CHUNKS);
 	mesh->pool = pool;
@@ -729,8 +714,6 @@ int mesh_build(Mesh* mesh, const Scene* scene, const uint32_t* palette, uint8_t*
 	if (!b.vertices || !b.indices || !b.hash || !b.wash) goto done;
 	rc = -1;
 	for (int sector = 0; sector < MESH_SECTOR_GRID * MESH_SECTOR_GRID; sector++) {
-		const SceneWindow* w = &scene->window;
-		if (w->on && !window_has(w, sector % MESH_SECTOR_GRID, sector / MESH_SECTOR_GRID)) continue;
 		b.sector = sector;
 		if (scene->cancel && *scene->cancel) {
 			rc = -3;

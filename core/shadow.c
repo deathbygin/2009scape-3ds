@@ -75,19 +75,13 @@ void shadow_triangles(ShadowBits* b, const uint8_t* vertices, const uint16_t* in
 
 int shadowLight[2] = {213, 213};
 
-void shadow_objects(ShadowBits* b, const Mesh* m, const int32_t (*heights)[105][105], int left, int low) {
+void shadow_whole(ShadowBits* b, const Mesh* m, const ShadowShapes shapes, const ShadowFloors floors, const int32_t (*heights)[105][105]) {
+	shadow_clear(b);
 	for (uint32_t i = 0; i < m->objectCount; i++) {
 		const MeshObject* o = &m->objects[i];
 		const MeshChunk* c = &m->chunks[o->chunk];
-		int x = o->x - left / 128, y = o->y - low / 128; // where it is on the map
-		if (!o->casts || x < 0 || y < 0 || x >= SCENE_SIZE || y >= SCENE_SIZE) continue;
-		shadow_triangles(b, c->vertices, c->indices + o->start, o->count, shadow_ground(heights[0], x, y, o->width, o->length), left, low);
+		if (o->casts) shadow_triangles(b, c->vertices, c->indices + o->start, o->count, shadow_ground(heights[0], o->x, o->y, o->width, o->length), 0, 0);
 	}
-}
-
-void shadow_whole(ShadowBits* b, const Mesh* m, const ShadowShapes shapes, const ShadowFloors floors, const int32_t (*heights)[105][105]) {
-	shadow_clear(b);
-	shadow_objects(b, m, heights, 0, 0);
 	shadow_floors(b, shapes, floors, heights, 0, 0, SCENE_SIZE);
 }
 

@@ -8,12 +8,7 @@
 #define MAP_THREAD_STACK (64 * 1024)
 #define MAP_KEEP_MARGIN 14 // tiles kept past the view distance, for walking on while the new map is built
 #define MAP_ROOM_ALWAYS_ENOUGH (34u * 1024 * 1024) // the largest map in the game is 33.4 MB
-#ifdef OLD3DS
-#define MAP_HEAP_BUSY (__ctru_heap_size - 16u * 1024 * 1024) // the first build of an area takes up to 15 MB
-#define STREAM_HEAP_MORE (10u * 1024 * 1024) // and a few more squares up to 9
-#else
 #define MAP_HEAP_BUSY (17u * 1024 * 1024) // the builder needs up to 35 MB of the 56, holes included, so above this animations are dropped first
-#endif
 
 typedef struct {
 	Scene scene;
@@ -39,13 +34,6 @@ typedef struct {
 	long minimapMs, meshMs, totalMs, heapKb, heapTopKb;
 	int rc, core;
 	volatile int done;
-#ifdef OLD3DS
-	SceneWindow need, kept; // the squares to make, and those that stay from the map on screen, both as they are in the new area
-	bool more;              // the area stays the same
-	int shiftX, shiftY;     // how far the new area is from the old, in squares
-	PlacedList placed;      // the objects of the area
-	MeshSpan* spans;        // what is taken of the pool
-#endif
 } MapJob;
 
 static MapJob* mapJob = NULL;
@@ -85,17 +73,6 @@ static void shadowsBuild(const Mesh* m, const TerrainScene* t);
 static void shadowsListObjects(void);
 static void lampsInstall(MapLights* from);
 static bool airJump;
-
-#ifdef OLD3DS
-#include "oldlog.inc"
-static MovingSet movingMap, movingExtra;
-static bool movingDirty, menuOpen;
-static SceneState* statePlaces;
-static int statePlaceCount;
-static void forgetAnimations(bool wait);
-static void mapListChunks(void);
-static bool streamInit(void);
-#endif
 
 static volatile int gameWantsCache = 0, loaderWantsCache = 0, soundWantsCache = 0;
 static long cacheWaitMax = 0; // the longest the game has waited for another thread, in ms
@@ -148,9 +125,6 @@ static bool mapLoadInit(void) {
 	mapImage = calloc(MAP_TILES_PX * MAP_TILES_PX, sizeof(u16));
 	if (!mapJob || !pickList || !mapImage) return false;
 	mapJob->picks = malloc(sizeof(PickObject) * MAX_PICK_OBJECTS);
-#ifdef OLD3DS
-	if (!streamInit()) return false;
-#endif
 	return roofInit() && mapJob->picks;
 }
 
@@ -327,10 +301,6 @@ static void mapReport(const char* name, const char* how) {
 		name, mapJob->totalMs, t->readMs, t->locsMs, t->tilesMs, t->mergeMs, mapJob->minimapMs, mapJob->meshMs, t->objects, mesh.triangles, mesh.poolUsed / 1048576.0, mapJob->heapKb / 1024.0, mapJob->heapTopKb / 1024.0, how);
 }
 
-#ifdef OLD3DS
-#include "mapstream.inc"
-#endif
-
 static float groundHeight(int plane, float x, float y);
 
 // Builds a whole scene while everything waits, for the first map and for long teleports.
@@ -344,42 +314,25 @@ static bool loadZone(int zoneX, int zoneY, const int32_t (*keys)[4], int keyCoun
 	movingClear();
 	statesInstall(NULL, 0);
 	mapShiftX = mapShiftY = 0;
-	loadingStep = 0;
-	loadingMap = nothingYet;
-#ifdef OLD3DS
-	oldLogMemory("before building an area");
-	streamLoad(zoneX, zoneY, keys, keyCount, pieces, localX, localY);
-#else
 	mapJobSet(zoneX, zoneY, keys, keyCount, pieces);
 	mapJob->pool = meshPool;
 	mapJob->poolSize = meshPoolSize;
+	loadingStep = 0;
+	loadingMap = nothingYet;
 	mapJobRun(mapJob);
-#endif
 	loadingMap = false;
 	if (mapTestFail) mapJob->rc = -99;
 	mapTestFail = false;
 	if (mapJob->rc != 0) {
 		audioMakeRoom();
-#ifdef OLD3DS
-		oldLog("area failed rc=%d heap_kb=%ld, once more without sound", mapJob->rc, mapJob->heapKb);
-		streamLoad(zoneX, zoneY, keys, keyCount, pieces, localX, localY);
-#else
 		mapJobRun(mapJob);
-#endif
 		audioResume();
 	}
 	if (mapJob->rc != 0) {
 		snprintf(statusLine, sizeof(statusLine), "map build failed: %d, used %luMB", mapJob->rc, (unsigned long)(mapJob->mesh.poolUsed >> 20));
-#ifdef OLD3DS
-		oldLog("%s", statusLine);
-#endif
 		return false;
 	}
-#ifdef OLD3DS
-	streamInstallArea();
-#else
 	mapInstall();
-#endif
 	airJump = true;
 	meshHashAll();
 	mapPauses++;
@@ -388,10 +341,6 @@ static bool loadZone(int zoneX, int zoneY, const int32_t (*keys)[4], int keyCoun
 	targetH = groundHeight(plane, localX + 0.5f, localY + 0.5f);
 	shadowsFill();
 	mapReport(name, "paused");
-#ifdef OLD3DS
-	oldLog("%s", loadReport);
-	oldLogMemory("after building an area");
-#endif
 	snprintf(statusLine, sizeof(statusLine), "Loaded in %ld ms", mapJob->totalMs);
 	return true;
 }
@@ -453,14 +402,6 @@ static bool mapBeginBackground(void) {
 	if (!mapLoaded || !mapSameLand()) return false;
 	int x = net.localX + (net.zoneX - mapZoneX) * 8, y = net.localY + (net.zoneY - mapZoneY) * 8;
 	if (x < keptMinX || y < keptMinY || x > keptMaxX || y > keptMaxY) return false;
-#ifdef OLD3DS
-	if (net.inPieces || !window_has(&streamHave, x >> 3, y >> 3)) return false; // squares of a private area can be turned
-	if (world_leaves_out(net.zoneX, net.zoneY) != world_leaves_out(mapZoneX, mapZoneY)) return false;
-	mapMoveCoordinates(net.zoneX, net.zoneY);
-	mapJobSet(net.zoneX, net.zoneY, (const int32_t (*)[4])net.keys, net.regionCount, serverPieces());
-	streamFailures = 0;
-	return streamBeginArea(net.localX, net.localY);
-#else
 	mapMoveCoordinates(net.zoneX, net.zoneY);
 	mapStartedAt = nowMs();
 	waitForGpu(); // the old map is about to move
@@ -500,7 +441,6 @@ static bool mapBeginBackground(void) {
 		mapThread = threadCreate(mapThreadMain, mapJob, MAP_THREAD_STACK, priority + 3, -2, false);
 	}
 	return mapThread != NULL;
-#endif
 }
 
 static bool mapHold = false; // for the self-test, to look at the old map once more
@@ -522,38 +462,6 @@ static int mapFinishBackground(bool hold) {
 	threadJoin(mapThread, U64_MAX);
 	threadFree(mapThread);
 	mapThread = NULL;
-#ifdef OLD3DS
-	long finished = nowMs();
-	if (mapJob->rc != 0) {
-		streamFailures++;
-		oldLog("squares failed more=%d rc=%d need=%d used_kb=%lu reach_kb=%lu heap_kb=%ld times=%d", mapJob->more, mapJob->rc, stream_count(&mapJob->need), (unsigned long)(mesh.poolUsed >> 10), (unsigned long)(meshReach() >> 10), mapJob->heapKb, streamFailures);
-		if (streamFailures >= 3 || (!mapJob->more && (mapJob->rc != -1 || streamFailures > 1))) {
-			streamFailures = 0;
-			mapNoRoom++;
-			return -1;
-		}
-		streamRetries++;
-		if (mapJob->more) streamRetryAt = nowMs() + (streamFailures == 1 ? 1 : STREAM_RETRY_MS);
-		else {
-			streamPack(); // there may be room, but in too many places
-			if (!streamThreadStart()) return -1;
-		}
-		return 0;
-	}
-	waitForGpu();
-	const bool more = mapJob->more;
-	if (!(more ? streamInstallMore() : streamInstallArea())) {
-		oldLog("squares did not fit in the lists: chunks=%lu objects=%lu", (unsigned long)mesh.chunkCount, (unsigned long)mesh.objectCount);
-		return -1;
-	}
-	streamFailures = 0;
-	streamRetryAt = 0;
-	mapSwaps++;
-	oldLog("%s squares=%d core=%d waited_ms=%ld build_ms=%ld (read=%ld place=%ld ground=%ld light=%ld map=%ld mesh=%ld) install_ms=%ld frames=%ld avg_ms=%.1f max_ms=%.1f mesh_kb=%lu reach_kb=%lu heap_kb=%ld objects=%lu", more ? "strip" : "area",
-		stream_count(&mapJob->need), mapJob->core, finished - mapStartedAt, mapJob->totalMs, mapJob->timing.readMs, mapJob->timing.locsMs, mapJob->timing.tilesMs, mapJob->timing.mergeMs, mapJob->minimapMs, mapJob->meshMs, nowMs() - finished,
-		mapFrames, mapFrameSum / mapFrames, mapFrameMax, (unsigned long)(mesh.poolUsed >> 10), (unsigned long)(meshReach() >> 10), mapJob->heapKb, (unsigned long)mesh.objectCount);
-	return 1;
-#else
 	if (mapJob->rc != 0) {
 		char line[96];
 		snprintf(line, sizeof(line), "map background failed rc=%d kept_mb=%.1f heap_mb=%.1f", mapJob->rc, mesh.poolUsed / 1048576.0, mapJob->heapKb / 1024.0);
@@ -574,7 +482,6 @@ static int mapFinishBackground(bool hold) {
 	mapReport(name, how);
 	testLog(loadReport);
 	return 1;
-#endif
 }
 
 // The session is over, so whatever is on screen no longer belongs to anything.

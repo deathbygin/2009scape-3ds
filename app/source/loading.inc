@@ -13,9 +13,6 @@ static void loadingTo(const char* text, const char* note, int percent) {
 	static int shots = 0;
 	static struct stat trigger;
 	loadingAt = percent;
-#ifdef OLD3DS
-	oldLogMemory(text);
-#endif
 	u8* fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
 	skinPanel(fb, 320, 0, 0, 320, SCREEN_H);
 	drawHeadingMiddle(fb, 320, 80, "Loading");

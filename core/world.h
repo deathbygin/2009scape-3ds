@@ -11,8 +11,6 @@ typedef struct {
 	int32_t (*keys)[4];
 	uint8_t* hasKey;
 	const int32_t* varps; // the server's variables for the next build, or NULL
-	SceneWindow window; // what the next build makes geometry for
-	PlacedList* record; // where it lists what it places, or NULL
 	volatile int cancel; // set from another thread to make a build in progress give up
 } World;
 
@@ -27,13 +25,6 @@ typedef long (*WorldClock)(void);
 extern void (*world_step_hook)(void); // called once the cache is open
 int world_open(World* w, const char* cacheDir, const char* keysPath, double brightness);
 void world_close(World* w);
-
-// Whether an area round this zone is one where some of the land is left empty, which it is not in the areas beside it.
-int world_leaves_out(int zoneX, int zoneY);
-
-// Makes the geometry of more of a scene that world_build_zone built, whose objects have been freed but not its terrain,
-// from the list it recorded. scene->window says of what.
-int world_build_more(World* w, Scene* scene, const PlacedList* placed, int zoneX, int zoneY, const int32_t (*pieces)[13][13]);
 
 // Builds the scene centred on a world tile. originX and originY give the world tile at scene position 0,0.
 int world_build(World* w, Scene* scene, int tileX, int tileY, WorldClock clock, WorldTiming* timing);

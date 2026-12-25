@@ -6,10 +6,15 @@
 // away when its square goes and comes back.
 #include "stream.h"
 
+#define STREAM_FILES (1536u << 10) // memory for the model files used last, which the next squares mostly want again
 #define STREAM_STEP 6      // tiles from the middle of the middle square before the window moves
 #define STREAM_RETRY_MS 3000
 #define STREAM_FIRST 25    // squares made with a new area, and at once after that. Less at a time needs less memory
 #define STREAM_MORE 14
+#define STREAM_LEAST 7
+#define STREAM_HEAP_SQUARE (640 << 10) // what one takes while it is made, in the most crowded places
+#define STREAM_HEAP_SPARE (3 << 20)    // that is left for all else
+static int streamAtOnce(int most);
 #define STREAM_LOG_MAX 2048
 
 typedef struct {
@@ -35,6 +40,7 @@ static void shadowsHalt(void);
 static void hideAgain(const MeshObject* o);
 static void hiddenMoved(const int32_t* map);
 static void hiddenRestoreAll(void);
+static void meshPrintsMatch(bool fresh);
 
 static size_t meshReach(void) {
 	size_t end = 0;
@@ -85,6 +91,7 @@ static void streamMoved(const SceneWindow* keep) {
 
 static void streamListed(void) {
 	mapListChunks();
+	meshPrintsMatch(false);
 	shadowsHalt();
 	shadowsListObjects();
 	movingDirty = true;
@@ -212,10 +219,12 @@ static bool streamInstallArea(void) {
 	scene.types = &world.types;
 	GSPGPU_FlushDataCache(mesh.pool, meshReach());
 	mapListChunks();
+	meshPrintsMatch(true);
 	movingDirty = true;
 	mapZoneX = coordZoneX = job->zoneX;
 	mapZoneY = coordZoneY = job->zoneY;
 	mapInPieces = job->inPieces;
+	mapDetail = jobDetail;
 	if (mapInPieces) memcpy(mapPieces, job->pieces, sizeof(mapPieces));
 	mapShiftX = mapShiftY = 0;
 	keptMinX = keptMinY = 0;
@@ -232,15 +241,23 @@ static void shadowsBuildMore(const MapJob* job);
 
 // In place of mapJobRun. Besides the job it only reads what stays of the mesh on screen, which nothing changes meanwhile
 // except to blank or bring back single objects.
+#ifdef OLD3DS_TEST
+extern u64 sceneProf[4];
+static double profMs[4], profTail[2];
+#endif
+
 static void streamJobRun(MapJob* job) {
+#ifdef OLD3DS_TEST
+	memset(sceneProf, 0, sizeof(sceneProf));
+#endif
 	long t0 = nowMs();
 	memset(&job->timing, 0, sizeof(job->timing));
 	job->minimapMs = job->meshMs = 0;
 	job->pickCount = 0;
+	scene_keeps_files = 1;
 	if (job->more) {
 		job->scene.window = job->need;
-		job->rc = job->placed.failed ? -31 : world_build_more(&world, &job->scene, &job->placed, job->zoneX, job->zoneY, job->inPieces ? (const int32_t (*)[WORLD_ZONES][WORLD_ZONES])job->pieces : NULL);
-		job->timing.mergeMs = nowMs() - t0;
+		job->rc = job->placed.failed ? -31 : world_build_more(&world, &job->scene, &job->placed, job->zoneX, job->zoneY, job->inPieces ? (const int32_t (*)[WORLD_ZONES][WORLD_ZONES])job->pieces : NULL, nowMs, &job->timing);
 	} else {
 		free(job->sounds);
 		job->sounds = NULL;
@@ -265,6 +282,10 @@ static void streamJobRun(MapJob* job) {
 		job->mesh.spans = job->spans;
 		job->rc = mesh_build(&job->mesh, &job->scene, world.palette, meshPool, meshPoolSize);
 	}
+#ifdef OLD3DS_TEST
+	u64 tail = svcGetSystemTick();
+	profTail[0] = nowMs() - t2;
+#endif
 	moving_free(&job->moving);
 	if (job->rc == 0) {
 		if (!job->more) roof_build(job->roof, &job->scene);
@@ -272,6 +293,10 @@ static void streamJobRun(MapJob* job) {
 		else shadowsBuildArea(job);
 		moving_collect(&job->moving, &job->scene, &job->mesh, world.palette, -1);
 	}
+#ifdef OLD3DS_TEST
+	profTail[1] = (svcGetSystemTick() - tail) / (double)CPU_TICKS_PER_MSEC;
+	for (int i = 0; i < 4; i++) profMs[i] = sceneProf[i] / (double)CPU_TICKS_PER_MSEC;
+#endif
 	job->minimapMs = t2 - t1;
 	job->meshMs = nowMs() - t2;
 	struct mallinfo info = mallinfo();
@@ -289,6 +314,7 @@ static void streamJobRun(MapJob* job) {
 	}
 	scene_free_objects(&job->scene);
 	terrain_drop_tiles(&job->scene.terrain);
+	scene_keeps_files = 0;
 	job->totalMs = nowMs() - t0;
 }
 
@@ -354,7 +380,7 @@ static bool streamBeginArea(int localX, int localY) {
 	for (int y = 0; y <= last; y++) streamHave.rows[y] &= shown.rows[y];
 	streamListed();
 	stream_minus(&mapJob->need, &want, &mapJob->kept);
-	stream_nearest(&mapJob->need, streamMiddleX, streamMiddleY, STREAM_FIRST);
+	stream_nearest(&mapJob->need, streamMiddleX, streamMiddleY, streamAtOnce(STREAM_FIRST));
 	mapJob->more = false;
 	mapJob->shiftX = -dx;
 	mapJob->shiftY = -dy;
@@ -366,6 +392,7 @@ static void streamPack(void) {
 	stream_pack(&mesh);
 	GSPGPU_FlushDataCache(mesh.pool, meshReach());
 	mapListChunks();
+	meshPrintsMatch(true);
 	streamPacks++;
 }
 
@@ -379,15 +406,23 @@ static void streamUpdate(void) {
 	stream_window(&want, streamMiddleX, streamMiddleY);
 	stream_minus(&need, &want, &streamHave);
 	if (stream_count(&need) == 0) return;
-	stream_nearest(&need, streamMiddleX, streamMiddleY, STREAM_MORE);
 	struct mallinfo info = mallinfo();
 	if ((u32)info.uordblks + STREAM_HEAP_MORE > __ctru_heap_size) forgetAnimations(false);
+	stream_nearest(&need, streamMiddleX, streamMiddleY, streamAtOnce(STREAM_MORE));
 	waitForGpu();
 	streamDrop(&want);
 	if (streamFailures) streamPack();
 	mapJob->need = need;
 	mapJob->more = true;
 	streamThreadStart();
+}
+
+// How many squares to make at a time, so that a crowded place takes no more memory than there is. Those nearest come first.
+static int streamAtOnce(int most) {
+	struct mallinfo info = mallinfo();
+	long room = (long)__ctru_heap_size - (long)info.uordblks - STREAM_HEAP_SPARE;
+	int count = (int)(room / STREAM_HEAP_SQUARE);
+	return count > most ? most : count < STREAM_LEAST ? STREAM_LEAST : count;
 }
 
 // Makes everything round the player while nothing else goes on.
@@ -414,5 +449,7 @@ static bool streamInit(void) {
 	mesh.objects = malloc(sizeof(MeshObject) * MESH_MAX_OBJECTS);
 	mesh.parts = malloc(sizeof(MeshParts) * MESH_MAX_CHUNKS);
 	mapJob->spans = malloc(sizeof(MeshSpan) * MESH_MAX_CHUNKS);
+	if (mesh_reserve() != 0) return false;
+	scene_keep_files(STREAM_FILES); // only slower without
 	return mesh.objects && mesh.parts && mapJob->spans;
 }

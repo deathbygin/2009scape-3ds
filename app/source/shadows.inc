@@ -127,52 +127,6 @@ static void shadowsBuild(const Mesh* m, const TerrainScene* t) {
 	shadowMapMs = nowMs() - since;
 }
 
-#ifdef OLD3DS
-// The same for an area of which only some squares are made, and others stay from the map on screen.
-static void shadowsBuildArea(const MapJob* job) {
-	if (!shadowsReady) return;
-	shadowsBuild(&job->mesh, &job->scene.terrain);
-	static Mesh stays; // only its objects are looked at, and those of squares that go cast nothing
-	stays = mesh;
-	const int32_t (*heights)[105][105] = (const int32_t (*)[105][105])job->scene.terrain.heights;
-	const int left = job->shiftX * 1024, low = job->shiftY * 1024;
-	for (u32 i = 0; i < mesh.objectCount;) {
-		u32 end = i;
-		const MeshChunk* c = &mesh.chunks[mesh.objects[i].chunk];
-		while (end < mesh.objectCount && mesh.objects[end].chunk == mesh.objects[i].chunk) end++;
-		if (window_has(&job->kept, (int)(c->sector % MESH_SECTOR_GRID) - job->shiftX, (int)(c->sector / MESH_SECTOR_GRID) - job->shiftY)) {
-			stays.objects = mesh.objects + i;
-			stays.objectCount = end - i;
-			shadow_objects(&shadowMap, &stays, heights, left, low);
-		}
-		i = end;
-	}
-}
-
-static void shadowsBuildMore(const MapJob* job) {
-	if (shadowsReady) shadow_objects(&shadowMap, &job->mesh, (const int32_t (*)[105][105])job->scene.terrain.heights, 0, 0);
-}
-
-// Squares that new scenery may throw its shadow on are made again.
-static void shadowsStale(const SceneWindow* made) {
-	const int west = shadowLight[0] < 0 ? 2 : 0, south = shadowLight[1] < 0 ? 2 : 0;
-	for (int y = 0; y < MESH_SECTOR_GRID; y++)
-		for (int x = 0; x < MESH_SECTOR_GRID; x++) {
-			if (!window_has(made, x, y)) continue;
-			for (int j = y - south; j <= y + 2; j++)
-				for (int i = x - west; i <= x + 2; i++) if (i >= 0 && j >= 0 && i < MESH_SECTOR_GRID && j < MESH_SECTOR_GRID) shadowSquares[j * MESH_SECTOR_GRID + i].stale = true;
-		}
-}
-
-// The list of objects has changed, so one that is being drawn begins again.
-static void shadowsHalt(void) {
-	if (!shadowJob.on) return;
-	shadowJob.on = false;
-	shadowSquares[shadowJob.square].stale = true;
-	if (!shadowJob.whole) shadowSquares[shadowJob.square].changed = true;
-}
-#endif
-
 // A new map is there, whose tiles are all in place. What both maps have in common keeps its shadows, but they are all
 // gone over once more, since doors and the like may differ, and things beyond the old map's edge had none.
 static void shadowsInstall(const TerrainScene* t, bool pieces) {

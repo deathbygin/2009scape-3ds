@@ -744,13 +744,8 @@ static void menuTurn(void) {
 static bool cursorMove(circlePosition pad) {
 	float mx = pad.dx / 156.0f, my = pad.dy / 156.0f;
 	if (mx == 0 && my == 0) return false;
-#ifdef OLD3DS
-	const float step = 5.0f * frameShare();
-#else
-	const float step = 5.0f;
-#endif
-	cursorX += mx * step;
-	cursorY -= my * step;
+	cursorX += mx * 5.0f;
+	cursorY -= my * 5.0f;
 	cursorX = cursorX < 0 ? 0 : cursorX > 399 ? 399 : cursorX;
 	cursorY = cursorY < 0 ? 0 : cursorY > 239 ? 239 : cursorY;
 	return true;
@@ -1006,26 +1001,6 @@ static void padSettle(circlePosition* pad) {
 	pad->dy = (s16)lroundf(pad->dy * scale);
 }
 
-#ifdef OLD3DS
-// The view and the cursor go so far in a second however many frames there are in it.
-#define TURN_STEP (0.055f * frameShare()) // a full turn in about two seconds
-#define TILT_STEP (0.022f * frameShare())
-#define ZOOM_STEP (0.2f * frameShare())
-#define TURN_PANEL_MS 250 // between drawing the minimap and the compass anew while the view turns, which takes a while
-
-static void turned(void) {
-	static long last = 0;
-	if (nowMs() - last < TURN_PANEL_MS) return;
-	last = nowMs();
-	panelDirty = true;
-}
-#else
-#define TURN_STEP 0.03f
-#define TILT_STEP 0.02f
-#define ZOOM_STEP 0.2f
-#define turned() (panelDirty = true)
-#endif
-
 static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition pad) {
 	if (menuOpen) {
 		handleMenu(down, touch, pad);
@@ -1056,28 +1031,22 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 	if (reading && (held & (KEY_DUP | KEY_DDOWN))) paperMove(held & KEY_DDOWN ? PAPER_STEP : -PAPER_STEP);
 	const u32 padTurns = online && !turning && !worldMapShows() ? KEY_DLEFT | KEY_DRIGHT : 0;
 	if (held & (KEY_CSTICK_LEFT | (padTurns & KEY_DLEFT))) {
-		yaw -= TURN_STEP;
-		turned();
+		yaw -= 0.03f;
+		panelDirty = true;
 	}
 	if (held & (KEY_CSTICK_RIGHT | (padTurns & KEY_DRIGHT))) {
-		yaw += TURN_STEP;
-		turned();
+		yaw += 0.03f;
+		panelDirty = true;
 	}
 
 	if (online) {
 		float mx = pad.dx / 156.0f, my = pad.dy / 156.0f;
 		const bool scrolls = controlsScroll(held & KEY_DUP ? -PAPER_STEP : held & KEY_DDOWN ? PAPER_STEP : 0);
-#ifdef OLD3DS // which has no C-stick to tilt with, and L and R zoom as well
-		const u32 zoomKeys = worldMapShows() ? 0 : KEY_L | KEY_R, tiltKeys = worldMapShows() || reading || scrolls ? 0 : KEY_DUP | KEY_DDOWN;
-		if (held & tiltKeys & KEY_DUP) cameraTiltBy(TILT_STEP);
-		if (held & tiltKeys & KEY_DDOWN) cameraTiltBy(-TILT_STEP);
-#else
 		const u32 zoomKeys = worldMapShows() ? 0 : reading || scrolls ? KEY_L | KEY_R : KEY_L | KEY_R | KEY_DUP | KEY_DDOWN;
-#endif
-		if (held & zoomKeys & (KEY_R | KEY_DUP) && zoom > 5.0f) zoom -= ZOOM_STEP;
-		if (held & zoomKeys & (KEY_L | KEY_DDOWN) && zoom < 30.0f) zoom += ZOOM_STEP;
-		if (held & KEY_CSTICK_UP) cameraTiltBy(TILT_STEP);
-		if (held & KEY_CSTICK_DOWN) cameraTiltBy(-TILT_STEP);
+		if (held & zoomKeys & (KEY_R | KEY_DUP) && zoom > 5.0f) zoom -= 0.2f;
+		if (held & zoomKeys & (KEY_L | KEY_DDOWN) && zoom < 30.0f) zoom += 0.2f;
+		if (held & KEY_CSTICK_UP) cameraTiltBy(0.02f);
+		if (held & KEY_CSTICK_DOWN) cameraTiltBy(-0.02f);
 		if (worldMapButtons(down, mx, my)) mx = my = 0;
 		if ((mx != 0 || my != 0) && cursorMove(pad) && gameOnBottom) screenCursorEdge(mx, my); // the cursor itself does not need the panel drawn again
 		if (bagPressSlot >= 0 && bagByCursor) bagCursorHold(held);

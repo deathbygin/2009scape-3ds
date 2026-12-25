@@ -201,21 +201,6 @@ static void movingHide(MovingSet* s, MovingPlace* p) {
 	p->saved = NULL;
 }
 
-#ifdef OLD3DS
-// Its still copy is gone from the mesh, so there is nothing to put back.
-static void movingLetGo(MovingSet* s, MovingPlace* p) {
-	p->object = -1;
-	movingHide(s, p);
-}
-
-static void movingForgetExtra(void) {
-	for (int i = 0; i < movingExtra.placeCount; i++) movingHide(&movingExtra, &movingExtra.places[i]);
-	for (int i = 0; i < movingExtra.modelCount; i++) movingRelease(&movingExtra.models[i]);
-	moving_free(&movingExtra);
-	movingDirty = true;
-}
-#endif
-
 static bool movingShow(MovingSet* s, MovingPlace* p, long now) {
 	if (p->on) return true;
 	if (p->object == -1 && p->dynamic == -1) return false;

@@ -282,11 +282,7 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	if (arrived > 0) panelDirty = true;
 	if (arrived < 0) *sceneReady = loadFromServer();
 	// Object changes belong to the new map, so they wait until it is here.
-#ifdef OLD3DS
-	if (!mapThread || mapJob->more) { // more of the same map is no reason to wait
-#else
 	if (!mapThread) {
-#endif
 		if (net.changeCount > 0) waitForGpu();
 		applyChanges();
 		if (*sceneReady) statesUpdate();
@@ -328,13 +324,7 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	updateOverlay();
 	updateHints();
 
-#ifdef OLD3DS
-	u64 npcsSince = partBegin();
-#endif
 	updateNpcs(frameMs); // which says where the player is as well
-#ifdef OLD3DS
-	partEnd(PART_NPCS, npcsSince);
-#endif
 	int flagFar = walkFlagX < 0 ? 9 : abs(net.localX - walkFlagX) > abs(net.localY - walkFlagY) ? abs(net.localX - walkFlagX) : abs(net.localY - walkFlagY);
 	// Whoever it was on may have walked off, and then the player ends up somewhere else. Standing still for a while tells.
 	static int stillX, stillY, stillFlagX, stillFlagY;
@@ -357,9 +347,6 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	updateCamera(frameMs);
 	audioUpdate(frameMs);
 	meshCheckStep();
-#ifdef OLD3DS
-	if (*sceneReady) streamUpdate();
-#endif
 	return true;
 }
 
