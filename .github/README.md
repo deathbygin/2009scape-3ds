@@ -1,6 +1,6 @@
-# Coming in the next version
+# Planned changes
 
-This branch holds the changes being prepared for the version after 1.2-beta. They are not in a release yet, and anything here can still change. For the app itself, how to install it and the current version, go to the [main page](https://github.com/deathbygin/2009scape-3ds/tree/main).
+This branch holds the changes being prepared for versions after 1.2-beta. They are not in a release yet, and anything here can still change. For the app itself, how to install it and the current version, go to the [main page](https://github.com/deathbygin/2009scape-3ds/tree/main).
 
 | Change | Kind | Status |
 | --- | --- | --- |
