@@ -1,0 +1,77 @@
+# Coming in the next version
+
+This branch holds the changes being prepared for the version after 1.2-beta. They are not in a release yet, and anything here can still change. For the app itself, how to install it and the current version, go to the [main page](https://github.com/deathbygin/2009scape-3ds/tree/main).
+
+| Change | Kind | Status |
+| --- | --- | --- |
+| [App Feedback](#app-feedback) | New feature | Finished, not yet tested on a real 3DS |
+| [App log](#app-log) | New feature | Finished, not yet tested on a real 3DS |
+
+## New features
+
+### App Feedback
+
+Report a problem or ask for a feature from inside the app, without a GitHub account. The button is on the Settings tab. What you send is posted on the [Issues page](https://github.com/deathbygin/2009scape-3ds/issues), marked as an issue or a request, and the app shows its number so you can follow it.
+
+It is only for the 3DS app, not for the 2009scape server.
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="../docs/feedback-settings.png" width="320" alt="The Settings tab with the new App Feedback button"></td>
+    <td align="center"><img src="../docs/feedback-intro.png" width="320" alt="The first page, which explains what the form is for"></td>
+  </tr>
+  <tr>
+    <td align="center">The new button on the Settings tab</td>
+    <td align="center">What the form is for</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/feedback-issue.png" width="320" alt="The form for reporting an issue, filled in"></td>
+    <td align="center"><img src="../docs/feedback-request.png" width="320" alt="The form for requesting a feature, filled in"></td>
+  </tr>
+  <tr>
+    <td align="center">Reporting an issue</td>
+    <td align="center">Requesting a feature</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="../docs/feedback-review.png" width="320" alt="A last look at the report before it is sent"></td>
+    <td align="center"><img src="../docs/feedback-sent.png" width="320" alt="The page after sending, with the number of the issue"></td>
+  </tr>
+  <tr>
+    <td align="center">A last look before sending</td>
+    <td align="center">Sent, with a number to follow</td>
+  </tr>
+</table>
+
+<p align="center"><sub>The reports in these pictures are made-up examples.</sub></p>
+
+- The app version and console model are sent along. Issues also include the app log, unless you turn that off.
+- To prevent spam, you can send something every 10 minutes, and up to 5 times a day.
+- If sending fails, what you typed is kept until you close the app.
+
+### App log
+
+The app now keeps a short log on the SD card, which makes crashes and lost connections easier to track down. `3ds/rs3ds/log.txt` is from the last time you opened the app, and `log_before.txt` is from the time before that. It never has your name, password or chat, or the address of a private server.
+
+```text
+0:00:00 2009scape 3DS 1.2-beta (cia) on a New 3DS XL, kernel 2.58
+0:00:04 memory at the start: heap 8693 of 57344 KB, gpu 135 KB free
+0:00:16 map 402,402: built, 9643 ms, 23.9 MB, heap 30122 KB
+0:00:36 feedback: sent, curl 0, status 200
+0:00:44 by the player: closed as it should
+```
+
+## Bug fixes
+
+None yet since 1.2-beta. Fixes will be listed here, with before and after pictures when the difference can be seen.
+
+## Planned
+
+No other features are confirmed for this version yet.
+
+Before it is released:
+
+- [x] App Feedback works from the app to the Issues page, tested in an emulator
+- [ ] Test on a real New 3DS
+- [ ] Version number and in-app update log
+
+Have an idea or found a problem? Post it on the [Issues page](https://github.com/deathbygin/2009scape-3ds/issues).

@@ -7,6 +7,9 @@
 !/NOTICE.md
 !/licenses/
 !/docs/
+!/.github/
+/.github/*
+!/.github/README.md
 /docs/*
 !/docs/*.png
 !/app/
