@@ -4641,6 +4641,7 @@ static void runFocusTest(void) {
 #ifdef OLD3DS_TEST
 	if (strcmp(testFocus, "oldtour") == 0) ok = oldTourTest(0, 14);
 	if (strcmp(testFocus, "oldpad") == 0) ok = oldPadTest();
+	if (strcmp(testFocus, "oldcrowd") == 0) ok = oldTourTest(2, 3);
 	if (strcmp(testFocus, "oldone") == 0) ok = oldTourTest(9, 12);
 	if (strcmp(testFocus, "oldshort") == 0) ok = oldTourTest(0, 7);
 	if (strcmp(testFocus, "oldlate") == 0) ok = oldTourTest(7, 14);

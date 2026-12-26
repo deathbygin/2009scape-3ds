@@ -53,43 +53,11 @@ static bool waterShown(void) {
 	return waterReady && !waterOff && prefs[PREF_WATER] && mapDetail.sea;
 }
 
+// Neither the shadows of scenery nor clear water are in this version, so none of the memory for them is taken: 0.5 MB of
+// video memory and 0.1 MB of the GPU's. Everything below then finds them not ready and does nothing.
 static void layInit(void) {
-	DVLB_s* dvlb = DVLB_ParseFile((u32*)sshader_shbin, sshader_shbin_size);
-	shaderProgramInit(&layProgram);
-	shaderProgramSetVsh(&layProgram, &dvlb->DVLE[0]);
-	uLoc_place = shaderInstanceGetUniformLocation(layProgram.vertexShader, "place");
-	uLoc_haze = shaderInstanceGetUniformLocation(layProgram.vertexShader, "haze");
-	uLoc_wash = shaderInstanceGetUniformLocation(layProgram.vertexShader, "wash");
 	for (int i = 0; i < GROUND_SQUARES; i++) shadowSquares[i].slot = -1;
 	memset(shadowUsers, 0xFF, sizeof(shadowUsers));
-	shadowRoom = linearAlloc(SHADOW_PICTURE);
-	shadowMap = (ShadowBits){linearAlloc(SHADOW_MAP_SIDE * SHADOW_WORDS(SHADOW_MAP_SIDE) * 4), SHADOW_MAP_SIDE};
-	shadowsReady = shadowRoom && shadowMap.rows && shadow_load_shapes(&world.cache, shadowShapes) == 0;
-	for (int i = 0; i < SHADOW_SLOTS && shadowsReady; i++) {
-		shadowsReady = C3D_TexInitVRAM(&shadowTextures[i], SHADOW_TEXELS, SHADOW_TEXELS, GPU_A4);
-		if (!shadowsReady) break;
-		C3D_TexSetFilter(&shadowTextures[i], GPU_LINEAR, GPU_LINEAR);
-		C3D_TexSetWrap(&shadowTextures[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-	}
-	waterReady = textureRoom != NULL && C3D_TexInitVRAM(&nothingTexture, 8, 8, GPU_A4);
-	for (int i = 0; i < RIPPLES && waterReady; i++) {
-		waterReady = C3D_TexInitVRAM(&ripples[i], RIPPLE_SIZE, RIPPLE_SIZE, GPU_LA8);
-		if (!waterReady) break;
-		C3D_TexSetFilter(&ripples[i], GPU_LINEAR, GPU_LINEAR);
-		C3D_TexSetWrap(&ripples[i], GPU_REPEAT, GPU_REPEAT);
-		u8 light[RIPPLE_SIZE * RIPPLE_SIZE], solid[RIPPLE_SIZE * RIPPLE_SIZE];
-		ripple_make(i * (RIPPLE_SLICES / RIPPLES), light, solid);
-		u16* out = textureRoom;
-		for (int ty = 0; ty < RIPPLE_SIZE; ty += 8)
-			for (int tx = 0; tx < RIPPLE_SIZE; tx += 8)
-				for (int k = 0; k < 64; k++) {
-					int at = (RIPPLE_SIZE - 1 - ty - ((k >> 1 & 1) | (k >> 2 & 2) | (k >> 3 & 4))) * RIPPLE_SIZE + tx + ((k & 1) | (k >> 1 & 2) | (k >> 2 & 4));
-					*out++ = (u16)(light[at] << 8 | solid[at]);
-				}
-		u32 bytes = RIPPLE_SIZE * RIPPLE_SIZE * 2;
-		GSPGPU_FlushDataCache(textureRoom, bytes);
-		C3D_SyncTextureCopy((u32*)textureRoom, 0, (u32*)ripples[i].data, 0, bytes, 8);
-	}
 }
 
 // ---- making the shadows ----

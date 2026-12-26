@@ -1015,7 +1015,7 @@ static void padSettle(circlePosition* pad) {
 
 static void turned(void) {
 	static long last = 0;
-	if (nowMs() - last < TURN_PANEL_MS) return;
+	if (!mapVisible() || panelTab != TAB_MAP || nowMs() - last < TURN_PANEL_MS) return; // nothing on the other tabs turns
 	last = nowMs();
 	panelDirty = true;
 }

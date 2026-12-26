@@ -1,6 +1,6 @@
 // Connected play: login, scenes from the server, the player marker and the follow camera.
 
-#define SOC_BUFFER_SIZE 0x100000
+#define SOC_BUFFER_SIZE 0x40000 // a quarter of the usual, which is still far more than waits at once
 #define SERVER_FILE AUTOTEST_DIR "server.txt"
 #define ONLINE_TEST_FILE AUTOTEST_DIR "autotest_online.txt"
 #define MARKER_VERTS 36
@@ -124,6 +124,7 @@ static bool changeArea(void) {
 	if (menuOpen) closeMenu(); // its entries hold tiles of the old area
 	struct mallinfo info = mallinfo();
 	if (info.uordblks > MAP_HEAP_BUSY) forgetAnimations(false);
+	step("area_animations");
 	if (!mapBeginBackground()) return loadFromServer();
 	net.rebuildPending = 0;
 	panelDirty = true;
@@ -271,25 +272,34 @@ static void idleTick(bool touched) {
 
 // Runs once per frame while connected. Returns false when the connection has ended.
 static bool updateOnline(double frameMs, bool* sceneReady) {
+	stepsBegin();
 	if (net_poll(&net, nowMs()) != 0) {
 		snprintf(statusLine, sizeof(statusLine), "Disconnected: %.70s", net.error);
 		online = false;
 		panelDirty = true;
 		return false;
 	}
+	step("poll");
 	if (net.rebuildPending) *sceneReady = changeArea();
+	step("changeArea");
 	int arrived = mapFinishBackground(menuOpen); // an open menu points into the old map's list
+	step("mapFinishBackground");
 	if (arrived > 0) panelDirty = true;
 	if (arrived < 0) *sceneReady = loadFromServer();
 	// Object changes belong to the new map, so they wait until it is here.
 #ifdef OLD3DS
-	if (!mapThread || mapJob->more) { // more of the same map is no reason to wait
+	if (!areaWaits && (!mapThread || mapJob->more)) { // more of the same map is no reason to wait
 #else
 	if (!mapThread) {
 #endif
-		if (net.changeCount > 0) waitForGpu();
-		applyChanges();
+		if (net.changeCount > 0 && changeHere(net.changeHead)) {
+			waitForGpu();
+			step("waitForGpu");
+			applyChanges();
+		}
+		step("applyChanges");
 		if (*sceneReady) statesUpdate();
+		step("statesUpdate");
 	}
 	if (net.flagCleared) {
 		net.flagCleared = 0;
@@ -312,26 +322,44 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 		if (panelTab == TAB_STATS) panelDirty = true;
 	}
 	updateDialog();
+	step("updateDialog");
 	updateBag();
+	step("updateBag");
 	updateQuests();
+	step("updateQuests");
 	updateTabs();
+	step("updateTabs");
 	updateSocial();
+	step("updateSocial");
 	updateChat();
+	step("updateChat");
 	updateGuide();
+	step("updateGuide");
 	updateHead();
+	step("updateHead");
 	updateStore();
+	step("updateStore");
+	readyUpdate();
 	updateOverlays(frameMs);
+	step("updateOverlays");
 	updateOrbs();
+	step("updateOrbs");
 	updateScreens();
+	step("updateScreens");
 	drawOverlayPicture();
+	step("drawOverlayPicture");
 	updatePrompt();
+	step("updatePrompt");
 	updateOverlay();
+	step("updateOverlay");
 	updateHints();
+	step("updateHints");
 
 #ifdef OLD3DS
 	u64 npcsSince = partBegin();
 #endif
 	updateNpcs(frameMs); // which says where the player is as well
+	step("updateNpcs");
 #ifdef OLD3DS
 	partEnd(PART_NPCS, npcsSince);
 #endif
@@ -354,11 +382,16 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	float wantH = standHeight(net.plane, playerViewX, -playerViewZ);
 	playerViewH += (wantH - playerViewH) * 0.2f;
 	cameraComeAfter(frameMs);
+	step("cameraComeAfter");
 	updateCamera(frameMs);
+	step("updateCamera");
 	audioUpdate(frameMs);
+	step("audioUpdate");
 	meshCheckStep();
+	step("meshCheckStep");
 #ifdef OLD3DS
 	if (*sceneReady) streamUpdate();
+	step("stream");
 #endif
 	return true;
 }

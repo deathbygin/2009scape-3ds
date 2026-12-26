@@ -5,7 +5,7 @@
 set -e
 export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM PATH=/opt/devkitpro/tools/bin:$PATH
 cd "$(dirname "$0")"
-name=rs3ds_old flags="-DOLD3DS -DMESH_MAX_CHUNKS=96 -DMESH_MAX_OBJECTS=20000 $EXTRA"
+name=rs3ds_old flags="-DOLD3DS -DMESH_MAX_CHUNKS=96 -DMESH_MAX_OBJECTS=10000 $EXTRA"
 if [ "$1" = test ]; then name=rs3ds_old_test flags="$flags -DOLD3DS_TEST"; fi
 stage=stage/$name
 mkdir -p $stage/app/source $stage/core out

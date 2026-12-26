@@ -161,15 +161,25 @@ static void compactChanges(void) {
 	pickCount = kept;
 }
 
+// So that making one object does not go through all the tiles there are, several times over.
+static void sceneOnly(int id, int level, int x, int y) {
+	const LocDef* d = scene_get_loc(&scene, id);
+	const int side = d ? d->width > d->length ? d->width : d->length : 1;
+	scene_only(&scene, level, x, y, side > 0 ? side : 1, side > 0 ? side : 1);
+}
+
 static void addAt(int id, int level, int plane, int x, int y, int shape, int rotation) {
 	if (dynamicCount >= MAX_DYNAMIC || dynamicUsed > DYNAMIC_POOL_SIZE * 3 / 4) compactChanges(); // changes are only applied while the GPU is idle
 	if (dynamicCount >= MAX_DYNAMIC) return;
 	LocPlacement placement = {id, shape, rotation, level, x, y};
+	sceneOnly(id, level, x, y);
 	scene_add_loc(&scene, &placement);
+	step("add_loc");
 	audioAppend(&scene);
 	statesAppend(&scene);
 	scene_merge(&scene);
 	scene_resolve_dynamic(&scene);
+	step("add_merge");
 	size_t room = (DYNAMIC_POOL_SIZE - dynamicUsed) / MESH_VERTEX_SIZE;
 	u8* vertices = dynamicPool + dynamicUsed;
 	DynamicObject* made = &dynamicObjects[dynamicCount];
@@ -198,6 +208,7 @@ static void addAt(int id, int level, int plane, int x, int y, int shape, int rot
 		for (int i = 0; i < added; i++) pickList[pickCount + i].dynamic = 1;
 		pickCount += added;
 	}
+	step("add_rest");
 	(void)plane;
 	scene_free(&scene);
 }
@@ -232,6 +243,80 @@ static void resetChunk(int chunkX, int chunkY) {
 
 #define CHANGES_MS 8 // in one frame; what is left waits for the next
 
+// What the server puts somewhere needs its models from the card. They are read by the loader before the change is made, for as
+// many changes as are waiting, and until then the change waits: a door opens a picture or two later, but nothing stands still.
+#define LOCS_AT_ONCE 12
+#define LOCS_FILES 48
+#define LOCS_WAIT_MS 1500
+static struct {
+	int count, fileCount;
+	int ids[LOCS_AT_ONCE];
+	int models[LOCS_FILES];
+	Js5Buffer files[LOCS_FILES];
+} locsWork;
+static bool locsHere = false; // the work is done and belongs to the game
+static long locsAskedAt = 0;
+static int locsAskedFor = -1;
+
+static void locsRun(ModelSource* models) {
+	locsWork.fileCount = 0;
+	for (int i = 0; i < locsWork.count; i++) {
+		const LocDef* d = scene_get_loc(&scene, locsWork.ids[i]);
+		if (d && d->multiLocs) d = scene_shown_loc(&scene, d);
+		for (int k = 0; d && k < d->modelCount && locsWork.fileCount < LOCS_FILES; k++) {
+			const int id = (int)d->models[k];
+			int at = 0;
+			while (at < locsWork.fileCount && locsWork.models[at] != id) at++;
+			if (id < 0 || at < locsWork.fileCount) continue;
+			if (js5_read_group(models->cache, 7, (u32)id, NULL, &locsWork.files[at]) != 0) continue;
+			locsWork.models[at] = id;
+			locsWork.fileCount++;
+		}
+	}
+}
+
+// Gives a copy, since the next object is often the same.
+static int locsTake(uint32_t model, Js5Buffer* out) {
+	for (int i = 0; locsHere && i < locsWork.fileCount; i++) {
+		if (locsWork.models[i] != (int)model) continue;
+		u8* copy = malloc(locsWork.files[i].size + 1);
+		if (!copy) return 0;
+		memcpy(copy, locsWork.files[i].data, locsWork.files[i].size);
+		*out = (Js5Buffer){copy, locsWork.files[i].size};
+		return 1;
+	}
+	return 0;
+}
+
+static bool changeHere(int at) {
+	const NetLocChange* c = &net.changes[at];
+	if (!loaderThread || (c->kind != NET_CHANGE_ADD && c->kind != NET_CHANGE_ANIM)) return true;
+	if (locsJob.state == JOB_DONE) {
+		__dmb();
+		locsJob.state = JOB_IDLE;
+		locsHere = true;
+	}
+	for (int i = 0; locsHere && i < locsWork.count; i++) if (locsWork.ids[i] == c->id) return true;
+	if (locsAskedFor != c->id) {
+		locsAskedFor = c->id;
+		locsAskedAt = nowMs();
+	}
+	if (nowMs() - locsAskedAt > LOCS_WAIT_MS) return true;
+	if (locsJob.state != JOB_IDLE) return false;
+	for (int i = 0; i < locsWork.fileCount; i++) free(locsWork.files[i].data);
+	locsHere = false;
+	locsWork.count = locsWork.fileCount = 0;
+	for (int n = 0; n < net.changeCount && locsWork.count < LOCS_AT_ONCE; n++) {
+		const NetLocChange* next = &net.changes[(net.changeHead + n) % NET_MAX_CHANGES];
+		if (next->kind != NET_CHANGE_ADD && next->kind != NET_CHANGE_ANIM) continue;
+		int k = 0;
+		while (k < locsWork.count && locsWork.ids[k] != next->id) k++;
+		if (k == locsWork.count) locsWork.ids[locsWork.count++] = next->id;
+	}
+	loaderStart(&locsJob);
+	return false;
+}
+
 static void applyChanges(void) {
 	NetLocChange c;
 	u64 began = svcGetSystemTick();
@@ -239,6 +324,7 @@ static void applyChanges(void) {
 	while (net.changeCount > 0) {
 		// Many come at once with a new area. What happens on one square, such as a door that turns, is never split.
 		const NetLocChange* next = &net.changes[net.changeHead];
+		if (!changeHere(net.changeHead)) return;
 		bool same = next->x == lastX && next->y == lastY;
 		if (lastX >= 0 && !same && svcGetSystemTick() - began > (u64)(CHANGES_MS * CPU_TICKS_PER_MSEC)) return;
 		net_next_change(&net, &c);
@@ -246,6 +332,7 @@ static void applyChanges(void) {
 		lastY = c.y;
 		if (c.kind == NET_CHANGE_RESET) {
 			resetChunk(c.x, c.y);
+			step("reset_chunk");
 			continue;
 		}
 		if (c.x >= SCENE_SIZE || c.y >= SCENE_SIZE || c.shape > 22) continue;
@@ -256,6 +343,7 @@ static void applyChanges(void) {
 			continue;
 		}
 		removeAt(level, c.x, c.y, SHAPE_LAYERS[c.shape]);
+		step("remove");
 		if (c.kind == NET_CHANGE_ADD) addAt(c.id, level, c.plane, c.x, c.y, c.shape, c.rotation);
 		changesApplied++;
 		panelDirty = true;

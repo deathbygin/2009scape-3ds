@@ -11,6 +11,7 @@
 #define MAX_UNPACKED (16u * 1024 * 1024) // far more than any real group
 
 void (*js5_lock_hook)(int lock) = NULL;
+int (*js5_ready_hook)(int archive, uint32_t group, Js5Buffer* out) = NULL;
 
 static void lock_files(int lock) {
 	if (js5_lock_hook) js5_lock_hook(lock);
@@ -273,6 +274,7 @@ int js5_decompress(const Js5Buffer* raw, const int32_t* key, Js5Buffer* out) {
 }
 
 int js5_read_group(Js5Cache* cache, int archive, uint32_t group, const int32_t* key, Js5Buffer* out) {
+	if (js5_ready_hook && !key && js5_ready_hook(archive, group, out)) return 0;
 	Js5Buffer raw;
 	int rc = js5_read_raw(cache, archive, group, &raw, NULL);
 	if (rc != 0) return rc;

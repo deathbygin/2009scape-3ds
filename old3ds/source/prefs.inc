@@ -1,14 +1,14 @@
 // The original's graphics options, which its own screen changes. Those that mean nothing here, such as smooth
 // edges, are only remembered.
 
-#define PREFS_FILE AUTOTEST_DIR "graphics_old.txt" // not the usual version's, whose choices are too much for this one
+#define PREFS_FILE AUTOTEST_DIR "graphics_old2.txt" // not the usual version's, whose choices are too much for this one
 enum { PREF_BRIGHTNESS = 1, PREF_LEVELS = 2, PREF_ROOFS = 3, PREF_DECOR = 5, PREF_FLICKER = 8, PREF_CHARACTER_SHADOWS = 10, PREF_SCENERY_SHADOWS = 11, PREF_LAMPS = 12, PREF_WATER = 14, PREF_FOG = 15, PREF_NO_ROOFS_GONE = 21, PREF_VIEW = 22 }; // the last is ours: one more than the view distance chosen
 
-static int prefs[PREF_COUNT] = {[1] = 3, [2] = 1, [3] = 1, [5] = 0, [6] = 1, [7] = 1, [8] = 1, [9] = 1, [10] = 1, [11] = 0, [12] = 0, [14] = 0, [15] = 1}; // the shadows of scenery, lamps, clear water and small plants are off at first, as each costs time and memory
+static int prefs[PREF_COUNT] = {[1] = 3, [2] = 1, [3] = 1, [5] = 0, [6] = 1, [7] = 1, [8] = 1, [9] = 1, [10] = 0, [11] = 0, [12] = 0, [14] = 0, [15] = 1}; // small plants and the shadows of people are off at first. Those of scenery, clear water and lamps are not in this version
 static int brightnessShown = 3; // what everything on screen was coloured with
 
 static MapDetail detailWanted(void) {
-	return (MapDetail){prefs[PREF_WATER], prefs[PREF_SCENERY_SHADOWS], modeIndex == 0};
+	return (MapDetail){false, false, modeIndex == 0};
 }
 
 static bool detailChanged(void) { // only what is missing matters: what is there and not wanted is just not drawn
@@ -26,6 +26,7 @@ static void prefsLoad(void) {
 	while (f && fscanf(f, "%d %d", &which, &value) == 2) if (which > 0 && which < PREF_COUNT && value >= 0 && value < 8) prefs[which] = value;
 	if (f) fclose(f);
 	if (prefs[PREF_BRIGHTNESS] < 1 || prefs[PREF_BRIGHTNESS] > 4) prefs[PREF_BRIGHTNESS] = 3;
+	prefs[PREF_WATER] = prefs[PREF_SCENERY_SHADOWS] = prefs[PREF_LAMPS] = 0;
 	prefs[PREF_NO_ROOFS_GONE] = 0; // the original does not keep this one
 	brightnessShown = prefs[PREF_BRIGHTNESS];
 	modeIndex = !prefs[PREF_DECOR];
@@ -46,6 +47,7 @@ static int prefsScript(int which, int value) {
 	if (value < 0) return prefs[which];
 	if (which == PREF_BRIGHTNESS) value = value < 1 ? 1 : value > 4 ? 4 : value;
 	else if (which != 11 && which != 16) value = value == 1;
+	if (which == PREF_WATER || which == PREF_SCENERY_SHADOWS || which == PREF_LAMPS) value = 0; // too much for this console
 	if (value == prefs[which]) return value;
 	prefs[which] = value;
 	if (which == PREF_DECOR) modeIndex = !value;

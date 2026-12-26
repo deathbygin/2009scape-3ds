@@ -1315,10 +1315,11 @@ static void finish_entity(Scene* s, SceneEntity* e) {
 
 void scene_merge(Scene* s) {
 	tagSet = s->cancel != NULL;
-	for (int level = 0; level < SCENE_LEVELS; level++) {
-		for (int x = 0; x < SCENE_SIZE; x++) {
+	const SceneFew at = scene_tiles(s);
+	for (int level = at.lowLevel; level < at.highLevel; level++) {
+		for (int x = at.lowX; x < at.highX; x++) {
 			if (cancelled(s)) return;
-			for (int y = 0; y < SCENE_SIZE; y++) {
+			for (int y = at.lowY; y < at.highY; y++) {
 				SceneTile* t = &s->tiles[level][x][y];
 				SceneWall* w = t->wall;
 				if (w && can_merge(w->primary)) {
@@ -1426,11 +1427,17 @@ void scene_drop_sources(Scene* s) {
 		}
 }
 
+void scene_only(Scene* s, int level, int x, int y, int width, int length) {
+	int east = x + width, north = y + length;
+	s->few = (SceneFew){level, level + 1, x, east > SCENE_SIZE ? SCENE_SIZE : east, y, north > SCENE_SIZE ? SCENE_SIZE : north};
+}
+
 void scene_free_objects(Scene* s) {
 	// Backwards, because an object covering several tiles is freed at its first one, and the others still point at it.
-	for (int l = 0; l < SCENE_LEVELS; l++) {
-		for (int x = SCENE_SIZE - 1; x >= 0; x--) {
-			for (int y = SCENE_SIZE - 1; y >= 0; y--) {
+	const SceneFew at = scene_tiles(s);
+	for (int l = at.lowLevel; l < at.highLevel; l++) {
+		for (int x = at.highX - 1; x >= at.lowX; x--) {
+			for (int y = at.highY - 1; y >= at.lowY; y--) {
 				SceneTile* t = &s->tiles[l][x][y];
 				if (t->wall) {
 					free_entity(t->wall->primary);
@@ -1471,7 +1478,11 @@ void scene_free_objects(Scene* s) {
 		s->bases[i] = NULL;
 	}
 	free_models(s->models);
-	memset(s->tiles, 0, sizeof(s->tiles));
+	if (s->few.highX) {
+		for (int l = at.lowLevel; l < at.highLevel; l++)
+			for (int x = at.lowX; x < at.highX; x++) memset(&s->tiles[l][x][at.lowY], 0, sizeof(SceneTile) * (size_t)(at.highY - at.lowY));
+	} else memset(s->tiles, 0, sizeof(s->tiles));
+	memset(&s->few, 0, sizeof(s->few));
 	free(s->sounds);
 	s->sounds = NULL;
 	s->soundCount = s->soundRoom = 0;
@@ -2178,9 +2189,10 @@ static void resolve_entity(Scene* s, SceneEntity* e) {
 }
 
 void scene_resolve_dynamic(Scene* s) {
-	for (int l = 0; l < SCENE_LEVELS; l++)
-		for (int x = 0; x < SCENE_SIZE; x++)
-			for (int y = 0; y < SCENE_SIZE; y++) {
+	const SceneFew at = scene_tiles(s);
+	for (int l = at.lowLevel; l < at.highLevel; l++)
+		for (int x = at.lowX; x < at.highX; x++)
+			for (int y = at.lowY; y < at.highY; y++) {
 				SceneTile* t = &s->tiles[l][x][y];
 				if (t->wall) {
 					resolve_entity(s, t->wall->primary);

@@ -3,9 +3,9 @@
 // in separate buffers, which made these the only draws that changed how the GPU fetches vertices, and hardware only
 // showed the flicker with them on.
 
-#define NPC_POOL_SIZE (6656u * 1024)
+#define NPC_POOL_SIZE (6272u * 1024)
 #define NPC_MODEL_REGION (2560u * 1024) // models get this much, poses the rest, so neither starves the other
-#define NPC_BLEND_REGION (384u * 1024)  // poses between two frames, made anew for every picture
+#define NPC_BLEND_REGION 0u // for poses between two frames, which are not made in this version: everyone moves in the steps the animations have
 // Poses fill one half at a time. When it is full the other half is reused, so the poses on screen stay valid.
 #define NPC_POSE_BANK ((NPC_POOL_SIZE - NPC_MODEL_REGION - NPC_BLEND_REGION) / 2)
 #define NPC_MODEL_MAX 160
@@ -465,6 +465,36 @@ static void collectFrames(void) {
 	framesJob.state = JOB_IDLE;
 }
 
+// In a crowd everyone is somewhere else in some animation, and there is a new pose to work out for most of them in every picture.
+// When that takes too long, those further off take turns, and keep the pose they have until then.
+#define POSE_SLOW_MS 5.0 // for one picture
+#define POSE_FAST_MS 2.5
+#define POSE_TURNS 5
+#define POSE_NEAR 2.0f   // tiles. Whoever is this close only waits when there is a crowd right here
+static int poseTurns = 1, poseTurn = 0;
+static bool poseMay = true;
+static double poseMs = 0;
+static long posesPut = 0; // for the log
+
+static void poseBudget(void) {
+	static double sum = 0;
+	static int frames = 0;
+	poseTurn++;
+	sum += poseMs;
+	poseMs = 0;
+	if (++frames < 8) return;
+	if (sum > POSE_SLOW_MS * frames && poseTurns < POSE_TURNS) poseTurns++;
+	else if (sum < POSE_FAST_MS * frames && poseTurns > 1) poseTurns--;
+	sum = 0;
+	frames = 0;
+}
+
+static bool poseHasTurn(const NetNpc* n) {
+	if (poseTurns == 1 || n == &net.self || !n->hasModel || !n->pose) return true;
+	const float x = n->viewX - targetX, y = -n->viewY - targetZ;
+	return (poseTurns < POSE_TURNS && x * x + y * y < POSE_NEAR * POSE_NEAR) || (n->index + poseTurn) % poseTurns == 0;
+}
+
 // Returns the positions for a pose, building them if needed. NULL means not ready yet.
 static const u8* npcPose(const NpcModel* m, const SeqDef* primary, int primaryFrame, const SeqDef* secondary, int secondaryFrame) {
 	if (!primary && !secondary) return m->restPose;
@@ -484,6 +514,11 @@ static const u8* npcPose(const NpcModel* m, const SeqDef* primary, int primaryFr
 		return NULL;
 	}
 
+	if (!poseMay) {
+		posesPut++;
+		return NULL;
+	}
+	const u64 began = svcGetSystemTick();
 	size_t bytes = (size_t)m->cornerCount * VERT_SIZE;
 	if (npcPoseCount >= NPC_POSE_SLOTS * 3 / 4 || bytes + 32 > npcPoolTop - poseBankStart()) {
 		npcPoseResetWanted = true; // the entity keeps its last pose for this one frame
@@ -498,6 +533,7 @@ static const u8* npcPose(const NpcModel* m, const SeqDef* primary, int primaryFr
 	npcPoses[at] = (NpcPoseSlot){keyA, keyB, out};
 	npcPoseCount++;
 	npcPosesBuilt++;
+	poseMs += (svcGetSystemTick() - began) / (double)CPU_TICKS_PER_MSEC;
 	return out;
 }
 
@@ -833,7 +869,9 @@ static void poseEntity(NetNpc* n, const NpcModel* m, const BasDef* bas) {
 	AnimStep steps[2];
 	entitySteps(n, bas, &steps[0], &steps[1]);
 	const SeqDef *motion = steps[0].seq, *action = steps[1].seq;
+	poseMay = poseHasTurn(n) || n->poseKey != m->key;
 	const u8* pose = seqHere(n->moveSeq) ? npcPose(m, motion, n->moveFrame, action, n->seqFrame) : NULL;
+	poseMay = true;
 	if (pose) {
 		n->pose = pose;
 		n->poseKey = m->key;
@@ -887,7 +925,7 @@ typedef struct {
 
 static size_t blendUsed;
 static int blendLimit = 8, blendCount = 0, blendCalm = 0;
-static bool blendOff = false; // for comparisons in the self-test
+static bool blendOff = true;
 static long blendsMade = 0, blendsNoRoom = 0;
 static double blendMsMax = 0, blendChooseMs = 0, blendPoseMs = 0;
 
@@ -950,7 +988,7 @@ static void blendEffects(void);
 // Runs at the start of a picture, when the GPU has finished with the last one.
 static void blendUpdate(void) {
 	static BlendChoice nearest[BLEND_MAX];
-	if (!online || !npcPool) return;
+	if (!online || !npcPool || NPC_BLEND_REGION == 0) return;
 	u64 tick = svcGetSystemTick();
 	int count = 0;
 	blendUsed = 0;
@@ -1014,6 +1052,7 @@ static void updatePlayer(NetNpc* n, const NetLook* l, int cycles) {
 }
 
 static void updateNpcs(double frameMs) {
+	poseBudget();
 	collectBody();
 	collectFrames();
 	if (noRoomAt && (u32)nowMs() - (u32)noRoomAt >= NO_ROOM_RETRY_MS) {

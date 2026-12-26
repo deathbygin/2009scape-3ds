@@ -212,8 +212,12 @@ static void mapThreadMain(void* arg) {
 	job->done = 1;
 }
 
+static void closeMenu(void);
+static bool areaWaits = false; // the next area is known, and is begun as soon as the builder has stopped
+
 // Stops a background build, if there is one. It gives up within a few objects.
 static void mapCancel(void) {
+	areaWaits = false;
 	if (!mapThread) return;
 	world.cancel = 1;
 	threadJoin(mapThread, U64_MAX);
@@ -449,10 +453,20 @@ static bool mapSameLand(void) {
 	return true;
 }
 
+#ifdef OLD3DS
+static bool mapBeginNow(void) {
+	mapJobSet(net.zoneX, net.zoneY, (const int32_t (*)[4])net.keys, net.regionCount, serverPieces());
+	streamFailures = 0;
+	return streamBeginArea(net.localX, net.localY);
+}
+#endif
+
 // Starts building the area the server asked for behind the old map. Returns false if the player is no longer on the
 // old map, or if no thread could be had, and then the map must be loaded the slow way.
 static bool mapBeginBackground(void) {
+#ifndef OLD3DS // which does not wait here for the builder to stop, as that can take a tenth of a second
 	mapCancel();
+#endif
 	if (!mapLoaded || !mapSameLand()) return false;
 	int x = net.localX + (net.zoneX - mapZoneX) * 8, y = net.localY + (net.zoneY - mapZoneY) * 8;
 	if (x < keptMinX || y < keptMinY || x > keptMaxX || y > keptMaxY) return false;
@@ -461,9 +475,12 @@ static bool mapBeginBackground(void) {
 	if (detailChanged()) return false;
 	if (world_leaves_out(net.zoneX, net.zoneY) != world_leaves_out(mapZoneX, mapZoneY)) return false;
 	mapMoveCoordinates(net.zoneX, net.zoneY);
-	mapJobSet(net.zoneX, net.zoneY, (const int32_t (*)[4])net.keys, net.regionCount, serverPieces());
-	streamFailures = 0;
-	return streamBeginArea(net.localX, net.localY);
+	if (mapThread) {
+		world.cancel = 1;
+		areaWaits = true;
+		return true;
+	}
+	return mapBeginNow();
 #else
 	mapMoveCoordinates(net.zoneX, net.zoneY);
 	mapStartedAt = nowMs();
@@ -522,10 +539,17 @@ static int mapFinishBackground(bool hold) {
 		mapFrameMax = frameMs;
 		mapFrameMaxAt = nowMs() - mapStartedAt;
 	}
-	if (!mapJob->done || hold || mapHold) return 0;
+	if (!mapJob->done || ((hold || mapHold) && !areaWaits)) return 0;
 	threadJoin(mapThread, U64_MAX);
 	threadFree(mapThread);
 	mapThread = NULL;
+	if (areaWaits) { // whatever it made is of the last area
+		mapCancels++;
+		world.cancel = 0;
+		areaWaits = false;
+		if (menuOpen) closeMenu(); // it may have been opened since, and its entries hold tiles of the old area
+		return mapBeginNow() ? 0 : -1;
+	}
 #ifdef OLD3DS
 	long finished = nowMs();
 	if (mapJob->rc != 0) {

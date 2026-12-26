@@ -6,7 +6,9 @@
 
 #define MOVING_POOL_SIZE (1276u * 1024)
 #define MOVING_BLOCKS 384
-#define MOVING_SHOWN 1000   // the nearest ones move and the rest keep still. Only a rune altar's surroundings have more
+#define MOVING_SHOWN 60      // the nearest ones move and the rest keep still
+#define MOVING_REACH 8       // tiles, past which they keep still as well
+#define MOVING_POSES 6       // the most that take their next pose in one picture. The rest follow in the next
 #define MOVING_WAIT_MS 3000 // an animation played once is let go if it cannot be loaded by then
 
 typedef struct {
@@ -272,7 +274,7 @@ static int movingDistance(const MovingPlace* p, int x, int y) {
 
 // Decides which objects move: all in view distance, or the nearest if those are too many.
 static void movingChoose(int x, int y, long now) {
-	int counts[64] = {0}, reach = RADII[radiusIndex] + 2, sum = 0;
+	int counts[64] = {0}, reach = MOVING_REACH, sum = 0;
 	for (int k = 0; k < 2; k++) {
 		MovingSet* s = movingSet(k);
 		for (int i = 0; i < s->placeCount; i++) {
@@ -348,16 +350,19 @@ static void movingUpdate(void) {
 		movingChoose(x, y, now);
 	}
 	// As with people, as many as there is time for are posed between their frames, and always the same ones.
-	int smooth = 0;
+	static int turn = 0;
+	int smooth = 0, posed = 0;
 	bool late = false;
 	u64 start = svcGetSystemTick();
 	for (int k = 0; k < 2; k++) {
 		MovingSet* s = movingSet(k);
-		for (int i = 0; i < s->modelCount; i++) {
-			MovingModel* m = &s->models[i];
-			if (m->users && m->seen) {
+		for (int n = 0; n < s->modelCount; n++) {
+			MovingModel* m = &s->models[(n + turn) % s->modelCount]; // not always the same ones first
+			if (m->users && m->seen && (posed < MOVING_POSES || m->posed < 0 || m->startedAt)) {
+				const int before = m->posed;
 				bool between = !blendOff && smooth < movingSmooth;
 				movingPose(m, m->startedAt != 0, now, between);
+				if (m->posed != before) posed++;
 				if (between) {
 					smooth++;
 					if (!late && blendSince(start) > BLEND_MOVING_MS) {
@@ -369,6 +374,7 @@ static void movingUpdate(void) {
 			m->seen = 0;
 		}
 	}
+	turn = (turn + 1) & 0xFFF;
 	if (late) movingCalm = 0;
 	else if (smooth == movingSmooth && movingSmooth < MOVING_BLOCKS && blendSince(start) < BLEND_MOVING_MS * 0.7 && ++movingCalm >= 30) {
 		movingCalm = 0;
@@ -385,7 +391,7 @@ static void movingDraw(const C3D_Mtx* mapMvp) {
 		MovingSet* s = movingSet(k);
 		for (int i = 0; i < s->placeCount; i++) {
 			const MovingPlace* p = &s->places[i];
-			if (!p->on || (modeIndex == 1 && mapDetail.decor && p->layer == 3) || roofHides(p->level, p->x, p->y)) continue;
+			if (!p->on || (modeIndex == 1 && mapDetail.decor && p->layer == 3) || roofHides(p->level, p->x, p->y) || furnitureHides(p->level, p->x, p->y, p->layer)) continue;
 			for (int n = 0; n < p->partCount; n++) {
 				const MovingPart* part = &p->parts[n];
 				MovingModel* m = &s->models[part->model];
@@ -544,6 +550,7 @@ static void movingOnce(int seq, int level, int x, int y, int layer, int shape, i
 	if (id == -1) return;
 	LocPlacement placement = {id, shape, rotation, level, x, y};
 	scene.keepBones = 1;
+	sceneOnly(id, level, x, y);
 	scene_add_loc(&scene, &placement);
 	scene_merge(&scene);
 	scene_resolve_dynamic(&scene);

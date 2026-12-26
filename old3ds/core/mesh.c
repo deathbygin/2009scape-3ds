@@ -176,6 +176,7 @@ static int start_chunk(Builder* b) {
 	MeshChunk* c = &m->chunks[m->chunkCount++];
 	memset(c, 0, sizeof(*c));
 	c->sector = (uint32_t)b->sector;
+	for (int i = 0; i < 16; i++) for (int l = 0; l < SCENE_LEVELS; l++) c->boxes[i][l] = (MeshBox){{127, 127, 127}, {-128, -128, -128}};
 	if (m->parts) memset(m->parts[m->chunkCount - 1], 0, sizeof(MeshParts));
 	b->chunk = c;
 	b->vertexCount = 0;
@@ -201,6 +202,22 @@ static void open_cell(Builder* b) {
 	c->start = b->indexCount;
 	c->minX = c->minY = c->minZ = 32767;
 	c->maxX = c->maxY = c->maxZ = -32768;
+}
+
+static int8_t box_step(int v, int up) {
+	v = (v + (up ? MESH_BOX_STEP - 1 : 0)) >> 5;
+	return (int8_t)(v < -128 ? -128 : v > 127 ? 127 : v);
+}
+
+// The cell's floor that is being added to takes up this place as well.
+static void grow_box(Builder* b, const int16_t* p) {
+	MeshBox* box = &b->chunk->boxes[b->cell][b->part >> 2 & (SCENE_LEVELS - 1)];
+	const int from[3] = {b->sector % MESH_SECTOR_GRID * 1024, 0, b->sector / MESH_SECTOR_GRID * 1024};
+	for (int i = 0; i < 3; i++) {
+		int8_t low = box_step(p[i] - from[i], 0), high = box_step(p[i] - from[i], 1);
+		if (low < box->low[i]) box->low[i] = low;
+		if (high > box->high[i]) box->high[i] = high;
+	}
 }
 
 // One corner as it goes to the GPU. For a textured one, rgb is only the light.
@@ -323,6 +340,7 @@ static void add_triangle(Builder* b, Corner* c, int texture, int alpha) {
 		if (p[1] > m->maxY) m->maxY = p[1];
 		if (p[2] < m->minZ) m->minZ = p[2];
 		if (p[2] > m->maxZ) m->maxZ = p[2];
+		grow_box(b, p);
 		index[k] = (uint16_t)add_vertex(b, v[k]);
 	}
 	b->mesh->triangles++;
@@ -538,6 +556,12 @@ static void end_object(Builder* b, int level, int x, int y, int layer, int id, i
 	m->objectCount++;
 }
 
+static void add_furniture(Builder* b, const SceneScenery* s, int level, int x, int y) {
+	begin_object(b);
+	add_entity(b, s->entity, s->xFine, s->zFine, s->yFine);
+	end_object(b, level, x, y, 2, s->locId, s->xMax - s->xMin + 1, s->yMax - s->yMin + 1);
+}
+
 static void add_tile_objects(Builder* b, int level, int x, int y) {
 	const SceneTile* t = &b->scene->tiles[level][x][y];
 	if (t->wall) {
@@ -556,9 +580,8 @@ static void add_tile_objects(Builder* b, int level, int x, int y) {
 	for (int i = 0; i < t->sceneryCount; i++) {
 		const SceneScenery* s = t->scenery[i];
 		if (s->xMin != x || s->yMin != y) continue;
-		begin_object(b);
-		add_entity(b, s->entity, s->xFine, s->zFine, s->yFine);
-		end_object(b, level, x, y, 2, s->locId, s->xMax - s->xMin + 1, s->yMax - s->yMin + 1);
+		if (b->mesh && mesh_furniture(&b->scene->terrain, level, x, y, s->shape)) continue; // comes later
+		add_furniture(b, s, level, x, y);
 	}
 }
 
@@ -763,6 +786,10 @@ int mesh_build(Mesh* mesh, const Scene* scene, const uint32_t* palette, uint8_t*
 		int baseX = (sector % MESH_SECTOR_GRID) * 8, baseY = (sector / MESH_SECTOR_GRID) * 8;
 		for (int cell = 0; cell < 16; cell++) {
 			b.cell = cell;
+			if (scene->cancel && *scene->cancel) { // someone may be waiting for this
+				rc = -3;
+				goto done;
+			}
 			int cx = (cell & 1) | (cell >> 2 & 1) << 1, cy = (cell >> 1 & 1) | (cell >> 3 & 1) << 1;
 			// Main geometry first, ground decor last, so decor can be left out by drawing less of the cell.
 			for (int pass = 0; pass < 2; pass++) {
@@ -773,8 +800,16 @@ int mesh_build(Mesh* mesh, const Scene* scene, const uint32_t* palette, uint8_t*
 					b.part = pass * SCENE_LEVELS * 4 + part;
 					for (int level = 0; level < SCENE_LEVELS; level++) {
 						if (mesh_floor(&scene->terrain, level, x, y) != part >> 2) continue;
-						if (pass == 0) add_tile_main(&b, level, x, y);
-						else if (scene->tiles[level][x][y].ground) {
+						if (pass == 0) {
+							add_tile_main(&b, level, x, y);
+							continue;
+						}
+						const SceneTile* t = &scene->tiles[level][x][y];
+						for (int i = 0; i < t->sceneryCount; i++) {
+							const SceneScenery* s = t->scenery[i];
+							if (s->xMin == x && s->yMin == y && mesh_furniture(&scene->terrain, level, x, y, s->shape)) add_furniture(&b, s, level, x, y);
+						}
+						if (scene->tiles[level][x][y].ground) {
 							const SceneGround* g = scene->tiles[level][x][y].ground;
 							begin_object(&b);
 							add_entity(&b, g->entity, g->xFine, g->zFine, g->yFine);

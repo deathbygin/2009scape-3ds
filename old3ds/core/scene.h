@@ -42,6 +42,12 @@ typedef struct {
 	uint16_t rows[SCENE_SECTORS]; // a bit for each sector from west to east, southernmost row first
 } SceneWindow;
 
+// The tiles that have anything on them, when that is known to be few: from low up to but not including high. Not used when
+// highX is 0. A scene made for one object is then gone through in no time, where all its tiles are 43,264.
+typedef struct {
+	int lowLevel, highLevel, lowX, highX, lowY, highY;
+} SceneFew;
+
 static inline int window_has(const SceneWindow* w, int sectorX, int sectorY) {
 	return sectorX >= 0 && sectorY >= 0 && sectorX < SCENE_SECTORS && sectorY < SCENE_SECTORS && (w->rows[sectorY] >> sectorX & 1);
 }
@@ -165,6 +171,7 @@ typedef struct {
 	int stateCount, stateRoom;
 	const int32_t* varps; // the server's variables, which choose the variants. All 0 when NULL
 	SceneWindow window;
+	SceneFew few; // see there
 	PlacedList* record; // when set, what is placed is added to it
 	int keepBones; // set when an object is about to be animated that does not move by itself
 	uint8_t noDecor; // objects on the ground that have no use get no geometry
@@ -177,6 +184,12 @@ void scene_free(Scene* s);
 void scene_free_objects(Scene* s); // all but the terrain, after which more can be built on it
 
 // Adds one placement, as SceneGraph.addLoc does. Terrain must already be read.
+// Says that until it is freed, the scene will only have what is put on this square of tiles of one level.
+void scene_only(Scene* s, int level, int x, int y, int width, int length);
+static inline SceneFew scene_tiles(const Scene* s) {
+	return s->few.highX ? s->few : (SceneFew){0, SCENE_LEVELS, 0, SCENE_SIZE, 0, SCENE_SIZE};
+}
+
 void scene_add_loc(Scene* s, const LocPlacement* p);
 const LocDef* scene_get_loc(Scene* s, int id);
 

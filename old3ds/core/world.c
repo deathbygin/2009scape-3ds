@@ -4,6 +4,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int by_region(const void* a, const void* b) {
+	return ((const RegionKey*)a)->region - ((const RegionKey*)b)->region;
+}
+
+// The key of the file for a region, or NULL. The server sends its own, so these are for looking at the world without one.
+static const int32_t* file_key(const World* w, int region) {
+	const RegionKey want = {.region = region}, *k = w->keyCount ? bsearch(&want, w->keys, (size_t)w->keyCount, sizeof(want), by_region) : NULL;
+	return k ? k->key : NULL;
+}
+
 static void load_keys(World* w, const char* path) {
 	FILE* f = fopen(path, "rb");
 	if (!f) return;
@@ -18,14 +28,19 @@ static void load_keys(World* w, const char* path) {
 	if (fread(text, 1, (size_t)n, f) != (size_t)n) n = 0;
 	text[n] = 0;
 	fclose(f);
+	int room = 0;
+	for (const char* p = text; (p = strstr(p, "\"regionId\"")); p++) room++;
+	if (!(w->keys = malloc(sizeof(RegionKey) * (size_t)(room + 1)))) room = 0;
 	for (char* p = strstr(text, "\"regionId\""); p; p = strstr(p + 1, "\"regionId\"")) {
 		char* id = strchr(p + 10, '"');
 		char* k = strstr(p, "\"keys\"");
 		if (!id || !k || !(k = strchr(k + 6, '"'))) break;
 		int region = atoi(id + 1);
-		if (region >= 0 && region < 65536 && sscanf(k + 1, "%d,%d,%d,%d", &w->keys[region][0], &w->keys[region][1], &w->keys[region][2], &w->keys[region][3]) == 4)
-			w->hasKey[region] = 1;
+		int32_t v[4];
+		if (region >= 0 && region < 65536 && w->keyCount < room && sscanf(k + 1, "%ld,%ld,%ld,%ld", (long*)&v[0], (long*)&v[1], (long*)&v[2], (long*)&v[3]) == 4)
+			w->keys[w->keyCount++] = (RegionKey){region, {v[0], v[1], v[2], v[3]}};
 	}
+	if (w->keyCount) qsort(w->keys, (size_t)w->keyCount, sizeof(RegionKey), by_region);
 	free(text);
 }
 
@@ -38,9 +53,6 @@ int world_open(World* w, const char* cacheDir, const char* keysPath, double brig
 	if (world_step_hook) world_step_hook();
 	if ((rc = js5_load_index(&w->cache, 5)) != 0) return rc;
 	if ((rc = terrain_load_types(&w->cache, &w->types)) != 0) return rc;
-	w->keys = calloc(65536, sizeof(*w->keys));
-	w->hasKey = calloc(65536, 1);
-	if (!w->keys || !w->hasKey) return -30;
 	load_keys(w, keysPath);
 	terrain_build_palette(w->palette, brightness);
 	return 0;
@@ -49,7 +61,8 @@ int world_open(World* w, const char* cacheDir, const char* keysPath, double brig
 void world_close(World* w) {
 	terrain_free_types(&w->types);
 	free(w->keys);
-	free(w->hasKey);
+	w->keys = NULL;
+	w->keyCount = 0;
 	js5_close(&w->cache);
 }
 
@@ -186,7 +199,7 @@ int world_read_pieces(World* w, Scene* scene, const int32_t (*pieces)[WORLD_ZONE
 			}
 	for (int i = 0; i < count && rc == 0 && !w->cancel; i++) {
 		int region = sources[i].region;
-		rc = source_read(w, &sources[i], keys && i < keyCount ? keys[i] : w->hasKey[region] ? w->keys[region] : NULL);
+		rc = source_read(w, &sources[i], keys && i < keyCount ? keys[i] : file_key(w, region));
 	}
 	for (int step = 0; step < 2 && rc == 0; step++) {
 		for (int level = 0; level < SCENE_LEVELS; level++)
@@ -315,7 +328,7 @@ static void build_regions(World* w, Scene* scene, int zoneX, int zoneY, const in
 			char name[32];
 			snprintf(name, sizeof(name), "l%d_%d", rx, ry);
 			int group = region_blacklisted(zoneX, zoneY, rx, ry) ? -1 : js5_find_group(&w->cache.index[5], name);
-			const int32_t* key = keys && index < keyCount ? keys[index] : w->hasKey[region] ? w->keys[region] : NULL;
+			const int32_t* key = keys && index < keyCount ? keys[index] : file_key(w, region);
 			Js5Buffer file;
 			if (group < 0 || js5_read_group(&w->cache, 5, (uint32_t)group, key, &file) != 0) continue;
 			loc_read_placements(file.data, file.size, rx * 64 - originX, ry * 64 - originY, place, scene);

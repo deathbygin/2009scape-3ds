@@ -39,6 +39,13 @@ typedef struct {
 	uint8_t used;
 } MeshCell;
 
+// In steps of MESH_BOX_STEP game units from the corner of the chunk. Those at the very end of what fits have no end. Empty
+// when low is above high.
+#define MESH_BOX_STEP 32
+typedef struct {
+	int8_t low[3], high[3];
+} MeshBox;
+
 typedef struct {
 	uint32_t sector, vertexCount, indexCount, runCount, groundCount, washCount;
 	uint8_t* vertices;
@@ -47,6 +54,7 @@ typedef struct {
 	uint16_t* ground;  // the lowest ground once more, which is what shadows fall on
 	uint16_t* wash;    // all that is under water once more, right after ground. Its corners have the colour of the water and how much of it
 	MeshCell cells[16]; // 2x2-tile cells in Morton order
+	MeshBox boxes[16][SCENE_LEVELS]; // what each floor of each cell takes up, for leaving out those that are not in view
 } MeshChunk;
 
 // Where one placed object lives in the index data, so it can be hidden later. One with textures is in several places.
@@ -67,7 +75,8 @@ typedef struct {
 } MeshSpan;
 
 // Where each tile of each floor ends within a cell, in triangles from its start, so that floors above can be left out.
-// First the main part and then the ground decor, each by floor and then by tile: x and y odd are 2 and 1.
+// First the main part and then the ground decor, each by floor and then by tile: x and y odd are 2 and 1. With the ground
+// decor of the floors above the lowest comes their furniture, which nobody misses from below.
 #define MESH_CELL_PARTS (2 * SCENE_LEVELS * 4)
 typedef uint16_t MeshParts[16][MESH_CELL_PARTS];
 
@@ -88,6 +97,11 @@ typedef struct {
 // The floor a stored level is part of. A bridge is stored one up, over what is under it.
 static inline int mesh_floor(const TerrainScene* t, int level, int x, int y) {
 	return level > 0 && t->flags[1][x][y] & 2 ? level - 1 : level;
+}
+
+// Whether an object is something that stands indoors, on a floor above the lowest. What is out on a roof is not.
+static inline int mesh_furniture(const TerrainScene* t, int level, int x, int y, int shape) {
+	return (shape == 10 || shape == 11) && t->flags[level][x][y] & 4 && mesh_floor(t, level, x, y) > 0;
 }
 
 // Takes the memory that every build needs, and keeps it. Blocks this large may not be found again later, when what is free

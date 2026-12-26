@@ -9,11 +9,12 @@
 #define OLD_LOG_SWITCH "sdmc:/3ds/rs3ds/old3ds_log_on.txt"
 #define OLD_LOG_EVERY_MS 10000
 
+static bool stepsOn = false; // steps of a frame are timed: with the log, the self-test or the test route
 static bool oldLogOn = false, oldLogHeld = false; // held while the self-test does its own counting
 
 static void oldLogBegin(void) {
 	struct stat there;
-	oldLogOn = stat(OLD_LOG_SWITCH, &there) == 0;
+	oldLogOn = stepsOn = stat(OLD_LOG_SWITCH, &there) == 0;
 }
 
 // What the map on screen was built with, and what the next is. What is off is not made at all, which spares the time and
@@ -34,7 +35,8 @@ static float frameShare(void) {
 }
 
 // What each part of the frames took since the last line about them.
-enum { PART_INPUT, PART_ONLINE, PART_NPCS, PART_RENDER, PART_PANEL, PART_COUNT };
+// PART_WAIT is what was spent in PART_RENDER on waiting for the next picture's turn, and PART_GPU on the GPU.
+enum { PART_INPUT, PART_ONLINE, PART_NPCS, PART_RENDER, PART_PANEL, PART_WAIT, PART_GPU, PART_COUNT };
 static double partMs[PART_COUNT];
 static long panelsDrawn = 0;
 
@@ -61,6 +63,50 @@ static void oldLog(const char* format, ...) {
 	va_end(list);
 	fputc('\n', f);
 	fclose(f);
+}
+
+// Which step of a frame took long. Slow frames are kept in memory and go to the card with the line of every ten seconds, since
+// writing each at once would make the next one slow.
+#define STEP_LEAST_MS 2.0
+#define SLOW_FRAME_MS 45.0
+#define SLOW_KEPT 40
+static u64 stepAt = 0;
+static char stepText[160];
+static char slowLines[SLOW_KEPT][300];
+static int slowCount = 0;
+static long slowMissed = 0;
+
+static void stepsBegin(void) {
+	stepText[0] = 0;
+	if (stepsOn) stepAt = svcGetSystemTick();
+}
+
+static void step(const char* name) {
+	if (!stepsOn) return;
+	u64 now = svcGetSystemTick();
+	double ms = (now - stepAt) / (double)CPU_TICKS_PER_MSEC;
+	size_t n = strlen(stepText);
+	if (ms >= STEP_LEAST_MS && n < sizeof(stepText)) snprintf(stepText + n, sizeof(stepText) - n, " %s=%.0f", name, ms);
+	stepAt = now;
+}
+
+static void slowNote(double frameMs, const double* before, int map) {
+	if (frameMs < SLOW_FRAME_MS) return;
+	if (slowCount == SLOW_KEPT) {
+		slowMissed++;
+		return;
+	}
+	double p[PART_COUNT];
+	for (int i = 0; i < PART_COUNT; i++) p[i] = partMs[i] - before[i];
+	snprintf(slowLines[slowCount++], sizeof(slowLines[0]), "slow frame=%.0f at=%.1f input=%.0f online=%.0f (people=%.0f) render=%.0f (turn=%.0f gpu=%.0f) panel=%.0f building=%d steps:%s", frameMs, (nowMs() - 60000) / 1000.0,
+		p[PART_INPUT], p[PART_ONLINE], p[PART_NPCS], p[PART_RENDER], p[PART_WAIT], p[PART_GPU], p[PART_PANEL], map, stepText);
+}
+
+static void slowWrite(void) {
+	for (int i = 0; i < slowCount; i++) oldLog("  %s", slowLines[i]);
+	if (slowMissed) oldLog("  and %ld more slow frames", slowMissed);
+	slowCount = 0;
+	slowMissed = 0;
 }
 
 static void oldLogMemory(const char* where) {

@@ -53,7 +53,7 @@ static void oldRun(int ms, bool turns) {
 		oldFrames++;
 		if (hudFrameMs > 60 && oldSlow < 60) {
 			oldSlow++;
-			fprintf(testOut, "   slow frame=%.0f input=%.0f online=%.0f (people=%.0f) render=%.0f panel=%.0f swap=%ld map=%d\n", hudFrameMs, partMs[PART_INPUT] - before[PART_INPUT], partMs[PART_ONLINE] - before[PART_ONLINE], partMs[PART_NPCS] - before[PART_NPCS], partMs[PART_RENDER] - before[PART_RENDER], partMs[PART_PANEL] - before[PART_PANEL], mapSwaps - swaps0, mapThread ? 1 + mapJob->more : 0);
+			fprintf(testOut, "   slow frame=%.0f input=%.0f online=%.0f (people=%.0f) render=%.0f panel=%.0f (turn=%.0f gpu=%.0f) swap=%ld map=%d steps:%s\n", hudFrameMs, partMs[PART_INPUT] - before[PART_INPUT], partMs[PART_ONLINE] - before[PART_ONLINE], partMs[PART_NPCS] - before[PART_NPCS], partMs[PART_RENDER] - before[PART_RENDER], partMs[PART_PANEL] - before[PART_PANEL], partMs[PART_WAIT] - before[PART_WAIT], partMs[PART_GPU] - before[PART_GPU], mapSwaps - swaps0, mapThread ? 1 + mapJob->more : 0, stepText);
 		}
 		oldNote();
 	}
@@ -64,6 +64,7 @@ static bool oldTourTest(size_t from, size_t to) {
 		{3293, 3174, "al_kharid"}, {3093, 3493, "edgeville"}, {2662, 3305, "ardougne"}, {2757, 3478, "camelot"}, {2607, 3093, "yanille"}, {3428, 3538, "canifis"}, {2813, 3440, "catherby"}, {2660, 2660, "pest_control"}, {3213, 3428, "varrock_again"}};
 	static const int WAYS[8][2] = {{1, 0}, {1, 0}, {0, 1}, {0, 1}, {-1, 0}, {-1, 0}, {0, -1}, {0, -1}};
 	bool all = true;
+	stepsOn = true;
 	for (size_t i = from; i < to && net.connected; i++) {
 		char command[48];
 		long pauses = mapPauses, noRoom = mapNoRoom, retries = streamRetries, packs = streamPacks, swaps = mapSwaps;
@@ -81,6 +82,7 @@ static bool oldTourTest(size_t from, size_t to) {
 		memset(partMs, 0, sizeof(partMs));
 		panelsDrawn = 0;
 		oldLogHeld = true;
+		const long poses0 = npcPosesBuilt, bodies0 = npcModelsBuilt, resets0 = npcPoolResets;
 		u64 draws0 = svcGetSystemTick();
 		static u8 trial[320 * 240 * 3];
 		skinPanel(trial, 320, 0, 0, 320, SCREEN_H);
@@ -104,6 +106,7 @@ static bool oldTourTest(size_t from, size_t to) {
 		oldLogHeld = false;
 		double stillMs = oldFrameSum / oldFrames, stillWorst = oldFrameWorst;
 		for (int p = 0; p < PART_COUNT; p++) oldParts[p] = partMs[p] / oldFrames;
+		fprintf(testOut, "   poses made=%ld models made=%ld resets=%ld lost=%ld turns=%d put_off=%ld in frames=%ld, script files taken=%ld\n", npcPosesBuilt - poses0, npcModelsBuilt - bodies0, npcPoolResets - resets0, npcPoseLost, poseTurns, posesPut, oldFrames, readyTaken);
 		char path[80];
 		snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_old_%s.bmp", PLACES[i].name);
 		capture(GFX_TOP, path);
@@ -134,7 +137,7 @@ static bool oldTourTest(size_t from, size_t to) {
 		all &= ok;
 		fprintf(testOut, "old %s ok=%d load_ms=%ld filled_ms=%ld caught_ms=%ld missing_most=%d swaps=%ld pauses=%ld no_room=%ld retries=%ld packs=%ld heap_kb=%lu arena_kb=%lu of %lu mesh_kb=%lu reach_kb=%lu of %lu chunks=%lu objects=%lu picks=%d\n", PLACES[i].name, ok, loadMs, filledMs, caughtMs, missingMost,
 			mapSwaps - swaps, mapPauses - pauses, mapNoRoom - noRoom, streamRetries - retries, streamPacks - packs, (unsigned long)oldHeapPeak >> 10, (unsigned long)oldArenaPeak >> 10, (unsigned long)__ctru_heap_size >> 10, (unsigned long)oldMeshPeak >> 10, (unsigned long)oldReachPeak >> 10, (unsigned long)meshPoolSize >> 10, (unsigned long)oldChunkPeak, (unsigned long)oldObjectPeak, pickCount);
-		fprintf(testOut, "   turning ms=%.1f worst=%.0f input=%.1f online=%.1f people=%.1f render=%.1f panel=%.1f panels=%ld draws=%d tris=%d npcs=%d players=%d models=%d | running ms=%.1f worst=%.0f panels_wrong=%d panel_all=%.1f skin=%.1f tabs=%.1f map=%.1f view=%.1f free=%ld spared=%ld mix=%.2f linear_kb=%lu corrupt=%ld guards=%ld list=%ld\n", stillMs, stillWorst, oldParts[PART_INPUT], oldParts[PART_ONLINE], oldParts[PART_NPCS], oldParts[PART_RENDER], oldParts[PART_PANEL], panelsDrawn,
+		fprintf(testOut, "   turning ms=%.1f worst=%.0f input=%.1f online=%.1f people=%.1f render=%.1f (turn=%.1f gpu=%.1f) panel=%.1f panels=%ld draws=%d tris=%d npcs=%d players=%d models=%d | running ms=%.1f worst=%.0f panels_wrong=%d panel_all=%.1f skin=%.1f tabs=%.1f map=%.1f view=%.1f free=%ld spared=%ld mix=%.2f linear_kb=%lu corrupt=%ld guards=%ld list=%ld\n", stillMs, stillWorst, oldParts[PART_INPUT], oldParts[PART_ONLINE], oldParts[PART_NPCS], oldParts[PART_RENDER], oldParts[PART_WAIT], oldParts[PART_GPU], oldParts[PART_PANEL], panelsDrawn,
 			draws, tris, net.npcCount, net.playerCount, npcModelCount, runMs, runWorst, panelsWrong, panelMs, skinMs, tabMs, mapMs, RADII[radiusIndex], pacedFree, posesSpared, audioBlocks ? mixMsSum / audioBlocks : 0.0, (unsigned long)linearSpaceFree() >> 10, meshCorrupt, guardDamage, listDamage);
 		fflush(testOut);
 	}

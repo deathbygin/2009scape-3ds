@@ -80,15 +80,16 @@ typedef struct {
 	u16 seen;        // which cells are in view
 	Cell cells[16];  // 2x2-tile cells in Morton order
 	Cell groups[4];  // 4x4-tile groups: each covers four consecutive cells
-	u16 gone[16];    // which floors and tiles of each cell are left out, four bits to a floor
+	u32 gone[16];    // which parts of each cell are left out: four to a floor, first the main ones and then the rest
+	u32 hide[16];    // the same for this picture, with the floors that are not in view
 } Chunk;
 
 static const char* const SCENE_NAMES[] = {"lumbridge", "varrock", "grand_exchange"};
 #define SCENE_COUNT 3
 static const int SCENE_TILES[SCENE_COUNT][2] = {{3222, 3218}, {3213, 3428}, {3165, 3487}};
 #ifdef OLD3DS
-static const float RADII_MOST[] = {12, 15, 18, 20}; // no further than there are squares
-static float RADII[] = {12, 15, 18, 20};             // what is shown now, which viewAdapt brings in when the game gets slow
+static const float RADII_MOST[] = {9, 12, 15, 18}; // no further than there are squares
+static float RADII[] = {9, 12, 15, 18};              // what is shown now, which viewAdapt brings in when the game gets slow
 #else
 static const int RADII[] = {15, 20, 25, 28};
 #endif
@@ -127,7 +128,7 @@ static float cursorX = 200.0f, cursorY = 120.0f;
 static double hudFrameMs = 0;
 static long actionsSent = 0; // game actions sent to the server, one per deliberate press
 static float playerViewX, playerViewZ, playerViewH;
-#define MAX_PICK_OBJECTS 16384
+#define MAX_PICK_OBJECTS 2048 // the most seen round the player is 472
 static PickObject* pickList;
 static int pickCount = 0;
 typedef struct {
@@ -229,6 +230,8 @@ static void drawPlayerMarker(void);
 static void drawGameCursor(void);
 static void drawNpcs(const C3D_Mtx* mvp);
 static void shadowsStep(void);
+static void overlaysSend(void);
+static void readyUpdate(void);
 static void drawShadows(void);
 static void drawWater(void);
 static void drawBottom(void);
@@ -407,8 +410,60 @@ static void drawRunAdd(u32 start, u32 count) {
 	drawRun.count += count;
 }
 
+// One side of what the camera sees, in game units from the map's corner: inside is below 0.
+typedef struct {
+	float x, y, z, w, aX, aY, aZ;
+} SidePlane;
+
+static void sidePlanes(SidePlane* out, int shiftX, int shiftY) {
+	for (int i = 0; i < 5; i++) {
+		const float side = i & 1 ? -1.0f : 1.0f;
+		float x, y, z, w;
+		if (i == 4) { // what is behind the eye
+			x = -viewTest.fX;
+			y = -viewTest.fY;
+			z = -viewTest.fZ;
+			w = SKY_NEAR;
+		} else if (i < 2) {
+			x = side * viewTest.rX - viewTest.fX * viewTest.tanH;
+			y = -viewTest.fY * viewTest.tanH;
+			z = side * viewTest.rZ - viewTest.fZ * viewTest.tanH;
+			w = 0;
+		} else {
+			x = side * viewTest.uX - viewTest.fX * viewTest.tanV;
+			y = side * viewTest.uY - viewTest.fY * viewTest.tanV;
+			z = side * viewTest.uZ - viewTest.fZ * viewTest.tanV;
+			w = 0;
+		}
+		w -= x * (viewTest.eyeX + shiftX) + y * viewTest.eyeY + z * (viewTest.eyeZ - shiftY);
+		// The mesh counts in 128ths of a tile, down and north where the view has up and south.
+		out[i] = (SidePlane){x / 128.0f, -y / 128.0f, -z / 128.0f, w, fabsf(x) / 128.0f, fabsf(y) / 128.0f, fabsf(z) / 128.0f};
+	}
+}
+
+// Which parts of a cell are of floors that are wholly outside of the view. High buildings beside the player have most of
+// their triangles there, while their lowest floor is in view.
+static u32 floorsOut(const MeshChunk* m, int cell, const SidePlane* sides) {
+	const float west = (float)(m->sector % MESH_SECTOR_GRID * 1024), south = (float)(m->sector / MESH_SECTOR_GRID * 1024);
+	u32 out = 0;
+	for (int l = 0; l < SCENE_LEVELS; l++) {
+		const MeshBox* b = &m->boxes[cell][l];
+		if (b->low[0] > b->high[0]) continue;
+		if (b->low[0] == -128 || b->low[1] == -128 || b->low[2] == -128 || b->high[0] == 127 || b->high[1] == 127 || b->high[2] == 127) continue; // bigger than what fits
+		const float half = MESH_BOX_STEP * 0.5f, x = west + (b->low[0] + b->high[0]) * half, y = (b->low[1] + b->high[1]) * half, z = south + (b->low[2] + b->high[2]) * half;
+		const float w = (b->high[0] - b->low[0]) * half, h = (b->high[1] - b->low[1]) * half, d = (b->high[2] - b->low[2]) * half;
+		for (int i = 0; i < 5; i++) {
+			const SidePlane* s = &sides[i];
+			if (s->x * x + s->y * y + s->z * z + s->w <= s->aX * w + s->aY * h + s->aZ * d) continue;
+			out |= 0x000F000Fu << (l * 4);
+			break;
+		}
+	}
+	return out;
+}
+
 // Each chunk has its textured triangles in order of texture, then cell, then part.
-static void drawTexturedMap(int stream) {
+static void drawTexturedMap(void) {
 	const bool water = waterShown();
 	for (u32 i = 0; i < chunkCount; i++) {
 		const Chunk* c = &chunks[i];
@@ -419,7 +474,7 @@ static void drawTexturedMap(int stream) {
 		for (u32 r = 0; r < c->runCount; r++) {
 			const MeshRun* run = &c->runs[r];
 			if (run->texture >= MESH_WATER && water) break; // which comes last, and is drawn later
-			if (!(c->seen >> run->cell & 1) || (c->gone[run->cell] >> (run->part & 15) & 1) || (stream && run->part >= MESH_CELL_PARTS / 2)) continue;
+			if (!(c->seen >> run->cell & 1) || (c->hide[run->cell] >> run->part & 1)) continue;
 			int texture = run->texture & (MESH_WATER - 1);
 			if (texture != textureNow) {
 				drawRunEnd();
@@ -472,9 +527,11 @@ static void drawScene(void) {
 	viewTest.kV = kV;
 	float radius = (float)RADII[radiusIndex];
 	int stream = modeIndex == 1 && mapDetail.decor ? 1 : 0; // built without, what is left has a use
-	const bool coarse = false;
-	int units = coarse ? 4 : 16;
-	float nominalRadius = coarse ? 3.25f : 1.625f;
+	const u32 plants = stream ? 0xFu << 16 : 0; // only those on the ground floor have been asked to go
+	const int units = 16;
+	const float nominalRadius = 1.625f;
+	SidePlane sides[5];
+	sidePlanes(sides, mapShiftX, mapShiftY);
 
 	roofUpdate(eyeX, eyeZ);
 	const float mapX = targetX + mapShiftX, mapZ = targetZ - mapShiftY, mapEyeX = eyeX + mapShiftX, mapEyeZ = eyeZ - mapShiftY;
@@ -483,10 +540,10 @@ static void drawScene(void) {
 	bool cut = false;
 	for (u32 i = 0; i < chunkCount; i++) {
 		Chunk* c = &chunks[i];
-		const Cell* list = coarse ? c->groups : c->cells;
+		const Cell* list = c->cells;
 		c->seen = 0;
 		for (int u = 0; u < units; u++) {
-			bool visible = false;
+			bool visible = false, whole = false;
 			if (list[u].r > 0) {
 				const Cell* cell = &list[u];
 				float px = cell->nomX - mapX, pz = cell->nomZ - mapZ;
@@ -495,10 +552,13 @@ static void drawScene(void) {
 					float depth = dx * fX + dy * fY + dz * fZ;
 					float across = fabsf(dx * rX + dz * rZ);
 					float upward = fabsf(dx * uX + dy * uY + dz * uZ);
+					whole = depth >= 0.5f + cell->r && across - depth * tanH <= -cell->r * kH && upward - depth * tanV <= -cell->r * kV;
 					visible = noViewTest || (depth >= 0.5f - cell->r && across - depth * tanH <= cell->r * kH && upward - depth * tanV <= cell->r * kV);
 				}
 			}
-			if (visible) c->seen |= 1u << u;
+			if (!visible) continue;
+			c->hide[u] = c->gone[u] | plants | (whole || noViewTest ? 0 : floorsOut(&mesh.chunks[i], u, sides));
+			if (c->hide[u] != 0xFFFFFFFFu) c->seen |= 1u << u;
 		}
 	}
 	// Straight ahead the map goes on for the radius past the player, and towards the sides of the screen it ends sooner.
@@ -507,7 +567,7 @@ static void drawScene(void) {
 	lampsUpdate(mapX, -mapZ, radius);
 	worldLightBegin((ahead * 0.75f + beside * turn * 0.25f) * cosP + down);
 	// What has a texture goes first, since panes of glass and the like do not, and have to come after what is behind them.
-	drawTexturedMap(stream);
+	drawTexturedMap();
 	for (u32 i = 0; i < chunkCount; i++) {
 		Chunk* c = &chunks[i];
 		if (!c->seen) continue;
@@ -515,21 +575,25 @@ static void drawScene(void) {
 			cut = true;
 			break;
 		}
-		const Cell* list = coarse ? c->groups : c->cells;
+		const Cell* list = c->cells;
 		drawRun.chunk = c;
 		drawRun.bound = false;
 		lampsForSquare((int)i);
 		// Neighbouring units touch, so a visible run is one draw, unless something left out in between breaks it.
 		for (int u = 0; u < units; u++) {
 			if (!(c->seen >> u & 1)) continue;
-			if (!c->gone[u]) {
-				drawRunAdd(list[u].start, list[u].count[stream]);
+			if (!c->hide[u]) {
+				drawRunAdd(list[u].start, list[u].count[0]);
 				continue;
 			}
 			const uint16_t* ends = mesh.parts[i][u];
-			for (int p = 0; p < (stream ? MESH_CELL_PARTS / 2 : MESH_CELL_PARTS); p++) {
-				u32 from = p ? ends[p - 1] : 0;
-				if (!(c->gone[u] >> (p & 15) & 1)) drawRunAdd(list[u].start + from * 3, (ends[p] - from) * 3);
+			u32 show = ~c->hide[u];
+			while (show) { // one stretch of parts at a time
+				int from = __builtin_ctz(show), to = from;
+				while (to < MESH_CELL_PARTS && show >> to & 1) to++;
+				u32 begin = from ? ends[from - 1] : 0;
+				drawRunAdd(list[u].start + begin * 3, (ends[to - 1] - begin) * 3);
+				show = to < MESH_CELL_PARTS ? show & 0xFFFFFFFFu << to : 0;
 			}
 		}
 		drawRunEnd();
@@ -658,33 +722,33 @@ static void benchFrame(double frameMs) {
 #define FB_BYTES (240 * 400 * 3)
 #define AUTOTEST_DIR "sdmc:/3ds/rs3ds/"
 
-// C3D_FRAME_SYNCDRAW always waits for the next refresh of the screens, also when the last picture took longer than one, so
-// that 34 ms becomes 50. Each picture goes to the screen that is not shown and is swapped in at a refresh, so waiting is
-// only needed when two could be finished within one. That cannot be while they take well over the 16.7 ms.
-#define PACE_FREE_MS 21.0
-#define PACE_FRAMES 4 // this many in a row have to be that slow
+// A picture is shown for two refreshes, which makes 30 in a second. One that took longer is followed at once, so that it only
+// is itself late and not the next as well.
+#define PACE_REFRESHES 2
 static long pacedFree = 0, pacedHeld = 0; // for the log
+static double pacedMs = 0; // waited in the last frame
 
 static void framePace(void) {
-	static u64 last = 0;
-	static int slow = 0;
-	u64 now = svcGetSystemTick();
-	double ms = (now - last) / (double)CPU_TICKS_PER_MSEC;
-	last = now;
-	slow = ms >= PACE_FREE_MS ? slow + 1 : 0;
-	if (slow >= PACE_FRAMES) {
-		pacedFree++;
-		return;
+	static u32 last = 0;
+	u64 since = svcGetSystemTick();
+	if (C3D_FrameCounter(GFX_TOP) - last >= PACE_REFRESHES) pacedFree++;
+	else {
+		pacedHeld++;
+		while (C3D_FrameCounter(GFX_TOP) - last < PACE_REFRESHES) gspWaitForVBlank0();
 	}
-	pacedHeld++;
-	C3D_FrameSync();
+	last = C3D_FrameCounter(GFX_TOP);
+	pacedMs = (svcGetSystemTick() - since) / (double)CPU_TICKS_PER_MSEC;
+	partMs[PART_WAIT] += pacedMs;
 }
 
 static void renderGame(bool sceneReady) {
 	C3D_RenderTarget* target = gameOnBottom ? targetBottom : targetTop;
 	texturesStep();
 	framePace();
+	u64 gpuSince = partBegin();
 	C3D_FrameBegin(0);
+	partEnd(PART_GPU, gpuSince);
+	overlaysSend();
 	shadowsStep();
 	applyPoolResets(); // beginning a frame waits for the GPU, so nothing is reading these now
 	if (sceneReady) airUpdate(targetX + mapShiftX, mapShiftY - targetZ);
@@ -842,6 +906,8 @@ static bool textureHasHoles(int id);
 #endif
 
 static long panelLast = 0;
+// How many frames it stays as it is when nothing has said that it changed. Only the map has something that moves by itself.
+#define PANEL_IDLE (mapVisible() && panelTab == TAB_MAP ? 20 : 90)
 
 #ifdef RS3DS_SOAK
 #define SOAK_SCENE_MS (5 * 60 * 1000)
@@ -872,9 +938,9 @@ static void soakTick(bool* sceneReady) {
 static bool updateLogFrame(void);
 
 #ifdef OLD3DS
-#define VIEW_LEAST 10.0f  // tiles
-#define VIEW_SLOW_MS 37.0 // slower than this, less of the map is drawn
-#define VIEW_FAST_MS 29.0 // and faster than this, more again, up to what was chosen
+#define VIEW_LEAST 9.0f   // tiles
+#define VIEW_SLOW_MS 32.0 // of work, without the waiting for the next picture's turn. More than this, and less of the map is drawn
+#define VIEW_FAST_MS 26.0 // and with less than this more again, up to what was chosen
 #define VIEW_FRAMES 12
 static bool viewHeld = false; // for the self-test
 
@@ -894,6 +960,8 @@ static void viewAdapt(double frameMs) {
 	}
 	if (frameMs > 150) return; // it stood still for something else
 	double busy = C3D_GetDrawingTime() + C3D_GetProcessingTime();
+	const double whole = frameMs;
+	frameMs -= pacedMs < frameMs ? pacedMs : 0;
 	sum += frameMs;
 	drawing += busy < frameMs ? busy : frameMs;
 	if (++count >= VIEW_FRAMES) {
@@ -903,9 +971,9 @@ static void viewAdapt(double frameMs) {
 		count = 0;
 		sum = drawing = 0;
 	}
-	float step = (float)(frameMs * 0.003); // three tiles in a second
-	if (fabsf(want - *now) <= step) *now = want;
-	else *now += want < *now ? -step : step;
+	float by = (float)(whole * 0.003); // three tiles in a second
+	if (fabsf(want - *now) <= by) *now = want;
+	else *now += want < *now ? -by : by;
 }
 
 // Every ten seconds, how the frames were.
@@ -938,8 +1006,9 @@ static void oldLogFrames(double frameMs, bool sceneReady) {
 	struct mallinfo info = mallinfo();
 	oldLog("fps=%.1f frame_ms avg=%.1f max=%.1f over50=%ld draw_cpu=%.1f gpu=%.1f tris=%lu draws=%lu cmdbuf=%.2f npcs=%d view=%.1f free_paced=%ld heap_kb=%lu mesh_kb=%lu at=%d,%d building=%d", 1000.0 * frames / sum, sum / frames, worst, slow, cpu / frames, gpu / frames,
 		(unsigned long)(tris / frames * 100), (unsigned long)(draws / frames), cmdPeak, npcsDrawn, RADII[radiusIndex], pacedFree, (unsigned long)info.uordblks >> 10, (unsigned long)(mesh.poolUsed >> 10), net_world_x(&net), net_world_y(&net), mapThread != NULL);
-	oldLog("  each frame: input=%.1f online=%.1f (people=%.1f) render=%.1f panel=%.1f; panels=%ld at %.1f ms, tab=%d; players=%d models=%d resets=%ld lost=%ld; heap reached=%lu vram free=%lu linear free=%lu", partMs[PART_INPUT] / frames, partMs[PART_ONLINE] / frames, partMs[PART_NPCS] / frames,
-		partMs[PART_RENDER] / frames, partMs[PART_PANEL] / frames, panelsDrawn, panelsDrawn ? partMs[PART_PANEL] / panelsDrawn : 0.0, panelTab, net.playerCount, npcModelCount, npcPoolResets, npcPoseLost, (unsigned long)info.arena >> 10, (unsigned long)vramSpaceFree() >> 10, (unsigned long)linearSpaceFree() >> 10);
+	oldLog("  each frame: input=%.1f online=%.1f (people=%.1f) render=%.1f (turn=%.1f gpu=%.1f) panel=%.1f; panels=%ld at %.1f ms, tab=%d; players=%d models=%d resets=%ld lost=%ld; heap reached=%lu vram free=%lu linear free=%lu", partMs[PART_INPUT] / frames, partMs[PART_ONLINE] / frames, partMs[PART_NPCS] / frames,
+		partMs[PART_RENDER] / frames, partMs[PART_WAIT] / frames, partMs[PART_GPU] / frames, partMs[PART_PANEL] / frames, panelsDrawn, panelsDrawn ? partMs[PART_PANEL] / panelsDrawn : 0.0, panelTab, net.playerCount, npcModelCount, npcPoolResets, npcPoseLost, (unsigned long)info.arena >> 10, (unsigned long)vramSpaceFree() >> 10, (unsigned long)linearSpaceFree() >> 10);
+	slowWrite();
 	frames = 0;
 }
 #endif
@@ -947,7 +1016,12 @@ static void oldLogFrames(double frameMs, bool sceneReady) {
 static void frameTick(double frameMs, bool* sceneReady) {
 #ifdef OLD3DS
 	if (*sceneReady && online) viewAdapt(frameMs);
-	oldLogFrames(frameMs, *sceneReady);
+	{
+		static double before[PART_COUNT];
+		slowNote(frameMs, before, mapThread ? 1 + mapJob->more : 0);
+		oldLogFrames(frameMs, *sceneReady);
+		memcpy(before, partMs, sizeof(before));
+	}
 #endif
 	static int hudTick = 0;
 #ifdef OLD3DS
@@ -958,7 +1032,9 @@ static void frameTick(double frameMs, bool* sceneReady) {
 	partEnd(PART_ONLINE, since);
 	since = partBegin();
 #endif
+	if (stepsOn) stepAt = svcGetSystemTick();
 	updateTip();
+	step("updateTip");
 	bool welcome = updateLogFrame(); // it has both screens
 	if (welcome || (quitOpen && gameOnBottom)) gspWaitForVBlank();
 	else renderGame(*sceneReady);
@@ -969,8 +1045,8 @@ static void frameTick(double frameMs, bool* sceneReady) {
 	// Dragging and rotating ask for a redraw on every frame. Swapping this screen that often, on top of what
 	// the GPU is doing for the other one, is a suspect for the glitching seen on real hardware.
 	hudTick++;
-	if ((!welcome || quitOpen) && (hudTick >= 20 || panelDirty || panelHeadDirty) && (u32)nowMs() - (u32)panelLast >= PANEL_MIN_MS) {
-		panelHeadOnly = !panelDirty && hudTick < (online && mapVisible() && dialogInFront() ? 200 : 20); // nothing else in a conversation moves
+	if ((!welcome || quitOpen) && (hudTick >= PANEL_IDLE || panelDirty || panelHeadDirty) && (u32)nowMs() - (u32)panelLast >= PANEL_MIN_MS) {
+		panelHeadOnly = !panelDirty && hudTick < (online && mapVisible() && dialogInFront() ? 200 : PANEL_IDLE); // nothing else in a conversation moves
 		if (!panelHeadOnly) hudTick = 0;
 		panelDirty = panelHeadDirty = false;
 		panelLast = nowMs();
@@ -1003,7 +1079,19 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "market.inc"
 #include "settings.inc"
 #include "pages.inc"
+#include "ready.inc"
 #include "screens.inc"
+static void screenAdopt(int id, Sprite* sprite, bool bad) {
+	bool have = bad || screenSpriteCount >= SCREENS_SPRITES;
+	for (int i = 0; i < screenSpriteCount && !have; i++) have = screenSprites[i].id == id;
+	if (have) {
+		if (!bad) sprite_free(sprite);
+		return;
+	}
+	screenSprites[screenSpriteCount].id = id;
+	screenSprites[screenSpriteCount].bad = false;
+	screenSprites[screenSpriteCount++].sprite = *sprite;
+}
 #include "overlays.inc"
 #include "orbs.inc"
 #if defined(OLD3DS) && !defined(OLD3DS_TEST) // the self-test holds many pictures of the screen, which there is no room for
@@ -1019,6 +1107,7 @@ static void runOnlineTest(bool* sceneReady) {
 #endif
 #include "lowmem.inc"
 #include "loading.inc"
+#include "route.inc"
 #include "getfiles.inc"
 
 int main(void) {
@@ -1075,6 +1164,7 @@ int main(void) {
 		discInit();
 		loadingTo("Preparing the characters", NULL, 86);
 		loaderBegin();
+		js5_ready_hook = readyTake;
 		loadingTo("Starting the sound", NULL, 90);
 		audioBegin();
 	}
@@ -1083,6 +1173,7 @@ int main(void) {
 	linearAlloc(RS3DS_LESS_MEMORY * 1024); // to see what happens where there is less of it than in the emulator
 #endif
 	// All that has a fixed size comes first. Without the overlay there would be no hits, health bars or speech.
+	overlaysRoom = linearAlloc(OVERLAYS_SEND * OVERLAYS_BLOCK);
 	overlayBuffer = linearAlloc(OVERLAY_VERTS * VERT_SIZE * 2);
 	cursorBuffer = linearAlloc(CURSOR_VERTS * VERT_SIZE * 2);
 	dynamicPool = linearAlloc(DYNAMIC_POOL_SIZE + GUARD_SIZE);
@@ -1106,6 +1197,10 @@ int main(void) {
 	bool autotest = false, quitting = false;
 	struct stat trigger;
 	bool worldOk = opened == 0 && poolsMade && roomToLoad;
+	if (worldOk && stat(ROUTE_SWITCH, &trigger) == 0) {
+		titleFree();
+		runRoute();
+	}
 	if (worldOk && stat(ONLINE_TEST_FILE, &trigger) == 0) {
 		autotest = true;
 		titleFree();

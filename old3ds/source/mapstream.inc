@@ -353,7 +353,9 @@ static void streamCentre(int localX, int localY) {
 
 // The server speaks of another area that shares land with this one, and mapMoveCoordinates has been called.
 static bool streamBeginArea(int localX, int localY) {
+	step("area_before");
 	waitForGpu();
+	step("area_gpu");
 	const int dx = -mapShiftX / 8, dy = -mapShiftY / 8, last = SCENE_SECTORS - 1; // from the map on screen to the new area
 	streamCentre(localX, localY);
 	SceneWindow want, shown = {.on = 1};
@@ -374,11 +376,15 @@ static bool streamBeginArea(int localX, int localY) {
 	SceneWindow picks = {.on = 1};
 	for (int y = 0; y <= last; y++) for (int x = 0; x <= last; x++) if (window_has(&shown, x - dx, y - dy)) picks.rows[y] |= (u16)(1u << x);
 	int picked = stream_picks_keep(pickList, pickCount, &picks);
+	step("area_picks");
 	stream_drop(&mesh, &shown, streamMap);
+	step("area_drop");
 	streamMoved(&shown);
+	step("area_moved");
 	pickCount = picked;
 	for (int y = 0; y <= last; y++) streamHave.rows[y] &= shown.rows[y];
 	streamListed();
+	step("area_listed");
 	stream_minus(&mapJob->need, &want, &mapJob->kept);
 	stream_nearest(&mapJob->need, streamMiddleX, streamMiddleY, streamAtOnce(STREAM_FIRST));
 	mapJob->more = false;

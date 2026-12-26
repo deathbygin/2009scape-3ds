@@ -25,16 +25,14 @@ typedef struct {
 static const SettingRow GRAPHICS_ROWS[] = {
 	{"Brightness", {"1", "2", "3", "4"}},
 #ifdef OLD3DS
-	{"View distance", {"12", "15", "18", "20"}},
+	{"View distance", {"9", "12", "15", "18"}},
 #else
 	{"View distance", {"15", "20", "25", "28"}},
 #endif
 	{"Floors shown", {"Yours", "All"}},
 	{"Remove roofs", {"Always", "Selective"}},
 	{"Ground decor", {"Off", "On"}},
-	{"Shadows", {"Off", "People", "World", "All"}},
-	{"Water", {"Plain", "See-through"}},
-	{"Lamps", {"Off", "Steady", "Flicker"}},
+	{"Shadows", {"Off", "People"}},
 	{"Thick fog", {"Off", "On"}},
 };
 static const SettingRow AUDIO_ROWS[] = {
@@ -50,7 +48,7 @@ static const SettingRow HOUSE_ROWS[] = {
 };
 
 static const SettingRow* settingRows(int* count) {
-	if (pageKind == PAGE_GRAPHICS) return *count = 9, GRAPHICS_ROWS;
+	if (pageKind == PAGE_GRAPHICS) return *count = 7, GRAPHICS_ROWS;
 	if (pageKind == PAGE_AUDIO) return *count = 4, AUDIO_ROWS;
 	return *count = 3, HOUSE_ROWS;
 }
@@ -69,10 +67,8 @@ static int volumeKind(int row) {
 static int settingValue(int row) {
 	if (pageKind == PAGE_GRAPHICS) {
 		if (row == 1) return radiusIndex;
-		if (row == 5) return (prefs[PREF_CHARACTER_SHADOWS] ? 1 : 0) + (prefs[PREF_SCENERY_SHADOWS] ? 2 : 0);
-		if (row == 6) return prefs[PREF_WATER];
-		if (row == 7) return !prefs[PREF_LAMPS] ? 0 : prefs[PREF_FLICKER] ? 2 : 1;
-		if (row == 8) return prefs[PREF_FOG];
+		if (row == 5) return prefs[PREF_CHARACTER_SHADOWS];
+		if (row == 6) return prefs[PREF_FOG];
 		return row == 0 ? prefs[PREF_BRIGHTNESS] - 1 : row == 2 ? prefs[PREF_LEVELS] : row == 3 ? prefs[PREF_ROOFS] : modeIndex == 0;
 	}
 	if (pageKind == PAGE_AUDIO) {
@@ -93,16 +89,8 @@ static void settingChoose(int row, int choice) {
 			prefsSave();
 		}
 		else if (row == 0) prefsScript(PREF_BRIGHTNESS, choice + 1);
-		else if (row == 5) {
-			prefsScript(PREF_CHARACTER_SHADOWS, choice & 1);
-			prefsScript(PREF_SCENERY_SHADOWS, choice & 2);
-		}
-		else if (row == 6) prefsScript(PREF_WATER, choice);
-		else if (row == 7) {
-			prefsScript(PREF_LAMPS, choice > 0);
-			prefsScript(PREF_FLICKER, choice == 2);
-		}
-		else if (row == 8) prefsScript(PREF_FOG, choice);
+		else if (row == 5) prefsScript(PREF_CHARACTER_SHADOWS, choice);
+		else if (row == 6) prefsScript(PREF_FOG, choice);
 		else prefsScript(row == 2 ? PREF_LEVELS : row == 3 ? PREF_ROOFS : PREF_DECOR, choice);
 	} else if (pageKind == PAGE_AUDIO) {
 		if (row == 3) audioScript(CS2_SOUND_STEREO, choice, 0, 0);

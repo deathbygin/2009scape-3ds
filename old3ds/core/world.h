@@ -4,12 +4,16 @@
 
 #include "mesh.h"
 
+typedef struct RegionKey {
+	int32_t region, key[4];
+} RegionKey;
+
 typedef struct {
 	Js5Cache cache;
 	TerrainTypes types;
 	uint32_t palette[65536];
-	int32_t (*keys)[4];
-	uint8_t* hasKey;
+	struct RegionKey* keys; // those of the file, by region
+	int keyCount;
 	const int32_t* varps; // the server's variables for the next build, or NULL
 	SceneWindow window; // what the next build makes geometry for
 	PlacedList* record; // where it lists what it places, or NULL
