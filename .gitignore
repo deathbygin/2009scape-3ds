@@ -25,3 +25,10 @@
 !/core/*.c
 !/core/*.h
 !/core/*.inc
+
+!/old3ds/
+/old3ds/*
+!/old3ds/build.sh
+!/old3ds/source/
+!/old3ds/core/
+!/old3ds/cia/
