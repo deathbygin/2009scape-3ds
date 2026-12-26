@@ -7,6 +7,7 @@ This branch holds the changes being prepared for versions after 1.2-beta. They a
 | [App Feedback](#app-feedback) | New feature | Finished, not yet tested on a real 3DS |
 | [App log](#app-log) | New feature | Finished, not yet tested on a real 3DS |
 | [Smoother performance](#smoother-performance) | Improvement | Built and timed on a New 3DS XL |
+| [Ground items disappearing](#ground-items-disappearing) | Bug fix | Finished, not yet tested on a real 3DS |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New features
@@ -81,7 +82,15 @@ These are from a benchmark that turns the camera around, without players, NPCs o
 
 ## Bug fixes
 
-None yet since 1.2-beta. Fixes will be listed here, with before and after pictures when the difference can be seen.
+### Ground items disappearing
+
+Items on the ground could vanish as you walked towards them, such as the ones in the Lumbridge kitchen, monster drops, or your own items after a death. They were still there on the server, but the app forgot them whenever it loaded the next part of the map. Now it keeps them. Reported in [issue 3](https://github.com/deathbygin/2009scape-3ds/issues/3).
+
+The Lumbridge kitchen after walking away and back, with the bowl and jug on the table:
+
+| Before | After |
+| --- | --- |
+| <img src="../docs/ground-items-before.png" width="400" alt="The kitchen table with nothing on it"> | <img src="../docs/ground-items-after.png" width="400" alt="The kitchen table with a bowl and a jug on it"> |
 
 ## Planned
 
