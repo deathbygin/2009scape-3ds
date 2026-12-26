@@ -113,7 +113,7 @@ Found a bug or have a suggestion? Please post it on the [Issues page](https://gi
 
 2009scape 3DS is free software under the [GNU Affero General Public License, version 3](LICENSE). You may use, change and share it. If you share it, changed or not, you have to do so under the same licence and make the source code available.
 
-It has this licence because much of it was translated from the 2009scape client and its plugins, which have it too. [NOTICE.md](NOTICE.md) lists what is based on what, and who made it. The game's art, music and other data are not covered by the licence and belong to their owners.
+It has this licence because much of it was translated from the 2009scape client and its plugins, which have it too. [NOTICE.md](NOTICE.md) lists what is based on what, and who made it. The game's art, music and other data are not covered by the licence and belong to their owners. The app doesn't come with the game's files. It downloads them from the 2009scape project's public GitLab page the first time you open it, and the game server sends any newer versions when you log in.
 
 ## Disclaimer
 
