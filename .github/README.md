@@ -6,7 +6,7 @@ This branch holds the changes being prepared for the version after 1.2-beta. The
 | --- | --- | --- |
 | [App Feedback](#app-feedback) | New feature | Finished, not yet tested on a real 3DS |
 | [App log](#app-log) | New feature | Finished, not yet tested on a real 3DS |
-| [Smoother performance](#smoother-performance) | Improvement | Planned |
+| [Smoother performance](#smoother-performance) | Improvement | Built and timed on a New 3DS XL, not yet tested in normal play |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New features
@@ -62,15 +62,28 @@ The app now keeps a short log on the SD card, which makes crashes and lost conne
 0:00:44 by the player: closed as it should
 ```
 
+## Improvements
+
+### Smoother performance
+
+The app used to draw a lot of scenery that was just out of view. Now it leaves out much more of it, and prepares part of the next picture while the graphics chip is still busy with the last one. The game looks the same: 216 camera views were compared, and every pixel matched.
+
+Frames per second in Lumbridge, on a New 3DS XL:
+
+| View distance | Before | After |
+| --- | --- | --- |
+| 15 | 51 | 59 |
+| 20 | 39 | 51 |
+| 25 | 31 | 43 |
+| 28 | 29 | 41 |
+
+These are from a benchmark that turns the camera around, without players, NPCs or menus, so the game itself runs somewhat slower. Places that already ran close to 60 frames per second gain little.
+
 ## Bug fixes
 
 None yet since 1.2-beta. Fixes will be listed here, with before and after pictures when the difference can be seen.
 
 ## Planned
-
-### Smoother performance
-
-The app sends the 3DS more scenery than fits in view. Leaving out what you can't see should make the game run smoother without changing how it looks. How much it helps still has to be measured on a real 3DS.
 
 ### Old 3DS version
 
