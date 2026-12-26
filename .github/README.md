@@ -6,6 +6,8 @@ This branch holds the changes being prepared for the version after 1.2-beta. The
 | --- | --- | --- |
 | [App Feedback](#app-feedback) | New feature | Finished, not yet tested on a real 3DS |
 | [App log](#app-log) | New feature | Finished, not yet tested on a real 3DS |
+| [Smoother performance](#smoother-performance) | Improvement | Planned |
+| [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New features
 
@@ -66,9 +68,15 @@ None yet since 1.2-beta. Fixes will be listed here, with before and after pictur
 
 ## Planned
 
-No other features are confirmed for this version yet.
+### Smoother performance
 
-Before it is released:
+The app sends the 3DS more scenery than fits in view. Leaving out what you can't see should make the game run smoother without changing how it looks. How much it helps still has to be measured on a real 3DS.
+
+### Old 3DS version
+
+A separate build for the original 3DS and 2DS, which have less memory and a slower processor. It started with [a contribution by Nookitlicious](https://github.com/deathbygin/2009scape-3ds/pull/1). A steady frame rate comes first, so it will have fewer features than the New 3DS version. It has no release date and may not be part of the next version.
+
+## Before the release
 
 - [x] App Feedback works from the app to the Issues page, tested in an emulator
 - [ ] Test on a real New 3DS
