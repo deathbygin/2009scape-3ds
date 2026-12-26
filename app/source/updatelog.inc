@@ -12,8 +12,8 @@ static const UpdateEntry UPDATES[] = {
 	{"1.2-beta: Plugins and key rebinding.",
 		{"New: a Plugins page on the Settings tab. Ground item names and prices, XP drops, a Slayer tracker, player names and more. "
 		 "They are all off until you turn them on.",
-		 "New: Key Rebinding on the Controls page. Choose the button for each action.",
-		 "L and R now switch tabs. The D-pad zooms, unless you rebind it.",
+		 "New: Key Rebinding on the Controls page. Choose the button for each action. "
+		 "By default, L and R now switch tabs, and up / down on the D-pad control zoom.",
 		 "This log scrolls when it is long, and L and R show the other versions.",
 		 "Fixed: grainy shadows on the ground.",
 		 "Fixed: lines showing through the floors of buildings, such as Lumbridge bank."},
