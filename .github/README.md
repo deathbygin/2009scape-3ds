@@ -6,7 +6,7 @@ This branch holds the changes being prepared for the version after 1.2-beta. The
 | --- | --- | --- |
 | [App Feedback](#app-feedback) | New feature | Finished, not yet tested on a real 3DS |
 | [App log](#app-log) | New feature | Finished, not yet tested on a real 3DS |
-| [Smoother performance](#smoother-performance) | Improvement | Built and timed on a New 3DS XL, not yet tested in normal play |
+| [Smoother performance](#smoother-performance) | Improvement | Built and timed on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New features
