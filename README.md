@@ -29,6 +29,8 @@ The game runs on one screen and the menus on the other. Press Select, or a Swap 
 
 The menus are rebuilt for the small screens and for touch, but the way you play is the same as on PC. The client maintains 1 click = 1 action parity: each tap or button press does one thing in the game, exactly as one mouse click would. Nothing is automated.
 
+The app doesn't come with the game's files. It downloads them from the 2009scape project's public GitLab page the first time you open it, and the game server sends any newer versions when you log in.
+
 ## Installation
 
 You need a New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The original 3DS and 2DS do not have enough memory.
