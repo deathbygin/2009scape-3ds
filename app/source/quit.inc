@@ -37,7 +37,7 @@ static void quitClose(void) {
 
 // Takes the buttons while it is open, and Start when it is not. used tells that they were for this. True to quit.
 static bool quitInput(u32 down, touchPosition touch, bool* used) {
-	*used = quitOpen || (down & KEY_START);
+	*used = quitOpen || (bindAsked < 0 && (down & KEY_START));
 	if (!*used) return false;
 	if (!quitOpen) {
 		quitOpen = panelDirty = true;

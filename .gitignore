@@ -3,6 +3,9 @@
 /*
 !/.gitignore
 !/README.md
+!/LICENSE
+!/NOTICE.md
+!/licenses/
 !/docs/
 /docs/*
 !/docs/*.png

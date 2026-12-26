@@ -17,6 +17,7 @@ static bool pageTurns(void);
 static void paperMove(int down);
 static bool controlsScroll(int step);
 static void pressControlsOpen(void);
+static void pressPluginsOpen(void);
 static void screenTurn(int way);
 #define PAPER_STEP 3 // pixels for each frame the button is down
 
@@ -245,6 +246,7 @@ static int pickObjectsAt(int sx, int sy, int width, int* hits) {
 }
 
 static bool welcomePressed;
+static void updateLogKeys(u32 down, u32 held, int padY); // in updatelog.inc
 
 static void swapScreens(void) {
 	gameOnBottom = !gameOnBottom;
@@ -290,7 +292,7 @@ static void walkTo(int localX, int localY) {
 
 // ---- action menu ----
 
-enum { ENTRY_PERSON, ENTRY_PAGE, ENTRY_SCREEN, ENTRY_CAST_NPC, ENTRY_CAST_PLAYER, ENTRY_CAST_LOC, ENTRY_CAST_GROUND, ENTRY_CAST_ITEM, ENTRY_OBJECT, ENTRY_EXAMINE, ENTRY_NPC, ENTRY_NPC_EXAMINE, ENTRY_PLAYER, ENTRY_ITEM, ENTRY_ITEM_USE, ENTRY_ITEM_EXAMINE, ENTRY_USE_NPC, ENTRY_USE_PLAYER, ENTRY_USE_LOC, ENTRY_GROUND, ENTRY_USE_GROUND, ENTRY_WORN, ENTRY_WALK, ENTRY_MUSIC, ENTRY_CANCEL };
+enum { ENTRY_PERSON, ENTRY_PAGE, ENTRY_SCREEN, ENTRY_CAST_NPC, ENTRY_CAST_PLAYER, ENTRY_CAST_LOC, ENTRY_CAST_GROUND, ENTRY_CAST_ITEM, ENTRY_OBJECT, ENTRY_EXAMINE, ENTRY_NPC, ENTRY_NPC_EXAMINE, ENTRY_PLAYER, ENTRY_ITEM, ENTRY_ITEM_USE, ENTRY_ITEM_EXAMINE, ENTRY_USE_NPC, ENTRY_USE_PLAYER, ENTRY_USE_LOC, ENTRY_GROUND, ENTRY_GROUND_TAG, ENTRY_GROUND_HIDE, ENTRY_USE_GROUND, ENTRY_WORN, ENTRY_WALK, ENTRY_MUSIC, ENTRY_CANCEL };
 
 typedef struct {
 	int kind, object, option, tileX, tileY;
@@ -329,7 +331,7 @@ static u32 entryColour(int kind) {
 	switch (kind) {
 	case ENTRY_NPC: case ENTRY_NPC_EXAMINE: case ENTRY_CAST_NPC: case ENTRY_USE_NPC: return 0xFFFF00;
 	case ENTRY_OBJECT: case ENTRY_EXAMINE: case ENTRY_CAST_LOC: case ENTRY_USE_LOC: return 0x00FFFF;
-	case ENTRY_GROUND: case ENTRY_USE_GROUND: case ENTRY_CAST_GROUND: case ENTRY_CAST_ITEM: return 0xFF9040;
+	case ENTRY_GROUND: case ENTRY_GROUND_TAG: case ENTRY_GROUND_HIDE: case ENTRY_USE_GROUND: case ENTRY_CAST_GROUND: case ENTRY_CAST_ITEM: return 0xFF9040;
 	case ENTRY_ITEM: case ENTRY_ITEM_USE: case ENTRY_ITEM_EXAMINE: case ENTRY_WORN: case ENTRY_PAGE: case ENTRY_MUSIC: return 0xFF9040;
 	}
 	return 0xFFFFFF;
@@ -357,6 +359,11 @@ static bool withinFight(const NetLook* l) {
 	return abs(self->combat - l->combat) <= highest * 10 / 100 + range + 5;
 }
 
+static void groundMark(int id, bool hide); // in pluginground.inc
+static void addGroundMarks(int id, const char* name, int limit);
+static const char* itemListLast; // in pluginitems.inc
+static u32 itemListRgb;
+
 static void addEntry(int kind, int object, int option, int tileX, int tileY, const char* verb, const char* name) {
 	if (menuCount >= MENU_ROWS) return;
 	if (menuCount == 0) {
@@ -374,7 +381,7 @@ static void addEntry(int kind, int object, int option, int tileX, int tileY, con
 	snprintf(e->label, sizeof(e->label), "%s%s%s", verb, name[0] ? " " : "", name);
 	size_t length = strlen(e->label), at = strlen(verb) + 1;
 	e->nameAt = (u8)(name[0] && at < length ? at : length);
-	e->nameRgb = entryColour(kind);
+	e->nameRgb = name == itemListLast ? itemListRgb : entryColour(kind);
 	e->levelAt = 0;
 	const char* level = strstr(e->label + e->nameAt, " (level-");
 	if (level && (e->nameRgb == 0xFFFF00 || kind == ENTRY_PLAYER || kind == ENTRY_CAST_PLAYER || kind == ENTRY_USE_PLAYER)) {
@@ -396,9 +403,11 @@ static void playerLabel(const NetLook* l, char* out, size_t size) {
 	else snprintf(out, size, "%s (level-%d)", l->name, l->combat);
 }
 
-// The client lists Attack below Walk here when the target is stronger, so a plain press cannot start a fight by accident.
+// The client lists Attack below Walk here when the target is stronger, so a plain press cannot start a fight by accident. Attack First, after MiniMenuQOL
+// by Ceikry, puts it above for monsters.
 static bool npcOptionLow(const NpcDef* d, int op) {
-	return strcasecmp(d->ops[op], "Attack") == 0 && d->combatLevel > selfCombat();
+	static const int WITHIN[4] = {1 << 20, 10, 20, 50};
+	return strcasecmp(d->ops[op], "Attack") == 0 && d->combatLevel > selfCombat() + (prefs[PREF_ATTACK] ? WITHIN[prefs[PREF_ATTACK_WITHIN] & 3] : 0);
 }
 
 static bool playerOptionLow(const NetLook* l, int option) {
@@ -617,6 +626,10 @@ static void leavePerson(void) {
 }
 
 static void runEntryNow(const MenuEntry* e) {
+	if (e->kind == ENTRY_GROUND_TAG || e->kind == ENTRY_GROUND_HIDE) {
+		groundMark(e->object, e->kind == ENTRY_GROUND_HIDE);
+		return;
+	}
 	if (runPage(e) || runScreen(e)) return;
 	if (runCast(e)) return;
 	if (usingSlot >= 0 && e->kind != ENTRY_USE_NPC && e->kind != ENTRY_USE_PLAYER && e->kind != ENTRY_USE_LOC && e->kind != ENTRY_USE_GROUND) cancelUse();
@@ -782,12 +795,20 @@ static void handleMenu(u32 down, touchPosition touch, circlePosition pad) {
 
 // ---- presses ----
 
+static bool dropPress(int x, int y, int width); // in plugingame.inc
+static void dropUpdate(void);
+static void replyUpdate(void);
+static void pressReply(void);
+static bool dropLit; // in bag.inc
+static void runBagTap(void);
+
 static void pressPanel(int x, int y, int width) {
 	if (dialogInFront() && pressDialog(x, y)) return;
 	if (pressPage(x, y, width)) return;
 	if (pressGuide(x, y, width)) return;
 	if (!journalActive() && pressScreen(x, y, width)) return;
 	if (!tabEmpty(panelTab) && pressList(x, y, width)) return;
+	if (dropPress(x, y, width)) return;
 	int combatButton = combatButtonAt(x, y, width);
 	if (combatButton >= 0 && !tabEmpty(TAB_COMBAT)) {
 		pressCombat(combatButton);
@@ -875,12 +896,16 @@ static void pressPanel(int x, int y, int width) {
 			pressWorldMapOpen();
 		} else if (w->id == WIDGET_CONTROLS) {
 			pressControlsOpen();
+		} else if (w->id == WIDGET_PLUGINS) {
+			pressPluginsOpen();
 		} else if (w->id >= WIDGET_FILTER0 && w->id < WIDGET_FILTER_END) {
 			pressChatFilter(w->id - WIDGET_FILTER0);
 		} else if (w->id == WIDGET_REPORT) {
 			pressReportOpen();
 		} else if (w->id == WIDGET_CHAT_PRIVATE) {
 			pressChatPrivate();
+		} else if (w->id == WIDGET_CHAT_REPLY) {
+			pressReply();
 		} else if (w->id == WIDGET_SOCIAL_ADD) {
 			pressSocialAdd();
 		} else if (w->id == WIDGET_SOCIAL_DEL) {
@@ -982,9 +1007,7 @@ static void handleBagPress(u32 held, touchPosition touch) {
 	bagPressSlot = -1;
 	// The oldest kept position is from before the stylus began to lift, so it is where it was really resting.
 	if (bagDragging) bagDrop(from, bagSlotAt(bagHistoryX[0], bagHistoryY[0], 320));
-	else if (menuEntries[0].kind != ENTRY_CANCEL) {
-		runEntry(&menuEntries[0]);
-	}
+	else if (!dropLit || bagItemAt(from) == bagPressItem) runBagTap(); // never drops what took its place meanwhile
 }
 
 // A worn stick does not come to rest in the middle, so the first part of the way counts for nothing. What is left of it
@@ -1026,10 +1049,22 @@ static void tabStep(int step) {
 }
 
 static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition pad) {
-	down = mouseKeys(down);
-	held = mouseKeys(held);
+	if (bindInput(down)) return;
+	bindLetGo &= held;
+	const u32 fixed = bindsFixed();
+	down = mouseKeys(bindsTurn(down, fixed));
+	held = mouseKeys(bindsTurn(held & ~bindLetGo, fixed));
+	if (online && net.inLobby) { // these belong to the update log there, and not to the camera
+		updateLogKeys(down, held, pad.dy);
+		down &= ~(KEY_L | KEY_R | KEY_DUP | KEY_DDOWN);
+		held &= ~(KEY_L | KEY_R | KEY_DUP | KEY_DDOWN);
+	}
 	if (menuOpen) {
 		handleMenu(down, touch, pad);
+		return;
+	}
+	if ((down & KEY_X) && prefs[PREF_REPLY] && prefs[PREF_REPLY_WITH] != 2 && online && !net.inLobby && bagPressSlot < 0 && !touchPending) {
+		pressReply();
 		return;
 	}
 	if (down & (KEY_A | KEY_Y)) {
@@ -1068,11 +1103,10 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 	if (online) {
 		float mx = pad.dx / 156.0f, my = pad.dy / 156.0f;
 		const bool scrolls = controlsScroll(held & KEY_DUP ? -PAPER_STEP : held & KEY_DDOWN ? PAPER_STEP : 0);
-		const u32 shoulders = prefs[PREF_LR_TABS] ? 0 : KEY_L | KEY_R;
-		const u32 zoomKeys = worldMapShows() ? 0 : reading || scrolls ? shoulders : shoulders | KEY_DUP | KEY_DDOWN;
-		if (!shoulders && (down & (KEY_L | KEY_R)) && !worldMapShows() && bagPressSlot < 0) tabStep(down & KEY_R ? 1 : -1);
-		if (held & zoomKeys & (KEY_R | KEY_DUP) && zoom > 5.0f) zoom -= 0.2f;
-		if (held & zoomKeys & (KEY_L | KEY_DDOWN) && zoom < 30.0f) zoom += 0.2f;
+		const u32 zoomKeys = worldMapShows() || reading || scrolls ? 0 : KEY_DUP | KEY_DDOWN;
+		if ((down & (KEY_L | KEY_R)) && !worldMapShows() && bagPressSlot < 0) tabStep(down & KEY_R ? 1 : -1);
+		if (held & zoomKeys & KEY_DUP && zoom > 5.0f) zoom -= 0.2f;
+		if (held & zoomKeys & KEY_DDOWN && zoom < 30.0f) zoom += 0.2f;
 		if (held & KEY_CSTICK_UP) cameraTiltBy(0.02f);
 		if (held & KEY_CSTICK_DOWN) cameraTiltBy(-0.02f);
 		if (worldMapButtons(down, mx, my)) mx = my = 0;

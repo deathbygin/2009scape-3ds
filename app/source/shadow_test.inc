@@ -60,6 +60,21 @@ static bool shadowPlace(const char* name, int x, int y, float turn, int tilt, fl
 	fflush(testOut);
 	shadowMsMax = shadowMsSum = 0;
 	shadowsMade = shadowsSame = 0;
+	// As it was before, and then both ways with the depth a little off, as on a real 3DS.
+	long differs[3];
+	for (int k = 0; k < 3; k++) {
+		layExact = k < 2;
+		layShake = k ? -0.0000002f : 0;
+		laidShot(without, false, false);
+		differs[k] = shotsDiffer(with, without);
+		if (k == 1) {
+			snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_lay_%s_shake.bmp", name);
+			writeBmp(path, without, gameOnBottom ? 320 : 400);
+		}
+	}
+	layExact = false;
+	layShake = 0;
+	fprintf(testOut, "laid %s before=%ld before_off=%ld now_off=%ld\n", name, differs[0], differs[1], differs[2]);
 	free(with);
 	pitch = asked;
 	zoom = askedZoom;
@@ -121,6 +136,46 @@ static bool shadowSettings(void) {
 
 static bool shadowTest(void) {
 	overHome();
+	// Two things of nearly the same depth: the tops of walls under the floor over them, and shadows where the depth is a
+	// little off, as on a real 3DS.
+	if (strcmp(testFocus, "walls") == 0) {
+		static const int AT[4][3] = {{3208, 3219, 2}, {3206, 3213, 2}, {3208, 3219, 1}, {3214, 3212, 0}};
+		for (int p = 0; p < 4; p++) {
+			char command[40], path[80];
+			snprintf(command, sizeof(command), "tele %d %d %d", AT[p][0], AT[p][1], AT[p][2]);
+			overCommand(command, 3000);
+			for (int k = 0; k < 2; k++) {
+				pitch = (p == 3 ? 260 : 380) * CAMERA_TURN;
+				zoom = p == 3 ? 6 : 7;
+				yaw = p == 3 ? -0.6f : k * 3.14159f;
+				layExact = p == 3 && k == 0;
+				layShake = p == 3 ? -0.0000002f : 0;
+				gameFrames(500);
+				shadowSettle();
+				snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_floor_%d_%d.bmp", p, k);
+				capture(GFX_TOP, path);
+			}
+		}
+		layExact = false;
+		layShake = 0;
+		// The walls under the bank, all of which have its floor over them. Which tiles have one is forgotten by now.
+		const TerrainScene* t = &scene.terrain;
+		int walls = 0, through = 0;
+		for (u32 i = 0; i < mesh.objectCount; i++) {
+			const MeshObject* o = &mesh.objects[i];
+			int x = o->x + t->originX, y = o->y + t->originY, floor = t->heights[2][o->x][o->y];
+			if (o->id != 33858 || o->level != 1 || x < 3207 || x > 3212 || y < 3216 || y > 3220) continue;
+			walls++;
+			const MeshChunk* c = &mesh.chunks[o->chunk];
+			for (u32 k = 0; k + 3 <= o->count; k += 3) {
+				int level = 0;
+				for (int n = 0; n < 3; n++) level += ((const s16*)(const void*)(c->vertices + c->indices[o->start + k + n] * MESH_VERTEX_SIZE))[1] == floor;
+				through += level == 3;
+			}
+		}
+		fprintf(testOut, "floor walls=%d through=%d\n", walls, through);
+		return walls >= 8 && through == 0;
+	}
 	fprintf(testOut, "laid ready=%d water=%d map_ms=%ld vram_kb=%lu linear_kb=%lu\n", shadowsReady, waterReady, shadowMapMs, (unsigned long)(vramSpaceFree() >> 10), (unsigned long)(linearSpaceFree() >> 10));
 	bool castle = shadowPlace("castle", 3222, 3222, 0, 220, 12, 4000, 0);
 	bool follows = shadowFollows();

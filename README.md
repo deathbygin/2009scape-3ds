@@ -51,6 +51,8 @@ To install straight from the console, open FBI, choose Remote Install, then Scan
 
 ## Controls
 
+These are the buttons as they start out. You can change them on the Controls page.
+
 | Control | Action |
 | --- | --- |
 | Select | Swap the game and the menus between the screens |
@@ -60,7 +62,7 @@ To install straight from the console, open FBI, choose Remote Install, then Scan
 | Hold, Y or ZL | Right click: show every available action |
 | Drag, or hold A | Click and drag: move an item in the inventory |
 | B | Stop using an item or casting a spell |
-| L and R | Zoom out and in, or go through the tabs if you turn that on |
+| L and R | Go to the previous or next tab |
 | D-pad up and down | Zoom in and out, or scroll a page |
 | D-pad left and right | Turn the camera, or turn the pages of a book |
 | C-stick | Turn and tilt the camera |
@@ -71,11 +73,47 @@ The Controls button on the Settings tab shows all of this in the game. There you
 
 - choose where Swap and Chat are: Rightpaw (the default) has Swap on the right, and Leftpaw has it on the left
 - hide the Swap button, health or prayer on the game screen
-- turn on L/R Tab Switching
+- choose the button for each action: tap the action, then press the button you want. If another action has that button, the two swap, so each action always has one of its own
+- reset all buttons to their defaults
+
+Left click, right click and turning the camera are each listed twice, so they can have a second button. The Circle Pad, the touch screen and Start always work the same way. So do the D-pad, L and R inside lists of actions, books, long pages and the world map.
+
+## Plugins
+
+The client has its own versions of some of the plugins made for 2009scape on PC. They are all off at first. Press Plugins on the Settings tab to see them: the button on the right turns one on or off, and tapping the rest of the row opens its settings.
+
+<p align="center">
+  <img src="docs/plugins.png" width="400" alt="Names and prices over items on the ground, and the list of plugins on the bottom screen">
+</p>
+
+| Plugin | What it does |
+| --- | --- |
+| Slayer Tracker | Shows your Slayer task and how many kills are left. After logging in, it shows again at your next kill or new task, or when you check your progress with an enchanted gem or ring of slaying |
+| XP Drops | Shows the XP you gain floating up on the game |
+| Total XP | Shows all your XP added up, or what you gained since logging in |
+| XP Globes | Shows how far you are to the next level in what you are training |
+| Clue Levels | Adds easy, medium or hard to the name of a clue scroll |
+| Valuable Items | Colours the names of costly items in lists of actions |
+| Attack First | Lets a tap attack monsters with a higher level than yours |
+| Inventory Value | Adds up what everything you carry is worth |
+| Drop Button | Adds a button under the inventory. While it is lit, each tap drops one item |
+| Quick Reply | Answers your last private message with X (or the button you choose), or with a button in the Chat tab |
+| Ground Items | Shows names and prices over items on the ground. You can tag or hide items |
+| Player Names | Shows names over the players near you |
+
+Grand Exchange prices come from a list that 2009scape publishes. The app downloads it as it starts, at most once a day, and only while a plugin that can use it is on. After you turn one of those on for the first time, restart the game to see the prices.
+
+The people who made the original plugins are named on each settings page and in [NOTICE.md](NOTICE.md).
 
 ## Feedback
 
 Found a bug or have a suggestion? Please post it on the [Issues page](https://github.com/deathbygin/2009scape-3ds/issues). For bugs, include your console model, what you were doing when it happened, and a photo if you can.
+
+## Licence
+
+2009scape 3DS is free software under the [GNU Affero General Public License, version 3](LICENSE). You may use, change and share it. If you share it, changed or not, you have to do so under the same licence and make the source code available.
+
+It has this licence because much of it was translated from the 2009scape client and its plugins, which have it too. [NOTICE.md](NOTICE.md) lists what is based on what, and who made it. The game's art, music and other data are not covered by the licence and belong to their owners.
 
 ## Disclaimer
 

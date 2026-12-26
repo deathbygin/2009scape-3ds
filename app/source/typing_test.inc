@@ -14,7 +14,7 @@ static bool padTest(void) {
 	for (int i = 0; i < 2; i++) {
 		zoom = 13.0f;
 		yaw = 1.0f;
-		for (int k = 0; k < 10; k++) handleInput(0, i ? KEY_R : KEY_L, touch, pad);
+		for (int k = 0; k < 10; k++) handleInput(0, i ? KEY_DUP : KEY_DDOWN, touch, pad);
 		zoomed[i] = yaw == 1.0f ? zoom - 13.0f : 0;
 	}
 	zoom = near;

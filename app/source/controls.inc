@@ -1,51 +1,41 @@
 // How the game is held and what every button does, opened from the Settings tab. It is only on this side. What can be
-// changed comes first, and below it each control with what it is on a PC.
-
-enum { CONTROL_ZOOM_LR = 1, CONTROL_TABS_LR };
+// changed comes first, and below it what is always the same, with what it is on a PC.
 
 static const struct {
 	const char* name;
 	int pref;
 	bool shows; // the setting is kept as what is taken away
 } CONTROL_SWITCHES[] = {
-	{"Swap button", PREF_NO_SWAP, true}, {"Health", PREF_NO_HEALTH, true}, {"Prayer", PREF_NO_PRAYER, true}, {"L/R Tab Switching", PREF_LR_TABS, false},
+	{"Swap button", PREF_NO_SWAP, true}, {"Health", PREF_NO_HEALTH, true}, {"Prayer", PREF_NO_PRAYER, true},
 };
-#define CONTROL_SWITCH_COUNT 4
-#define CONTROL_ON_GAME 3 // so many of them are about what is on the game
+#define CONTROL_SWITCH_COUNT 3
+#define CONTROL_RESET 50 // what controlsLay calls it, and the first action
+#define CONTROL_BIND 100
 
-// keys is what to press: pictures in capitals, and words between them. Without what it does it is a heading.
+// What stays as it is. keys is what to press: pictures in capitals, words between them, and actions by number after an @,
+// for the button they have now. Without what it does it is a heading.
 static const struct {
 	const char *keys, *pc, *does;
-	int when; // only with L and R set that way
 } CONTROLS[] = {
-	{"Clicking", NULL, NULL, 0},
-	{"TAP or A or ZR", "Click", "Walk, talk, use, or whatever comes first there", 0},
-	{"HOLD or Y or ZL", "Right click", "Choose Option: a list of all you can do there", 0},
-	{"DRAG or CP with A", "Click and drag", "Move an item in the inventory. The stylus also drags lists", 0},
-	{"CP", "Move the mouse", "Moves the cursor on the top screen", 0},
-	{"B", "Click elsewhere", "Stop using an item or casting a spell, or close a list", 0},
-	{"Camera", NULL, NULL, 0},
-	{"DLR", "Left and right arrow keys", "Turn the camera", 0},
-	{"DUD", "Mouse wheel", "Zoom in and out", 0},
-	{"L R", "Mouse wheel", "Zoom out and in", CONTROL_ZOOM_LR},
-	{"C", "Arrow keys", "Turn and tilt the camera", 0},
-	{"TAP compass", "Click the compass", "Face north. It is on the Map tab", 0},
-	{"Screens and tabs", NULL, NULL, 0},
-	{"SELECT", NULL, "Swap the game and the menus between the screens, as the Swap buttons do", 0},
-	{"L R", "Click a tab", "Go to the tab before or after this one", CONTROL_TABS_LR},
-	{"START", "Close the window", "Quit, after asking first", 0},
-	{"Choose Option list", NULL, NULL, 0},
-	{"DUD or CP", "Move the mouse", "Point at a line", 0},
-	{"A or ZR", "Click", "Do what it says", 0},
-	{"B", "Move away", "Close the list", 0},
-	{"World map", NULL, NULL, 0},
-	{"DRAG or CP", "Click and drag", "Move the map", 0},
-	{"L R or DUD", "Mouse wheel", "Zoom out and in", 0},
-	{"Books and long pages", NULL, NULL, 0},
-	{"DLR", "Click the arrows", "Turn the page", 0},
-	{"DUD or DRAG", "Mouse wheel", "Scroll", 0},
-	{"Tutorial hints", NULL, NULL, 0},
-	{"TAP hint tab", "Click", "Fold the hint at the foot of the game away, or bring it back", 0},
+	{"Always the same", NULL, NULL},
+	{"TAP", "Click", "Walk, talk, use, or whatever comes first there"},
+	{"HOLD", "Right click", "Choose Option: a list of all you can do there"},
+	{"DRAG or CP with @0", "Click and drag", "Move an item in the inventory. The stylus also drags lists"},
+	{"CP", "Move the mouse", "Moves the cursor on the top screen"},
+	{"TAP compass", "Click the compass", "Face north. It is on the Map tab"},
+	{"START", "Close the window", "Quit, after asking first"},
+	{"Choose Option list", NULL, NULL},
+	{"DUD or CP", "Move the mouse", "Point at a line"},
+	{"@0 or @1", "Click", "Do what it says"},
+	{"@4", "Move away", "Close the list"},
+	{"World map", NULL, NULL},
+	{"DRAG or CP", "Click and drag", "Move the map"},
+	{"L R or DUD", "Mouse wheel", "Zoom out and in"},
+	{"Books and long pages", NULL, NULL},
+	{"DLR", "Click the arrows", "Turn the page"},
+	{"DUD or DRAG", "Mouse wheel", "Scroll"},
+	{"Tutorial hints", NULL, NULL},
+	{"TAP hint tab", "Click", "Fold the hint at the foot of the game away, or bring it back"},
 };
 #define CONTROL_ROWS ((int)(sizeof(CONTROLS) / sizeof(CONTROLS[0])))
 #define CONTROL_LINE_H 14
@@ -55,16 +45,21 @@ static const struct {
 #define CONTROL_SWITCH_H 26
 #define CONTROL_SCHEME_H 28
 #define CONTROL_STATE_W 46
+#define CONTROL_BIND_W 60
 
 static bool controlsOpen = false;
 
 static void closeControls(void) {
-	controlsOpen = false;
+	controlsOpen = bindSure = false;
+	bindAsked = -1;
 	panelDirty = true;
 }
 
 static void pressControlsOpen(void) {
 	controlsOpen = panelDirty = true;
+	bindSure = false;
+	bindAsked = -1;
+	bindSays[0] = 0;
 }
 
 // ---- pictures of the buttons ----
@@ -123,22 +118,18 @@ static int keyDraw(u8* fb, int width, int x, int y, const char* key) {
 		keyWord(fb, width, &smallFont, key, x, w, y + 4, LETTER);
 		return w;
 	}
-	if (keyIs(key, "DUD") || keyIs(key, "DLR")) {
+	if (key[0] == 'D' && strlen(key + 1) <= 2 && strspn(key + 1, "UDLR") == strlen(key + 1)) { // the letters after it are the ways that count
 		if (!fb) return 20;
 		const u32 LIT = 0xFFC83C;
-		bool up = key[1] == 'U';
 		keyShape(fb, width, x + 6, y, 8, 20, 2, EDGE);
 		keyShape(fb, width, x, y + 6, 20, 8, 2, EDGE);
 		keyShape(fb, width, x + 7, y + 1, 6, 18, 1, BODY);
 		keyShape(fb, width, x + 1, y + 7, 18, 6, 1, BODY);
-		for (int i = 0; i < 4; i++) { // an arrow on each of the two that count
-			if (up) {
-				fillRect(fb, width, x + 10 - i, y + 1 + i, i * 2, 1, LIT >> 16, LIT >> 8 & 255, LIT & 255);
-				fillRect(fb, width, x + 10 - i, y + 18 - i, i * 2, 1, LIT >> 16, LIT >> 8 & 255, LIT & 255);
-			} else {
-				fillRect(fb, width, x + 1 + i, y + 10 - i, 1, i * 2, LIT >> 16, LIT >> 8 & 255, LIT & 255);
-				fillRect(fb, width, x + 18 - i, y + 10 - i, 1, i * 2, LIT >> 16, LIT >> 8 & 255, LIT & 255);
-			}
+		for (int i = 0; i < 4; i++) { // an arrow on each of those
+			if (strchr(key + 1, 'U')) fillRect(fb, width, x + 10 - i, y + 1 + i, i * 2, 1, LIT >> 16, LIT >> 8 & 255, LIT & 255);
+			if (strchr(key + 1, 'D')) fillRect(fb, width, x + 10 - i, y + 18 - i, i * 2, 1, LIT >> 16, LIT >> 8 & 255, LIT & 255);
+			if (strchr(key + 1, 'L')) fillRect(fb, width, x + 1 + i, y + 10 - i, 1, i * 2, LIT >> 16, LIT >> 8 & 255, LIT & 255);
+			if (strchr(key + 1, 'R')) fillRect(fb, width, x + 18 - i, y + 10 - i, 1, i * 2, LIT >> 16, LIT >> 8 & 255, LIT & 255);
 		}
 		return 20;
 	}
@@ -150,12 +141,19 @@ static int keyDraw(u8* fb, int width, int x, int y, const char* key) {
 		keyShape(fb, width, x + 5, y + 5, 10, 10, 5, 0x8E8E96);
 		return 20;
 	}
-	if (keyIs(key, "C")) { // the C-stick, the small light knob
-		if (!fb) return 17;
+	if (key[0] == 'C' && (!key[1] || (!key[2] && strchr("UDLR", key[1])))) { // the C-stick, the small light knob, and which way
+		int w = key[1] ? 29 : 17;
+		if (!fb) return w;
+		for (int i = 0; i < 5; i++) {
+			if (key[1] == 'U') fillRect(fb, width, x + 24 - i, y + 8 + i, i * 2 + 1, 1, 255, 200, 60);
+			if (key[1] == 'D') fillRect(fb, width, x + 24 - i, y + 12 - i, i * 2 + 1, 1, 255, 200, 60);
+			if (key[1] == 'L') fillRect(fb, width, x + 21 + i, y + 10 - i, 1, i * 2 + 1, 255, 200, 60);
+			if (key[1] == 'R') fillRect(fb, width, x + 26 - i, y + 10 - i, 1, i * 2 + 1, 255, 200, 60);
+		}
 		keyShape(fb, width, x, y + 2, 17, 17, 8.5f, EDGE);
 		keyShape(fb, width, x + 1, y + 3, 15, 15, 7.5f, 0xDCDCE0);
 		keyWord(fb, width, &overheadFont, "C", x, 17, y + 3, 0x303036);
-		return 17;
+		return w;
 	}
 	if (keyIs(key, "TAP") || keyIs(key, "HOLD") || keyIs(key, "DRAG")) { // the touch screen, with what the stylus does on it
 		if (!fb) return 36;
@@ -180,6 +178,7 @@ static int keysLay(u8* fb, int width, int x, int y, int room, const char* keys) 
 		snprintf(key, sizeof(key), "%.*s", (int)n, keys);
 		keys += n;
 		while (*keys == ' ') keys++;
+		if (key[0] == '@') snprintf(key, sizeof(key), "%s", BINDS[binds[atoi(key + 1)]].picture);
 		int w = keyDraw(NULL, width, 0, 0, key);
 		if (at && at + w > room) {
 			at = 0;
@@ -212,7 +211,7 @@ static int controlsWords(u8* fb, int width, int x, int y, int room, const char* 
 }
 
 // Lays it out, and draws it if there is something to draw on. hitX and hitY are a press, for what can be changed: what
-// it was on goes into hit, the schemes as -1 and -2 and the switches from 1. Returns the height.
+// it was on goes into hit, the schemes as -1 and -2, the switches from 1, the reset and the actions. Returns the height.
 static int controlsLay(u8* fb, int width, int hitX, int hitY, int* hit) {
 	int at = 0, right = width - SCROLL_W - 6, half = (right - 12) / 2;
 #define CONTROL_Y (PAGE_TOP + at - pageScroll)
@@ -227,8 +226,8 @@ static int controlsLay(u8* fb, int width, int hitX, int hitY, int* hit) {
 	at += CONTROL_SCHEME_H + 2;
 	at += controlsWords(CONTROL_SEEN ? fb : NULL, width, 8, CONTROL_Y, right - 8, prefs[PREF_LEFTPAW] ? "Swap is on the left and Chat on the right." : "Swap is on the right and Chat on the left.", 200, 184, 150);
 	for (int i = 0; i < CONTROL_SWITCH_COUNT; i++) {
-		if (i == 0 || i == CONTROL_ON_GAME) {
-			if (CONTROL_SEEN) drawHeading(fb, width, 8, CONTROL_Y + 9, i ? "Buttons" : "Shown on the game");
+		if (i == 0) {
+			if (CONTROL_SEEN) drawHeading(fb, width, 8, CONTROL_Y + 9, "Shown on the game");
 			at += CONTROL_HEAD_H;
 		}
 		if (CONTROL_SEEN) {
@@ -241,9 +240,26 @@ static int controlsLay(u8* fb, int width, int hitX, int hitY, int* hit) {
 		if (hit && hitX >= 8 && hitX < right && hitY >= CONTROL_Y && hitY < CONTROL_Y + CONTROL_SWITCH_H - 2) *hit = 1 + i;
 		at += CONTROL_SWITCH_H;
 	}
-	at += controlsWords(CONTROL_SEEN ? fb : NULL, width, 8, CONTROL_Y, right - 8, prefs[PREF_LR_TABS] ? "L and R go through the tabs. Zoom with the D-pad." : "L and R zoom the camera.", 200, 184, 150);
+	if (CONTROL_SEEN) drawHeading(fb, width, 8, CONTROL_Y + 9, "Key Rebinding");
+	at += CONTROL_HEAD_H;
+	at += controlsWords(CONTROL_SEEN ? fb : NULL, width, 8, CONTROL_Y, right - 8, "Tap an action, then press the button you want. If it is taken, the two swap.", 200, 184, 150) + 4;
+	for (int i = 0; i < BIND_COUNT; i++) {
+		if (CONTROL_SEEN) {
+			const bool asked = bindAsked == i;
+			const char* picture = BINDS[binds[i]].picture;
+			skinButton(fb, width, 8, CONTROL_Y, right - 8, CONTROL_SWITCH_H - 2, asked ? SKIN_LIT : SKIN_PLAIN);
+			drawText(fb, width, 16, CONTROL_Y + 8, BINDS[i].name, 255, 255, 255);
+			if (asked) drawText(fb, width, right - 10 - textWidth("Press a button"), CONTROL_Y + 8, "Press a button", 255, 200, 60);
+			else keyDraw(fb, width, right - CONTROL_BIND_W + (CONTROL_BIND_W - 8 - keyDraw(NULL, width, 0, 0, picture)) / 2, CONTROL_Y + 2, picture);
+		}
+		if (hit && hitX >= 8 && hitX < right && hitY >= CONTROL_Y && hitY < CONTROL_Y + CONTROL_SWITCH_H - 2) *hit = CONTROL_BIND + i;
+		at += CONTROL_SWITCH_H;
+	}
+	at += 4;
+	if (CONTROL_SEEN) drawBoxButton(fb, width, 8, CONTROL_Y, right - 8, CONTROL_SCHEME_H, bindSure ? "Sure? Tap again to reset" : "Reset buttons to default", bindSure);
+	if (hit && hitX >= 8 && hitX < right && hitY >= CONTROL_Y && hitY < CONTROL_Y + CONTROL_SCHEME_H) *hit = CONTROL_RESET;
+	at += CONTROL_SCHEME_H + 2;
 	for (int i = 0; i < CONTROL_ROWS; i++) {
-		if (CONTROLS[i].when && (CONTROLS[i].when == CONTROL_TABS_LR) != (prefs[PREF_LR_TABS] != 0)) continue;
 		u8* on = CONTROL_SEEN ? fb : NULL;
 		if (!CONTROLS[i].does) {
 			if (on) drawHeading(on, width, 8, CONTROL_Y + 11, CONTROLS[i].keys);
@@ -274,7 +290,24 @@ static void prefsSave(void);
 static void pressControlsCell(int x, int y, int width) {
 	int hit = 0;
 	controlsLay(NULL, width, x, y, &hit);
+	const bool sure = bindSure;
+	if (bindSure) panelDirty = true;
+	bindSure = false;
 	if (!hit) return;
+	bindSays[0] = 0;
+	panelDirty = true;
+	if (hit >= CONTROL_BIND) {
+		bindAsked = hit - CONTROL_BIND;
+		return;
+	}
+	if (hit == CONTROL_RESET) {
+		bindSure = !sure;
+		if (!sure) return;
+		bindsReset();
+		bindsSave();
+		snprintf(bindSays, sizeof(bindSays), "All buttons are as they were at first.");
+		return;
+	}
 	if (hit < 0) prefs[PREF_LEFTPAW] = hit == -1;
 	else prefs[CONTROL_SWITCHES[hit - 1].pref] = !prefs[CONTROL_SWITCHES[hit - 1].pref];
 	scrollList(&pageScroll, pageScroll, PAGE_BOTTOM - PAGE_TOP, controlsTotal(width));
@@ -283,20 +316,29 @@ static void pressControlsCell(int x, int y, int width) {
 }
 
 static void drawControls(u8* fb, int width) {
+	char asks[96];
+	const char* says = bindSays[0] ? bindSays : "Drag the list or use the D-pad to see the rest.";
+	if (bindAsked >= 0 && !bindSays[0]) {
+		snprintf(asks, sizeof(asks), "Press the button for %s, or tap to cancel.", BINDS[bindAsked].name);
+		says = asks;
+	}
 	controlsLay(fb, width, 0, 0, NULL);
 	skinPanel(fb, width, 0, 0, width, PAGE_TOP - 1);
 	skinRule(fb, width, PAGE_TOP - 2);
 	drawFitted(fb, width, &overheadFont, "Controls", 6, 3, width - CLOSE_W - 14, 255, 152, 31);
 	drawBoxButton(fb, width, width - CLOSE_W - 2, 2, CLOSE_W, 16, "Close", false);
-	drawFitted(fb, width, &smallFont, "Drag the list or use the D-pad to see the rest.", 6, PAGE_BUTTON_Y + 1, width - 12, 200, 184, 150);
+	drawFitted(fb, width, &smallFont, says, 6, PAGE_BUTTON_Y + 1, width - 12, 200, 184, 150);
 	drawScrollBar(fb, width, PAGE_TOP, PAGE_BOTTOM, pageScroll, controlsTotal(width));
 }
 
-// Whether the D-pad belongs to this page now.
+static int pluginsTotal(int width);
+
+// Whether the D-pad belongs to this page or that of the plugins now.
 static bool controlsScroll(int step) {
-	if (pageKind != PAGE_CONTROLS || !mapVisible() || dialogActive()) return false;
+	if ((pageKind != PAGE_CONTROLS && pageKind != PAGE_PLUGINS) || !mapVisible() || dialogActive()) return false;
 	if (step) {
-		scrollList(&pageScroll, pageScroll + step, PAGE_BOTTOM - PAGE_TOP, controlsTotal(screenWidth(panelScreen())));
+		int width = screenWidth(panelScreen());
+		scrollList(&pageScroll, pageScroll + step, PAGE_BOTTOM - PAGE_TOP, pageKind == PAGE_CONTROLS ? controlsTotal(width) : pluginsTotal(width));
 		panelDirty = true;
 	}
 	return true;

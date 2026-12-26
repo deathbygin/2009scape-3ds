@@ -171,7 +171,7 @@ static int widgetX(int width, int id) {
 // Presses a scheme (-1 and -2) or a switch (from 1) of the Controls page, wherever it is.
 static bool pressControl(int which) {
 	pageScroll = 0;
-	for (int y = PAGE_TOP + 2; y < PAGE_BOTTOM + 200; y += 4) for (int x = 20; x < 300; x += 130) {
+	for (int y = PAGE_TOP + 2; y < PAGE_BOTTOM + 700; y += 4) for (int x = 20; x < 300; x += 130) {
 		int hit = 0;
 		if (y - pageScroll >= PAGE_BOTTOM - 2) scrollList(&pageScroll, pageScroll + 100, PAGE_BOTTOM - PAGE_TOP, controlsTotal(320));
 		controlsLay(NULL, 320, x, y - pageScroll, &hit);
@@ -196,10 +196,112 @@ static void shutControls(void) {
 	gameFrames(200);
 }
 
+static bool bindIs(int action, u32 key) {
+	return BINDS[binds[action]].key == key;
+}
+
+// Picks an action on the page and presses a button for it.
+static bool bindPick(int action, u32 key) {
+	bool asked = pressControl(CONTROL_BIND + action) && bindAsked == action;
+	handleInput(key, key, NO_TOUCH, NO_PAD);
+	handleInput(0, key, NO_TOUCH, NO_PAD); // still down
+	handleInput(0, 0, NO_TOUCH, NO_PAD);
+	gameFrames(100);
+	return asked && bindAsked < 0 && bindIs(action, key);
+}
+
+// Buttons for actions: by the page, swapped when taken, kept, fixed where they have to be, and all back again.
+static bool bindTest(void) {
+	enum { LEFT = 0, LEFT2, RIGHT, RIGHT2, CANCEL, REPLY, BEFORE, AFTER, IN, OUT, SWAP = 16 };
+	const touchPosition none = {0, 0};
+	bool asking = false, usual = true;
+	bindsReset();
+	for (int i = 0; i < BIND_COUNT; i++) usual = usual && bindsTurn(BINDS[i].key, 0) == BINDS[i].key && bindsTurn(BINDS[i].key | KEY_TOUCH, ~0u) == (BINDS[i].key | KEY_TOUCH);
+	overHome();
+	openControls();
+	pageScroll = 150;
+	panelDirty = true;
+	boxShot(GFX_BOTTOM, "bind_page1");
+	pageScroll = 440;
+	panelDirty = true;
+	boxShot(GFX_BOTTOM, "bind_page2");
+	boxShot(GFX_BOTTOM, "bind_page2");
+	pageScroll = 620;
+	panelDirty = true;
+	boxShot(GFX_BOTTOM, "bind_page3");
+	float near = zoom;
+	bool asks = pressControl(CONTROL_BIND + REPLY);
+	boxShot(GFX_BOTTOM, "bind_asks");
+	quitInput(KEY_START, none, &asking);
+	handleInput(KEY_START, KEY_START, NO_TOUCH, NO_PAD);
+	asks = asks && bindAsked == REPLY && !asking && !quitOpen && bindsTurn(KEY_START, 0) == KEY_START; // Start is not for choosing
+	boxShot(GFX_BOTTOM, "bind_start");
+	tap(160, 8);
+	asks = asks && bindAsked < 0 && bindIs(REPLY, KEY_X);
+	bool swaps = bindPick(LEFT, KEY_X) && bindIs(REPLY, KEY_A);
+	boxShot(GFX_BOTTOM, "bind_swapped");
+	swaps = swaps && bindPick(IN, KEY_R) && bindIs(AFTER, KEY_DUP) && zoom == near;
+	swaps = swaps && bindPick(SWAP, KEY_ZL) && bindIs(RIGHT2, KEY_SELECT);
+	swaps = swaps && bindPick(RIGHT, KEY_CSTICK_UP) && bindIs(14, KEY_Y);
+	swaps = swaps && bindPick(RIGHT, KEY_CSTICK_UP) && bindIs(14, KEY_Y); // the one it has
+	u32 seen = 0;
+	for (int i = 0; i < BIND_COUNT; i++) seen |= 1u << binds[i];
+	swaps = swaps && seen == (1u << BIND_COUNT) - 1;
+	shutControls();
+	bindsReset();
+	bindsLoad();
+	bool kept = bindIs(LEFT, KEY_X) && bindIs(REPLY, KEY_A) && bindIs(IN, KEY_R) && bindIs(SWAP, KEY_ZL) && bindIs(RIGHT, KEY_CSTICK_UP);
+	// They do what they were set to.
+	near = zoom;
+	int tab = panelTab;
+	handleInput(KEY_R, KEY_R, NO_TOUCH, NO_PAD);
+	bool work = zoom < near && panelTab == tab;
+	padKey(KEY_DUP);
+	work = work && panelTab != tab;
+	padKey(KEY_ZL);
+	work = work && gameOnBottom;
+	padKey(KEY_ZL);
+	quitInput(KEY_START, none, &asking);
+	work = work && !gameOnBottom && quitOpen;
+	quitInput(KEY_B, none, &asking); // here they are as they always were
+	work = work && !quitOpen;
+	cursorTo(200, 120);
+	padKey(KEY_CSTICK_UP);
+	bool lists = menuOpen;
+	int line = menuSelected;
+	padKey(KEY_R); // zooming in, and not the D-pad
+	lists = lists && menuSelected == line;
+	padKey(KEY_DDOWN);
+	lists = lists && menuSelected == (line + 1) % menuCount;
+	padKey(KEY_A); // no longer a click
+	lists = lists && menuOpen;
+	padKey(KEY_B);
+	lists = lists && !menuOpen;
+	fprintf(testOut, "bind usual=%d asks=%d swaps=%d kept=%d work=%d lists=%d says='%s'\n", usual, asks, swaps, kept, work, lists, bindSays);
+	openControls();
+	bool back = pressControl(CONTROL_RESET) && bindSure && bindIs(LEFT, KEY_X);
+	boxShot(GFX_BOTTOM, "bind_sure");
+	back = back && pressControl(CONTROL_RESET) && !bindSure;
+	boxShot(GFX_BOTTOM, "bind_reset");
+	bindsLoad();
+	for (int i = 0; i < BIND_COUNT; i++) back = back && binds[i] == i;
+	shutControls();
+	FILE* f = fopen(BINDS_FILE, "w"); // a spoilt file is not believed
+	if (f) {
+		for (int i = 0; i < BIND_COUNT; i++) fprintf(f, "3\n");
+		fclose(f);
+	}
+	bindsLoad();
+	for (int i = 0; i < BIND_COUNT; i++) back = back && binds[i] == i;
+	bindsSave();
+	fprintf(testOut, "bind back=%d\n", back);
+	return usual && asks && swaps && kept && work && lists && back;
+}
+
 // The Swap button on the game, the two schemes, what can be hidden, L and R for the tabs, and ZL and ZR.
 static bool pawsTest(void) {
-	static const int OURS[5] = {PREF_LEFTPAW, PREF_NO_SWAP, PREF_NO_HEALTH, PREF_NO_PRAYER, PREF_LR_TABS};
-	for (int i = 0; i < 5; i++) prefs[OURS[i]] = 0;
+	static const int OURS[4] = {PREF_LEFTPAW, PREF_NO_SWAP, PREF_NO_HEALTH, PREF_NO_PRAYER};
+	for (int i = 0; i < 4; i++) prefs[OURS[i]] = 0;
 	overHome();
 	if (gameOnBottom) swapScreens();
 	for (int i = 0; i < 3; i++) addOverlayText("A long line of what the game says at the foot of the screen, which has to stay clear of the button in the corner.", 255, 255, 255, (u32)nowMs() + 60000);
@@ -242,7 +344,6 @@ static bool pawsTest(void) {
 	bool hid = pressControl(2) && prefs[PREF_NO_HEALTH] && orbsDrawn == orbs - 1;
 	hid = pressControl(3) && prefs[PREF_NO_PRAYER] && orbsDrawn == orbs - 2 && hid;
 	hid = pressControl(1) && prefs[PREF_NO_SWAP] && !swapSpot.shown && hid;
-	bool page = pressControl(4) && prefs[PREF_LR_TABS];
 	boxShot(GFX_BOTTOM, "paws_page_off");
 	shutControls();
 	boxShot(GFX_TOP, "paws_hidden");
@@ -250,7 +351,7 @@ static bool pawsTest(void) {
 	memset(prefs, 0, sizeof(prefs));
 	prefsLoad();
 	bool kept = true;
-	for (int i = 0; i < 5; i++) kept = kept && prefs[OURS[i]] == 1;
+	for (int i = 0; i < 4; i++) kept = kept && prefs[OURS[i]] == 1;
 
 	panelTab = TAB_MAP;
 	gameFrames(100);
@@ -271,15 +372,13 @@ static bool pawsTest(void) {
 	bool tabs = order && steps == TAB_COUNT + 2 && seen == (1 << (TAB_COUNT + 2)) - 1 && zoom == near;
 	handleInput(0, KEY_DUP, NO_TOUCH, NO_PAD);
 	tabs = tabs && zoom < near;
-	fprintf(testOut, "paws hid=%d switch=%d kept=%d tabs=%d steps=%d seen=%x order=%d\n", hid, page, kept, tabs, steps, seen, order);
+	fprintf(testOut, "paws hid=%d kept=%d tabs=%d steps=%d seen=%x order=%d\n", hid, kept, tabs, steps, seen, order);
 
 	openControls();
-	bool back = pressControl(4) && pressControl(1) && pressControl(2) && pressControl(3) && pressControl(-2);
-	for (int i = 0; i < 5; i++) back = back && !prefs[OURS[i]];
+	bool back = pressControl(1) && pressControl(2) && pressControl(3) && pressControl(-2);
+	for (int i = 0; i < 4; i++) back = back && !prefs[OURS[i]];
 	shutControls();
-	near = zoom;
-	handleInput(KEY_R, KEY_R, NO_TOUCH, NO_PAD);
-	back = back && zoom < near && panelTab == TAB_OPTIONS && orbsDrawn == orbs && swapSpot.shown;
+	back = back && panelTab == TAB_OPTIONS && orbsDrawn == orbs && swapSpot.shown;
 	handleInput(0, 0, NO_TOUCH, NO_PAD);
 	// ZL is the list, over the game and in the bag.
 	cursorTo(200, 120);
@@ -287,5 +386,5 @@ static bool pawsTest(void) {
 	bool list = menuOpen && menuOverGame();
 	padKey(KEY_B);
 	fprintf(testOut, "paws back=%d list=%d\n", back, list);
-	return right && tipped && cursorSwap && low && touchSwap && left && hid && page && kept && tabs && back && list;
+	return right && tipped && cursorSwap && low && touchSwap && left && hid && kept && tabs && back && list;
 }

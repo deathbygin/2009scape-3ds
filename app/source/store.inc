@@ -46,7 +46,7 @@
 #define SKILL_SUMMONING 23
 
 enum { PAGE_NONE, PAGE_BANK, PAGE_SHOP, PAGE_TRADE, PAGE_TRADE_CONFIRM, PAGE_BURDEN, PAGE_INFUSE, PAGE_MAKE, PAGE_EXCHANGE, PAGE_DUEL_PICK, PAGE_DUEL, PAGE_DUEL_CONFIRM, PAGE_DUEL_WON,
-	PAGE_QUICK, PAGE_CLAN, PAGE_SETS, PAGE_GUIDE, PAGE_COLLECT, PAGE_MAP, PAGE_REPORT, PAGE_GRAPHICS, PAGE_AUDIO, PAGE_HOUSE, PAGE_STATS, PAGE_DEATH, PAGE_CONTROLS }; // from here on in pages.inc
+	PAGE_QUICK, PAGE_CLAN, PAGE_SETS, PAGE_GUIDE, PAGE_COLLECT, PAGE_MAP, PAGE_REPORT, PAGE_GRAPHICS, PAGE_AUDIO, PAGE_HOUSE, PAGE_STATS, PAGE_DEATH, PAGE_CONTROLS, PAGE_PLUGINS }; // from here on in pages.inc
 enum { TRADE_BAG, TRADE_YOURS, TRADE_THEIRS };
 
 typedef struct {
@@ -169,7 +169,7 @@ static bool pageIsConfirm(void) {
 	return pageKind == PAGE_TRADE_CONFIRM;
 }
 
-static bool controlsOpen;
+static bool controlsOpen, pluginsOpen;
 
 static void resetStore(void) {
 	pageKind = PAGE_NONE;
@@ -177,7 +177,7 @@ static void resetStore(void) {
 	resetExchange();
 	bankForget();
 	closeQuick();
-	controlsOpen = false;
+	controlsOpen = pluginsOpen = false;
 	worldMapFree();
 }
 
@@ -547,7 +547,7 @@ static bool openPageMenu(int x, int y, int width) {
 	int slot = pageSlotAt(x, y, width);
 	if (slot < 0 || !pageOptions()[0].label) return false;
 	const NetInv* inv = pageInventory();
-	const char* name = itemName(pageKind == PAGE_INFUSE ? infuseItems[slot] : inv->items[slot]);
+	const char* name = itemListName(itemDef(pageKind == PAGE_INFUSE ? infuseItems[slot] : inv->items[slot]));
 	menuCount = 0;
 	menuSelected = 0;
 	for (const PageOption* o = pageOptions(); o->label; o++) {

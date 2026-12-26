@@ -139,9 +139,10 @@ static void addGroundEntries(int sx, int sy, int width, bool examine, int limit)
 			if (g->x != p->x || g->y != p->y || g->plane != net.plane) continue;
 			const ObjDef* d = itemDef(g->id);
 			if (!d) continue;
-			const char* name = d->name ? d->name : "";
+			const char* name = itemListName(d);
 			if (examine) {
 				if (menuCount < limit) addEntry(ENTRY_ITEM_EXAMINE, g->id, 0, 0, 0, "Examine", name);
+				if (castComponent < 0 && usingSlot < 0) addGroundMarks(g->id, name, limit);
 			} else if (castComponent >= 0) {
 				char verb[40];
 				snprintf(verb, sizeof(verb), "Cast %s on", castName);

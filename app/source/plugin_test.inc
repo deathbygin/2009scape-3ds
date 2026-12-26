@@ -1,0 +1,1006 @@
+// One test for all plugins: focus "plug-" and the plugin's name. Each turns its own on from the page as a player does, takes
+// a few pictures, and puts everything back.
+
+static void pluginShot(gfxScreen_t screen, const char* name) {
+	char path[96];
+	panelDirty = true;
+	gameFrames(1200); // both buffers of a screen that was just swapped
+	snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_plug_%s.bmp", name);
+	capture(screen, path);
+}
+
+static void pluginsShow(void) {
+	if (gameOnBottom) swapScreens();
+	openTab(TAB_OPTIONS);
+	gameFrames(200);
+	tapWidget(WIDGET_PLUGINS);
+	gameFrames(200);
+}
+
+static void pluginsShut(void) {
+	tap(320 - CLOSE_W / 2, 8);
+	gameFrames(200);
+}
+
+static bool pluginPress(int pref) {
+	for (int i = 0; i < PLUGIN_COUNT; i++) if (PLUGINS[i].pref == pref) {
+		int was = prefs[pref];
+		scrollList(&pageScroll, i * PLUGIN_ROW_H - 80, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+		tap(270, PAGE_TOP + 2 + i * PLUGIN_ROW_H + PLUGIN_ROW_H / 2 - pageScroll);
+		gameFrames(200);
+		return prefs[pref] == !was;
+	}
+	return false;
+}
+
+static bool plugSlayer(void) {
+	prefs[PREF_SLAYER] = 0;
+	overCommand("setslayertask 1615 142", 1500);
+	bool off = !slayerBox.shown && net.varps[SLAYER_VARP] >> 7 == 142;
+	openTab(TAB_OPTIONS);
+	pluginShot(GFX_BOTTOM, "settings");
+	pluginsShow();
+	bool page = pageKind == PAGE_PLUGINS;
+	bool on = pluginPress(PREF_SLAYER);
+	pluginShot(GFX_BOTTOM, "page");
+	pluginsShut();
+	bool shut = pageKind == PAGE_NONE;
+	on = on && slayerBox.shown && slayerBox.x == 400 - ORB_W - 3 && slayerBox.y == orbY[1] + ORB_H + ORB_GAP;
+	openTab(TAB_BAG);
+	pluginShot(GFX_TOP, "slayer_top");
+	int verts = slayerBox.verts, runs = slayerIcon.count;
+	memset(prefs, 0, sizeof(prefs)); // it is still on after a new start
+	prefsLoad();
+	bool kept = prefs[PREF_SLAYER] == 1;
+	swapScreens();
+	overCommand("setslayertask 1615 7", 1500);
+	pluginShot(GFX_BOTTOM, "slayer_bottom");
+	bool low = slayerBox.shown && slayerBox.x == 320 - ORB_W - 3;
+	swapScreens();
+	int32_t had = net.varps[SLAYER_VARP];
+	net.varps[SLAYER_VARP] = had & 0x7F; // the last one is dead
+	gameFrames(200);
+	bool done = !slayerBox.shown;
+	net.varps[SLAYER_VARP] = had;
+	int pictures = 0;
+	for (int i = 0; i < SLAYER_TASKS; i++) {
+		slayerMakeIcon(i);
+		if (slayerIcon.count > 20) pictures++;
+		if (slayerIcon.count > runs) runs = slayerIcon.count;
+		if (i % 8 == 7) gameFrames(20);
+	}
+	pluginsShow();
+	bool back = pluginPress(PREF_SLAYER) && !prefs[PREF_SLAYER];
+	pluginsShut();
+	back = back && !slayerBox.shown;
+	fprintf(testOut, "plug slayer off=%d page=%d on=%d shut=%d kept=%d low=%d done=%d back=%d pictures=%d/%d verts=%d most_runs=%d\n", off, page, on, shut, kept, low, done, back, pictures, SLAYER_TASKS, verts, runs);
+	return off && page && on && shut && kept && low && done && back && pictures == SLAYER_TASKS;
+}
+
+// Waits for so many drops with the first at least so high, then takes the picture while they are still there.
+static bool xpShot(gfxScreen_t screen, int count, float high, const char* name) {
+	char path[96];
+	for (int i = 0; i < 250; i++) {
+		gameFrames(20);
+		if (xpShown < count || xpDrops[0].y > high) continue;
+		snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_plug_%s.bmp", name);
+		capture(screen, path);
+		return true;
+	}
+	return false;
+}
+
+static bool plugXp(void) {
+	prefs[PREF_XP_DROPS] = prefs[PREF_XP_TOTAL] = 0;
+	overCommand("setslayertask 1615 142", 600);
+	overCommand("addxp 8 25", 1200);
+	bool off = xpDropCount == 0;
+	pluginsShow();
+	bool on = pluginPress(PREF_XP_DROPS);
+	pluginShot(GFX_BOTTOM, "xp_page");
+	pluginsShut();
+	openTab(TAB_BAG);
+	gameFrames(XP_SETTLE_MS);
+	bool quiet = xpDropCount == 0; // what was there before is no gain
+	int had = net.skillXp[8];
+	net_command(&net, "addxp 8 175");
+	bool one = xpShot(GFX_TOP, 1, 75, "xp_one") && xpDropCount == 1 && xpDrops[0].skill == 8 && xpDrops[0].xp == net.skillXp[8] - had;
+	fprintf(testOut, "  xp drops=%d skill=%d xp=%d gained=%ld\n", xpDropCount, xpDrops[0].skill, xpDrops[0].xp, (long)net.skillXp[8] - had);
+	int verts = overlayVerts;
+	gameFrames(3000);
+	bool gone = xpDropCount == 0;
+	net_command(&net, "addxp 0 240");
+	net_command(&net, "addxp 3 80");
+	net_command(&net, "addxp 18 1850");
+	bool many = xpShot(GFX_TOP, 3, 46, "xp_many");
+	verts = overlayVerts > verts ? overlayVerts : verts;
+	gameFrames(3000);
+	pluginsShow();
+	bool total = pluginPress(PREF_XP_TOTAL);
+	pluginsShut();
+	swapScreens();
+	gameFrames(1200);
+	net_command(&net, "addxp 6 320");
+	net_command(&net, "addxp 3 106");
+	bool low = xpShot(GFX_BOTTOM, 2, 70, "xp_total");
+	gameFrames(3000);
+	// A new login is no gain.
+	xpFresh = true;
+	int32_t kept = net.skillXp[9];
+	net.skillXp[9] = 0;
+	gameFrames(100);
+	net.skillXp[9] = kept;
+	gameFrames(100);
+	bool login = xpDropCount == 0;
+	swapScreens();
+	pluginsShow();
+	bool back = pluginPress(PREF_XP_DROPS) && pluginPress(PREF_XP_TOTAL) && !prefs[PREF_XP_DROPS] && !prefs[PREF_XP_TOTAL];
+	pluginsShut();
+	int icons = 0, runs = 0;
+	for (int i = 0; i < SKILL_COUNT; i++) {
+		if (xpIcon(i)->count > 20) icons++;
+		if (xpIcon(i)->count > runs) runs = xpIcon(i)->count;
+	}
+	fprintf(testOut, "plug xp off=%d on=%d quiet=%d one=%d gone=%d many=%d total=%d low=%d login=%d back=%d icons=%d/%d most_runs=%d overlay_verts=%d\n", off, on, quiet, one, gone, many, total, low, login, back, icons, SKILL_COUNT, runs, verts);
+	return off && on && quiet && one && gone && many && total && low && login && back && icons == SKILL_COUNT;
+}
+
+static bool plugGlobes(void) {
+	prefs[PREF_XP_DROPS] = prefs[PREF_XP_TOTAL] = prefs[PREF_GLOBES] = 0;
+	static const char* const LEVELS[] = {"setlevel woodcutting 50", "setlevel attack 61", "setlevel slayer 35", "setlevel fishing 70"};
+	for (int i = 0; i < 4; i++) overCommand(LEVELS[i], 700);
+	overCommand("addxp 8 1000", 1200);
+	bool off = globeCount == 0;
+	pluginsShow();
+	bool on = pluginPress(PREF_GLOBES);
+	pluginShot(GFX_BOTTOM, "globe_page");
+	pluginsShut();
+	openTab(TAB_BAG);
+	gameFrames(300);
+	bool quiet = globeCount == 0;
+	overCommand("addxp 5 100", 1200); // at 99 there is none
+	quiet = quiet && globeCount == 0;
+	overCommand("addxp 8 500", 1300);
+	bool one = globesShown == 1 && globes[0].skill == 8 && !globes[0].up && globeSpot.left == 200 - GLOBE_SIZE / 2 && xpDropCount == 0;
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_globe_one.bmp");
+	gameFrames(GLOBE_MS + 200);
+	bool gone = globeCount == 0;
+	pluginsShow();
+	bool both = pluginPress(PREF_XP_DROPS) && pluginPress(PREF_XP_TOTAL);
+	pluginsShut();
+	swapScreens();
+	gameFrames(600);
+	net_command(&net, "addxp 8 1500");
+	net_command(&net, "addxp 0 4000");
+	net_command(&net, "addxp 18 900");
+	both = xpShot(GFX_BOTTOM, 3, 60, "globe_three") && globesShown == 3 && globeSpot.right <= 320 - ORB_W - 9 - GLOBE_XP_ROOM && globeSpot.left > 60 && both;
+	int verts = overlayVerts, runs = 0;
+	for (int i = 0; i < globeCount; i++) if (globes[i].ring.count > runs) runs = globes[i].ring.count;
+	overCommand("addxp 10 100", 1200);
+	int fishing = 0;
+	for (int i = 0; i < globeCount; i++) if (globes[i].skill == 10) fishing++;
+	bool most = globeCount == 3 && fishing == 1; // a fourth takes the place of the oldest
+	swapScreens();
+	gameFrames(GLOBE_MS + 200);
+	// A level is gained without the server, whose window for it would be in front.
+	int32_t had = net.skillXp[8];
+	int next = baseLevel(8) + 1;
+	net.skillXp[8] = skillXpTable[next - 2] + 10;
+	gameFrames(300);
+	bool up = globeCount == 1 && globes[0].up && globes[0].level == next;
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_globe_level.bmp");
+	net.skillXp[8] = had;
+	pluginsShow();
+	bool back = pluginPress(PREF_XP_DROPS) && pluginPress(PREF_XP_TOTAL) && pluginPress(PREF_GLOBES) && !prefs[PREF_GLOBES] && globeCount == 0;
+	pluginsShut();
+	static const char* const RETURN[] = {"setlevel woodcutting 99", "setlevel attack 99", "setlevel slayer 99", "setlevel fishing 99"};
+	for (int i = 0; i < 4; i++) overCommand(RETURN[i], 700);
+	fprintf(testOut, "plug globes off=%d on=%d quiet=%d one=%d gone=%d both=%d most=%d up=%d back=%d ring_runs=%d overlay_verts=%d\n", off, on, quiet, one, gone, both, most, up, back, runs, verts);
+	return off && on && quiet && one && gone && both && most && up && back;
+}
+
+// The list for a slot of the bag, as a hold of the stylus opens it.
+static bool listShot(int id, const char* name) {
+	char path[96];
+	int x, y;
+	bagCell(findInBag(id), 320, &x, &y);
+	holdFor(x + 20, y + 20, BAG_HOLD_MS + 300, 0);
+	if (!menuOpen) return false;
+	panelDirty = true;
+	gameFrames(300);
+	snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_plug_%s.bmp", name);
+	capture(GFX_BOTTOM, path);
+	return true;
+}
+
+static bool listSays(const char* words) {
+	for (int i = 0; i < menuCount; i++) if (strstr(menuEntries[i].label, words)) return true;
+	return false;
+}
+
+// Something on the open path before the player that only this side knows of, and the cursor on it.
+static void groundPut(int id, int amount) {
+	NetGround* g = &net.ground[net.groundCount++];
+	memset(g, 0, sizeof(*g));
+	g->id = id;
+	g->amount = amount;
+	g->x = net.localX;
+	g->y = net.localY - 2;
+	g->plane = net.plane;
+	net.groundVersion++;
+}
+
+static void groundPoint(void) {
+	int sx = 0, sy = 0;
+	projectTile(net.localX + 0.5f, net.localY - 1.5f, 0, 400, &sx, &sy);
+	cursorTo(sx, sy);
+}
+
+static bool plugClue(void) {
+	prefs[PREF_CLUES] = 0;
+	static const char* const ITEMS[] = {"empty", "item 2682 1", "item 2677 1", "item 2681 1", "item 1511 1"};
+	for (int i = 0; i < 5; i++) overCommand(ITEMS[i], 700);
+	openTab(TAB_BAG);
+	gameFrames(1000);
+	bool off = listShot(2682, "clue_off") && !listSays("(easy)");
+	tap(310, 230);
+	pluginsShow();
+	bool on = pluginPress(PREF_CLUES);
+	pluginShot(GFX_BOTTOM, "clue_page");
+	pluginsShut();
+	openTab(TAB_BAG);
+	gameFrames(500);
+	bool easy = listShot(2682, "clue_easy") && listSays("Clue scroll (easy)");
+	tap(310, 230);
+	bool medium = listShot(2677, "clue_medium") && listSays("Clue scroll (medium)");
+	tap(310, 230);
+	bool hard = listShot(2681, "clue_hard") && listSays("Clue scroll (hard)");
+	tap(310, 230);
+	bool other = listShot(1511, "clue_other") && !listSays("(");
+	tap(310, 230);
+	int had = net.groundCount;
+	groundPut(2681, 1);
+	gameFrames(1500);
+	groundPoint();
+	padKey(KEY_Y);
+	bool ground = menuOpen && listSays("Take Clue scroll (hard)");
+	gameFrames(200);
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_clue_ground.bmp");
+	padKey(KEY_B);
+	net.groundCount = had;
+	net.groundVersion++;
+	pluginsShow();
+	bool back = pluginPress(PREF_CLUES) && !prefs[PREF_CLUES];
+	pluginsShut();
+	fprintf(testOut, "plug clue off=%d on=%d easy=%d medium=%d hard=%d other=%d ground=%d back=%d\n", off, on, easy, medium, hard, other, ground, back);
+	return off && on && easy && medium && hard && other && ground && back;
+}
+
+static int listRgb(const char* words) {
+	for (int i = 0; i < menuCount; i++) if (strstr(menuEntries[i].label, words)) return (int)menuEntries[i].nameRgb;
+	return -1;
+}
+
+static int listPlace(const char* words) {
+	for (int i = 0; i < menuCount; i++) if (strstr(menuEntries[i].label, words)) return i;
+	return -1;
+}
+
+// Opens the list over someone who can be attacked and is in sight, with nobody else on top.
+static bool monsterList(void) {
+	for (int tries = 0; tries < 60; tries++) {
+		for (int i = 0; i < net.npcCount; i++) {
+			const NetNpc* n = &net.npcs[i];
+			const NpcDef* d = n->placed ? npcShown(n->type) : NULL;
+			int sx = 0, sy = 0, near[MAX_PEOPLE];
+			if (!d || !d->name || d->combatLevel < 2) continue;
+			bool fights = false;
+			for (int op = 0; op < 5; op++) if (d->ops[op] && strcasecmp(d->ops[op], "Attack") == 0) fights = true;
+			if (!fights || !projectTile(n->viewX, n->viewY, 0.6f, 400, &sx, &sy) || sx < 30 || sx > 340 || sy < 60 || sy > 180) continue;
+			if (pickPlayersAt(sx, sy, 400, near) || !pickNpcsAt(sx, sy, 400, near)) continue;
+			cursorX = (float)sx;
+			cursorY = (float)sy;
+			padKey(KEY_Y);
+			if (menuOpen && listPlace("Attack") >= 0 && menuCount < 9) return true;
+			if (menuOpen) padKey(KEY_B);
+		}
+		gameFrames(300);
+	}
+	return false;
+}
+
+static bool plugMenu(void) {
+	prefs[PREF_DEAR] = prefs[PREF_ATTACK] = 0;
+	static const char* const ITEMS[] = {"empty", "item 4151 1", "item 1351 1"};
+	for (int i = 0; i < 3; i++) overCommand(ITEMS[i], 700);
+	openTab(TAB_BAG);
+	gameFrames(1000);
+	bool off = listShot(4151, "menu_off") && listRgb("whip") == 0xFF9040;
+	tap(310, 230);
+	pluginsShow();
+	pageScroll = 0;
+	for (int i = 0; i < 120; i++) handleInput(0, KEY_DDOWN, NO_TOUCH, NO_PAD);
+	handleInput(0, 0, NO_TOUCH, NO_PAD);
+	bool pad = pageScroll == pluginsTotal(320) - (PAGE_BOTTOM - PAGE_TOP);
+	bool on = pluginPress(PREF_DEAR);
+	pluginShot(GFX_BOTTOM, "menu_page");
+	pluginsShut();
+	openTab(TAB_BAG);
+	gameFrames(500);
+	bool dear = listShot(4151, "menu_dear") && listRgb("Drop") == (int)DEAR_RGB[0] && listRgb("Examine") == (int)DEAR_RGB[0];
+	tap(310, 230);
+	bool cheap = listShot(1351, "menu_cheap") && listRgb("Drop") == 0xFF9040;
+	tap(310, 230);
+	int had = net.groundCount;
+	groundPut(4151, 1);
+	groundPut(1351, 1);
+	gameFrames(1500);
+	groundPoint();
+	padKey(KEY_Y);
+	bool ground = menuOpen && listRgb("whip") == (int)DEAR_RGB[0] && listRgb("axe") == 0xFF9040;
+	gameFrames(200);
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_menu_ground.bmp");
+	padKey(KEY_B);
+	net.groundCount = had;
+	net.groundVersion++;
+	// Only this side takes the player for a weak one, so that the townspeople are stronger.
+	NetLook* self = &net.looks[NET_SELF_ID];
+	int combat = self->combat;
+	self->combat = 0;
+	bool low = monsterList() && listPlace("Attack") > listPlace("Walk here");
+	gameFrames(200);
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_attack_off.bmp");
+	if (menuOpen) padKey(KEY_B);
+	pluginsShow();
+	bool attack = pluginPress(PREF_ATTACK);
+	pluginsShut();
+	self->combat = 0;
+	bool first = monsterList() && listPlace("Attack") < listPlace("Walk here");
+	gameFrames(200);
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_attack_on.bmp");
+	if (menuOpen) padKey(KEY_B);
+	self->combat = combat;
+	pluginsShow();
+	bool back = pluginPress(PREF_DEAR) && pluginPress(PREF_ATTACK) && !prefs[PREF_DEAR] && !prefs[PREF_ATTACK];
+	pluginsShut();
+	fprintf(testOut, "plug menu off=%d pad=%d on=%d dear=%d cheap=%d ground=%d low=%d attack=%d first=%d back=%d\n", off, pad, on, dear, cheap, ground, low, attack, first, back);
+	return off && pad && on && dear && cheap && ground && low && attack && first && back;
+}
+
+static bool plugWorth(void) {
+	prefs[PREF_WORTH] = 0;
+	static const char* const ITEMS[] = {"empty", "item 4151 1", "item 1351 2", "item 1128 10", "item 995 12345", "item 1511 24"};
+	for (int i = 0; i < 6; i++) overCommand(ITEMS[i], 700);
+	openTab(TAB_BAG);
+	gameFrames(2500);
+	int x, y;
+	bagCell(27, 320, &x, &y);
+	bool off = y == CONTENT_TOP + 1 + 3 * BAG_CELL_H;
+	pluginShot(GFX_BOTTOM, "worth_off");
+	pluginsShow();
+	bool on = pluginPress(PREF_WORTH);
+	pluginShot(GFX_BOTTOM, "worth_page");
+	pluginsShut();
+	openTab(TAB_BAG);
+	gameFrames(500);
+	long long sum = bagWorth(), whip = itemDef(4151)->cost, axe = itemDef(1351)->cost, plate = itemDef(1127)->cost, logs = itemDef(1511)->cost;
+	int count = 0;
+	for (int slot = 0; slot < BAG_SLOTS; slot++) if (bagItemAt(slot) == 1511) count++;
+	bool right = sum == llrint(whip * 0.6) + 2 * llrint(axe * 0.6) + 10 * llrint(plate * 0.6) + 12345 + count * llrint(logs * 0.6);
+	pluginShot(GFX_BOTTOM, "worth_on");
+	bagCell(27, 320, &x, &y);
+	bool fits = y + BAG_CELL_LOW + panelFont.lineHeight <= CONTENT_BOTTOM && bagSlotAt(x + 20, y + BAG_CELL_LOW - 2, 320) == 27 && bagSlotAt(x + 20, y + BAG_CELL_LOW + 2, 320) < 0;
+	bool last = listShot(1511, "worth_list") && listSays("Drop");
+	tap(310, 230);
+	overCommand("empty", 1200);
+	bool empty = bagWorth() == 0;
+	pluginsShow();
+	bool back = pluginPress(PREF_WORTH) && !prefs[PREF_WORTH] && bagCellH() == BAG_CELL_H;
+	pluginsShut();
+	fprintf(testOut, "plug worth off=%d on=%d right=%d fits=%d last=%d empty=%d back=%d sum=%lld\n", off, on, right, fits, last, empty, back, sum);
+	return off && on && right && fits && last && empty && back;
+}
+
+static void bagTapOn(int slot) {
+	int x, y;
+	bagCell(slot, 320, &x, &y);
+	tap(x + 20, y + 20);
+}
+
+static void dropTap(void) {
+	int x, y, h;
+	dropPlace(320, &x, &y, &h);
+	tap(x + DROP_W / 2, y + h / 2);
+	gameFrames(200);
+}
+
+static bool plugDrop(void) {
+	prefs[PREF_WORTH] = prefs[PREF_DROP] = 0;
+	static const char* const ITEMS[] = {"empty", "item 1511 3", "item 1351 1", "item 1 1", "item 995 500", "item 590 1"};
+	for (int i = 0; i < 6; i++) overCommand(ITEMS[i], 700);
+	openTab(TAB_BAG);
+	pluginsShow();
+	bool on = pluginPress(PREF_DROP);
+	pluginShot(GFX_BOTTOM, "drop_page");
+	bool both = pluginPress(PREF_WORTH);
+	pluginsShut();
+	openTab(TAB_BAG);
+	gameFrames(2500);
+	pluginShot(GFX_BOTTOM, "drop_off");
+	int logs = findInBag(1511), axe = findInBag(1351), kit = findInBag(1), coins = findInBag(995);
+	bagTapOn(logs); // not lit: the first option, which is Use
+	bool plain = usingSlot == logs;
+	cancelUse();
+	gameFrames(200);
+	dropTap();
+	bool lit = dropLit;
+	pluginShot(GFX_BOTTOM, "drop_lit");
+	bagTapOn(logs);
+	bagTapOn(coins);
+	gameFrames(2500);
+	bool drops = bagItemAt(logs) < 0 && bagItemAt(coins) < 0 && bagItemAt(axe) == 1351 && dropLit && usingSlot < 0;
+	pluginShot(GFX_BOTTOM, "drop_done");
+	bool list = listShot(1351, "drop_list") && listSays("Wield") && findInBag(1351) == axe;
+	tap(310, 230);
+	int x, y, tx, ty;
+	bagCell(axe, 320, &x, &y); // moving an item still only moves it
+	bagCell(27, 320, &tx, &ty);
+	dragStylus(x + 20, y + 20, tx + 20, ty + 20, 0);
+	gameFrames(1500);
+	bool moved = bagItemAt(27) == 1351;
+	bool destroys = false;
+	for (int op = 0; op < 5; op++) if (itemDef(1)->iops[op] && strcasecmp(itemDef(1)->iops[op], "Destroy") == 0) destroys = true;
+	bagTapOn(kit);
+	gameFrames(2000);
+	bool asks = destroys && findInBag(1) == kit && dialogActive();
+	pluginShot(GFX_BOTTOM, "drop_destroy");
+	tap(160, 107); // No
+	gameFrames(1500);
+	asks = asks && !dialogActive() && findInBag(1) == kit && dropLit;
+	openTab(TAB_STATS);
+	gameFrames(300);
+	bool leaves = panelTab == TAB_STATS && !dropLit;
+	openTab(TAB_BAG);
+	gameFrames(300);
+	leaves = leaves && !dropLit;
+	fprintf(testOut, "plug drop on=%d both=%d plain=%d lit=%d drops=%d list=%d moved=%d destroys=%d asks=%d leaves=%d tab=%d\n", on, both, plain, lit, drops, list, moved, destroys, asks, leaves, panelTab);
+	pluginsShow();
+	bool back = pluginPress(PREF_DROP) && pluginPress(PREF_WORTH) && bagCellH() == BAG_CELL_H;
+	pluginsShut();
+	fprintf(testOut, "plug drop back=%d\n", back);
+	return on && both && plain && lit && drops && list && moved && asks && leaves && back;
+}
+
+static int chatCount(int kind, const char* words) {
+	int found = 0;
+	for (long i = net.chatVersion > NET_CHAT_LINES ? net.chatVersion - NET_CHAT_LINES : 0; i < net.chatVersion; i++)
+		if (net.chat[i % NET_CHAT_LINES].kind == kind && strstr(net.chat[i % NET_CHAT_LINES].text, words)) found++;
+	return found;
+}
+
+// The player writes to itself, so that no second one is needed.
+static bool plugReply(void) {
+	prefs[PREF_REPLY] = 0;
+	replyTo[0] = 0;
+	overHome();
+	tapWidget(WIDGET_TAB_CHAT);
+	testKeyboardText = "not to be sent";
+	padKey(KEY_X);
+	bool off = testKeyboardText != NULL && !chatCount(NET_CHAT_GAME, "Nobody has sent");
+	testKeyboardText = NULL;
+	pluginsShow();
+	bool on = pluginPress(PREF_REPLY);
+	pluginShot(GFX_BOTTOM, "reply_page");
+	pluginsShut();
+	tapWidget(WIDGET_TAB_CHAT);
+	padKey(KEY_X);
+	bool nobody = chatCount(NET_CHAT_GAME, "Nobody has sent") == 1;
+	testKeyboardText = "cwalk1";
+	testKeyboardNext = "are you there";
+	tapWidget(WIDGET_CHAT_PRIVATE);
+	gameFrames(2500);
+	bool from = chatCount(NET_CHAT_FROM, "are you there") == 1 && strcasecmp(replyTo, "cwalk1") == 0;
+	testKeyboardText = "by the X button";
+	padKey(KEY_X);
+	gameFrames(2500);
+	bool key = chatCount(NET_CHAT_TO, "by the X button") == 1;
+	testKeyboardText = "by the Reply button";
+	tapWidget(WIDGET_CHAT_REPLY);
+	gameFrames(2500);
+	bool button = chatCount(NET_CHAT_TO, "by the Reply button") == 1;
+	pluginShot(GFX_BOTTOM, "reply_chat");
+	pluginShot(GFX_TOP, "reply_game");
+	pressControlsOpen();
+	gameFrames(200);
+	pageScroll = controlsTotal(320) * 53 / 100;
+	panelDirty = true;
+	pluginShot(GFX_BOTTOM, "reply_controls");
+	closeControls();
+	// A name still counts once a busy chat has pushed the line out.
+	for (int i = 0; i < NET_CHAT_LINES + 5; i++) {
+		net_say(&net, "busy");
+		if (i % 20 == 0) gameFrames(40);
+	}
+	testKeyboardText = "after a busy chat";
+	padKey(KEY_X);
+	gameFrames(2500);
+	bool busy = chatCount(NET_CHAT_TO, "after a busy chat") == 1;
+	pluginsShow();
+	bool back = pluginPress(PREF_REPLY) && !prefs[PREF_REPLY];
+	pluginsShut();
+	fprintf(testOut, "plug reply off=%d on=%d nobody=%d from=%d key=%d button=%d busy=%d back=%d to=%s\n", off, on, nobody, from, key, button, busy, back, replyTo);
+	return off && on && nobody && from && key && button && busy && back;
+}
+
+static void groundPutAt(int dx, int dy, int id, int amount) {
+	groundPut(id, amount);
+	net.ground[net.groundCount - 1].x = (u8)(net.localX + dx);
+	net.ground[net.groundCount - 1].y = (u8)(net.localY + dy);
+}
+
+static const char* groundSays(int dx, int dy, int line) {
+	for (int i = 0; i < groundNameCount; i++)
+		if (groundNames[i].x == net.localX + dx && groundNames[i].y == net.localY + dy && line < groundNames[i].count) return groundNames[i].lines[line].text;
+	return "";
+}
+
+static bool groundPick(const char* words) {
+	groundPoint();
+	padKey(KEY_Y);
+	for (int i = 0; menuOpen && i < menuCount; i++) if (strstr(menuEntries[i].label, words)) {
+		runEntry(&menuEntries[i]);
+		menuOpen = false;
+		gameFrames(300);
+		return true;
+	}
+	if (menuOpen) padKey(KEY_B);
+	return false;
+}
+
+static bool plugGround(void) {
+	bool wasOn = prefs[PREF_GROUND] != 0;
+	prefs[PREF_GROUND] = prefs[PREF_GROUND_PRICE] = groundLeast = 0;
+	groundTaggedCount = groundHiddenCount = 0;
+	overHome();
+	overCommand("empty", 700);
+	int had = net.groundCount, prices = groundPriceCount;
+	groundPut(4151, 1); // at 0,-2
+	groundPut(526, 1);
+	groundPut(526, 1);
+	groundPutAt(-3, 1, 995, 12345);
+	groundPutAt(3, -1, 1351, 1);
+	groundPutAt(2, 3, 1128, 10);
+	gameFrames(2000);
+	bool off = groundShown == 0;
+	pluginsShow();
+	bool on = pluginPress(PREF_GROUND);
+	pluginShot(GFX_BOTTOM, "ground_page");
+	pluginsShut();
+	gameFrames(500);
+	bool names = groundShown >= 5 && strncmp(groundSays(0, -2, 0), "Abyssal whip ", 13) == 0 && strncmp(groundSays(0, -2, 1), "Bones (2) ", 10) == 0 && strcmp(groundSays(-3, 1, 0), "Coins (12.3K)") == 0;
+	bool dear = groundPrice(4151) > 0 && strstr(groundSays(0, -2, 0), "M") != NULL && groundPrice(groundBase(1128)) == groundPrice(1127);
+	fprintf(testOut, "  '%s' '%s' '%s' '%s' '%s' prices=%d\n", groundSays(0, -2, 0), groundSays(0, -2, 1), groundSays(-3, 1, 0), groundSays(3, -1, 0), groundSays(2, 3, 0), prices);
+	pluginShot(GFX_TOP, "ground_few");
+	groundPoint();
+	padKey(KEY_Y);
+	bool list = menuOpen && listSays("Tag Bones") && listSays("Hide Bones") && listPlace("Tag") > listPlace("Walk here");
+	pluginShot(GFX_TOP, "ground_list");
+	if (menuOpen) padKey(KEY_B);
+	bool marks = groundPick("Tag Bones") && strncmp(groundSays(0, -2, 0), "Bones", 5) == 0 && groundPick("Hide Abyssal whip") && !groundSays(0, -2, 1)[0];
+	groundMarksLoad();
+	marks = marks && groundTaggedCount == 1 && groundHiddenCount == 1;
+	pluginsShow();
+	int row = 0;
+	while (PLUGINS[row].pref != PREF_GROUND) row++;
+	scrollList(&pageScroll, 9999, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+	pluginShot(GFX_BOTTOM, "ground_row");
+	tap(100, PAGE_TOP + 2 + row * PLUGIN_ROW_H + 20 - pageScroll); // beside the button
+	bool inside = pluginInside == row && prefs[PREF_GROUND] == 1;
+	pluginShot(GFX_BOTTOM, "ground_set0");
+	testKeyboardText = "25500";
+	tap(250, PAGE_TOP + 2 + PLUGIN_ROW_H + 20);
+	inside = inside && groundLeast == 25500;
+	tap(250, PAGE_TOP + 2 + 20);
+	inside = inside && prefs[PREF_GROUND_PRICE] == 1;
+	pluginShot(GFX_BOTTOM, "ground_set1");
+	tap(250, PAGE_TOP + 2 + 20);
+	tap(250, PAGE_TOP + 2 + 20);
+	testKeyboardText = "";
+	tap(250, PAGE_TOP + 2 + PLUGIN_ROW_H + 20); // nothing typed changes nothing
+	testKeyboardText = NULL;
+	groundLeast = 0;
+	groundMarksLoad();
+	inside = inside && prefs[PREF_GROUND_PRICE] == 0 && groundLeast == 25500 && groundTaggedCount == 1;
+	pluginsShut(); // back to the list, where it was
+	inside = inside && pluginsOpen && pluginInside < 0 && pageScroll > 0;
+	pluginsShut();
+	inside = inside && !pluginsOpen;
+	gameFrames(300);
+	bool least = !groundSays(3, -1, 0)[0] && groundSays(2, 3, 0)[0] && groundSays(0, -2, 0)[0];
+	pluginShot(GFX_TOP, "ground_marks");
+	groundLeast = 0;
+	gameFrames(100);
+	marks = marks && groundPick("Untag Bones") && groundPick("Unhide Abyssal whip") && groundTaggedCount == 0 && groundHiddenCount == 0;
+	static const int MANY[] = {1127, 1333, 554, 1511, 2309, 590};
+	for (int i = 0; i < 6; i++) groundPut(MANY[i], 1);
+	swapScreens();
+	gameFrames(1500);
+	bool more = strcmp(groundSays(0, -2, 3), "+5 more") == 0;
+	pluginShot(GFX_BOTTOM, "ground_pile");
+	swapScreens();
+	for (int x = -6; x <= 6; x++) for (int y = -4; y <= 6; y++) if (x || y) groundPutAt(x, y, MANY[(x + y + 20) % 6], 1);
+	gameFrames(2500);
+	int verts = overlayVerts, ours = groundVerts, lines = groundShown;
+	bool many = lines > 3 && lines <= GROUND_LABELS + 1 && ours <= GROUND_ROOM && verts < OVERLAY_VERTS;
+	pluginShot(GFX_TOP, "ground_many");
+	net.groundCount = had;
+	net.groundVersion++;
+	prefs[PREF_GROUND] = 1;
+	pluginsShow();
+	bool back = pluginPress(PREF_GROUND) && !prefs[PREF_GROUND];
+	pluginsShut();
+	prefs[PREF_GROUND] = wasOn;
+	fprintf(testOut, "plug ground off=%d on=%d names=%d dear=%d list=%d marks=%d inside=%d least=%d more=%d many=%d back=%d lines=%d verts=%d,%d\n", off, on, names, dear, list, marks, inside, least, more, many, back, lines, ours, verts);
+	return off && on && names && dear && list && marks && inside && least && more && many && back;
+}
+
+// The nearest other player who is on the screen, clear of its edges.
+static NetNpc* nameSomeone(int width) {
+	NetNpc* best = NULL;
+	float least = 1e9f;
+	for (int i = 0; i < net.playerCount; i++) {
+		NetNpc* n = &net.players[i];
+		int x, y;
+		float dx = n->viewX - net.self.viewX, dy = n->viewY - net.self.viewY;
+		if (!n->placed || !net.looks[n->index].valid || !projectHead(n, width, &x, &y) || x < 60 || x > width - 60 || y < 60 || y > 200 || dx * dx + dy * dy >= least) continue;
+		least = dx * dx + dy * dy;
+		best = n;
+	}
+	return best;
+}
+
+static bool namesApart(void) {
+	for (int i = 0; i < speechCount; i++) for (int k = 0; k < i; k++) {
+		bool across = abs(speechAt[i].x - speechAt[k].x) < speechAt[i].half + speechAt[k].half - 2;
+		if (across && speechAt[i].bottom > speechAt[k].bottom - speechAt[k].height && speechAt[k].bottom > speechAt[i].bottom - speechAt[i].height) return false;
+	}
+	return true;
+}
+
+// The server's own bots are the other players.
+static bool plugNames(void) {
+	prefs[PREF_NAMES] = 0;
+	overHome();
+	for (int t = 0; t < 60 && !nameSomeone(400); t++) gameFrames(500);
+	bool off = namesShown == 0;
+	pluginsShow();
+	bool on = pluginPress(PREF_NAMES);
+	pluginShot(GFX_BOTTOM, "names_page");
+	pluginsShut();
+	for (int t = 0; t < 60 && !(nameSomeone(400) && namesShown); t++) gameFrames(500);
+	bool few = namesShown > 0 && namesShown <= NAMES_MOST;
+	pluginShot(GFX_TOP, "names_few");
+	// Speech and a health bar that only this side knows of.
+	bool talks = false;
+	for (int t = 0; t < 60 && !talks; t++) {
+		NetNpc* n = nameSomeone(400);
+		if (n) {
+			snprintf(n->overhead, sizeof(n->overhead), "Selling lobsters");
+			n->overheadColour = n->overheadEffect = 0;
+			n->overheadNew = 1;
+			n->bar = 150;
+			n->barNew = 1;
+			gameFrames(100);
+			int x = 0, y = 0;
+			talks = namesShown > 0 && speechCount > namesShown && namesApart() && projectHead(n, 400, &x, &y) && y - speechAt[namesShown].bottom < 36;
+			if (speechCount > namesShown) fprintf(testOut, "  talk %d over a head at %d, names %d\n", speechAt[namesShown].bottom, y, namesShown);
+			if (talks) capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_names_talk.bmp");
+		}
+		if (!talks) gameFrames(500);
+	}
+	overCommand("tele 3165 3482", 6000); // where many stand together
+	int most = 0, verts = 0, ours = 0, around = 0;
+	bool apart = true;
+	for (int t = 0; t < 40; t++) {
+		gameFrames(250);
+		apart = apart && namesApart();
+		if (namesShown > most || t == 0) {
+			most = namesShown;
+			ours = nameVerts;
+			for (int i = 0; i < namesShown; i++) if (cornerTaken(speechAt[i].x + speechAt[i].half - 3, speechAt[i].bottom - speechAt[i].height, 400)) apart = false;
+			around = net.playerCount;
+			capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_names_crowd.bmp");
+		}
+		if (overlayVerts > verts) verts = overlayVerts;
+	}
+	bool crowd = most > 2 && most <= NAMES_MOST && ours <= NAMES_ROOM && verts <= OVERLAY_VERTS && apart;
+	// Many more than the test server has, for one drawing only: with room, and with the overlay nearly full.
+	int full = 0, tight = 0, tightVerts = 0, had = net.playerCount, more = NET_MAX_PLAYERS - had < 60 ? NET_MAX_PLAYERS - had : 60;
+	NetNpc* kept = malloc(sizeof(NetNpc) * more);
+	if (kept && had > 0) {
+		int begin = overlayVerts, others = groundOthers, speeches = speechCount;
+		memcpy(kept, net.players + had, sizeof(NetNpc) * more);
+		for (int i = 0; i < more; i++) {
+			net.players[had + i] = net.players[i % had];
+			net.players[had + i].viewX = net.self.viewX + i % 10 - 5;
+			net.players[had + i].viewY = net.self.viewY + i / 10;
+		}
+		net.playerCount = had + more;
+		overlayVerts = speechCount = groundOthers = 0;
+		putPlayerNames(400);
+		full = namesShown;
+		apart = apart && namesApart();
+		speechCount = overlayVerts = 0;
+		groundOthers = overlayMost - 600 - 1500;
+		putPlayerNames(400);
+		tight = namesShown;
+		tightVerts = nameVerts;
+		net.playerCount = had;
+		memcpy(net.players + had, kept, sizeof(NetNpc) * more);
+		overlayVerts = begin;
+		groundOthers = others;
+		speechCount = speeches;
+	}
+	free(kept);
+	crowd = crowd && apart && full > 2 && full <= NAMES_MOST && tight < full && tightVerts <= 1500;
+	fprintf(testOut, "  of %d more: %d names, %d in little room, verts %d\n", more, full, tight, tightVerts);
+	swapScreens();
+	gameFrames(1500);
+	pluginShot(GFX_BOTTOM, "names_bottom");
+	swapScreens();
+	overHome();
+	pluginsShow();
+	bool back = pluginPress(PREF_NAMES) && !prefs[PREF_NAMES];
+	pluginsShut();
+	fprintf(testOut, "plug names off=%d on=%d few=%d talks=%d crowd=%d back=%d most=%d around=%d apart=%d verts=%d,%d at=%d,%d\n", off, on, few, talks, crowd, back, most, around, apart, ours, verts, net_world_x(&net), net_world_y(&net));
+	return off && on && few && talks && crowd && back;
+}
+
+static bool settingsOpen(int pref) {
+	for (int i = 0; i < PLUGIN_COUNT; i++) if (PLUGINS[i].pref == pref) {
+		int was = prefs[pref];
+		scrollList(&pageScroll, i * PLUGIN_ROW_H - 80, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+		tap(100, PAGE_TOP + 2 + i * PLUGIN_ROW_H + 20 - pageScroll);
+		return pluginInside == i && prefs[pref] == was;
+	}
+	return false;
+}
+
+static void settingTap(int row) {
+	scrollList(&pageScroll, row * PLUGIN_ROW_H - 80, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+	tap(150, PAGE_TOP + 2 + row * PLUGIN_ROW_H + 20 - pageScroll);
+}
+
+// Every page: a picture, each choice round once, each number typed and put back.
+static bool plugPages(void) {
+	bool all = true;
+	const int dear = dearLeast;
+	pluginsShow();
+	for (int p = 0; p < PLUGIN_COUNT; p++) {
+		char name[24];
+		bool good = settingsOpen(PLUGINS[p].pref);
+		snprintf(name, sizeof(name), "set_%d", p);
+		pluginShot(GFX_BOTTOM, name);
+		for (int row = 0; good && row < pluginRows(); row++) {
+			int at = pluginSettingAt(row), *number = PLUGIN_SETTINGS[at].number, had = number ? *number : 0;
+			if (number) {
+				testKeyboardText = "123456";
+				settingTap(row);
+				good = *number == 123456;
+				*number = 7;
+				if (number == &groundLeast) groundMarksLoad();
+				else pluginNumbersLoad();
+				good = good && *number == 123456; // it was kept on the card
+				char back[12];
+				snprintf(back, sizeof(back), "%d", had);
+				testKeyboardText = back;
+				settingTap(row);
+				testKeyboardText = NULL;
+				good = good && *number == had;
+			} else if (PLUGIN_SETTINGS[at].run) {
+				groundTaggedCount = groundHiddenCount = 1;
+				settingTap(row);
+				good = pluginSure && groundTaggedCount == 1;
+				settingTap(row);
+				good = good && !groundTaggedCount && !groundHiddenCount;
+			} else {
+				int choices = 0, pref = PLUGIN_SETTINGS[at].pref;
+				while (choices < 4 && PLUGIN_SETTINGS[at].choices[choices]) choices++;
+				for (int i = 1; good && i <= choices; i++) {
+					settingTap(row);
+					good = prefs[pref] == i % choices;
+				}
+			}
+			if (!good) fprintf(testOut, "  setting %s of %s\n", PLUGIN_SETTINGS[at].name, PLUGINS[p].name);
+		}
+		if (p == 10) {
+			scrollList(&pageScroll, 9999, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+			pluginShot(GFX_BOTTOM, "set_ground_end");
+		}
+		pluginsShut();
+		good = good && pluginInside < 0 && pluginsOpen;
+		all = all && good;
+	}
+	pluginsShut();
+	return all && dearLeast == dear && !pluginsOpen;
+}
+
+// What the settings change in the game.
+static bool plugSettings(void) {
+	for (int i = PREF_SLAYER; i < PREF_COUNT; i++) prefs[i] = 0;
+	bool pages = plugPages();
+	overHome();
+	// Slayer Tracker
+	overCommand("setslayertask 1615 142", 1500);
+	prefs[PREF_SLAYER] = prefs[PREF_SLAYER_SHOW] = 1;
+	gameFrames(200);
+	bool slayer = slayerBox.shown;
+	slayerChanged -= SLAYER_SHOW_MS + 100;
+	gameFrames(100);
+	slayer = slayer && !slayerBox.shown;
+	overCommand("setslayertask 1615 141", 1500);
+	slayer = slayer && slayerBox.shown;
+	// XP
+	prefs[PREF_SLAYER] = 0;
+	prefs[PREF_XP_DROPS] = prefs[PREF_XP_TOTAL] = prefs[PREF_TOTAL_COUNT] = 1;
+	xpLeast = 100;
+	gameFrames(XP_SETTLE_MS + 500);
+	long long before = totalXp() - totalStart;
+	overCommand("addxp 8 25", 1000);
+	bool xp = xpDropCount == 0;
+	net_command(&net, "addxp 8 100");
+	xp = xpShot(GFX_TOP, 1, 75, "set_session") && xp && totalXp() - totalStart - before == 125;
+	prefs[PREF_XP_SPEED] = 1;
+	xpDropCount = 0;
+	xpGained(8, 500);
+	gameFrames(1000);
+	float slow = xpDrops[0].y;
+	xpDropCount = 0;
+	prefs[PREF_XP_SPEED] = 2;
+	xpGained(8, 500);
+	gameFrames(1000);
+	xp = xp && (!xpDropCount || xpDrops[0].y < slow - 15);
+	xpDropCount = xpLeast = 0;
+	prefs[PREF_XP_DROPS] = prefs[PREF_XP_TOTAL] = 0;
+	// XP Globes, without the server: the gains of skills that are not at 99
+	prefs[PREF_GLOBES] = 1;
+	prefs[PREF_GLOBE_MANY] = 1;
+	prefs[PREF_GLOBE_STAY] = 2;
+	gameFrames(300);
+	int32_t had[3] = {net.skillXp[8], net.skillXp[0], net.skillXp[18]};
+	net.skillXp[8] = net.skillXp[0] = net.skillXp[18] = 5000;
+	memcpy(xpSeen, net.skillXp, sizeof(xpSeen));
+	u32 now = (u32)nowMs();
+	globeGained(8, 100, now);
+	globeGained(0, 100, now + 1);
+	globeGained(18, 100, now + 2);
+	bool globe = globeCount == 2;
+	gameFrames(2000);
+	globe = globe && globesShown == 2;
+	gameFrames(1300);
+	globe = globe && globeCount == 0;
+	net.skillXp[8] = had[0], net.skillXp[0] = had[1], net.skillXp[18] = had[2];
+	memcpy(xpSeen, net.skillXp, sizeof(xpSeen));
+	prefs[PREF_GLOBES] = 0;
+	// Names in lists
+	prefs[PREF_CLUES] = prefs[PREF_CLUE_SHORT] = prefs[PREF_DEAR] = 1;
+	prefs[PREF_DEAR_COLOUR] = 3;
+	bool lists = strcmp(itemListName(itemDef(2681)), "Clue scroll (H)") == 0;
+	int cost = itemDef(1333)->cost;
+	dearLeast = cost;
+	itemListName(itemDef(1333));
+	lists = lists && itemListLast && itemListRgb == 0xFF66B2;
+	dearLeast = cost + 1;
+	itemListName(itemDef(1333));
+	lists = lists && !itemListLast;
+	dearLeast = 1000;
+	// Attack First
+	NpcDef foe = {0};
+	foe.ops[0] = "Attack";
+	foe.combatLevel = selfCombat() + 20;
+	prefs[PREF_ATTACK] = prefs[PREF_ATTACK_WITHIN] = 1;
+	bool attack = npcOptionLow(&foe, 0);
+	prefs[PREF_ATTACK_WITHIN] = 2;
+	attack = attack && !npcOptionLow(&foe, 0);
+	prefs[PREF_ATTACK] = 0;
+	attack = attack && npcOptionLow(&foe, 0);
+	// The inventory
+	static const char* const ITEMS[] = {"empty", "item 4151 1", "item 1511 3", "item 995 500"};
+	for (int i = 0; i < 4; i++) overCommand(ITEMS[i], 700);
+	prefs[PREF_WORTH] = prefs[PREF_WORTH_PRICE] = prefs[PREF_WORTH_NO_COINS] = 1;
+	bool worth = groundPriceCount > 0 && bagWorth() == groundPrice(4151) + 3 * groundPrice(1511);
+	prefs[PREF_WORTH_NO_COINS] = 0;
+	worth = worth && bagWorth() == groundPrice(4151) + 3 * groundPrice(1511) + 500;
+	prefs[PREF_DROP] = prefs[PREF_DROP_ONCE] = 1;
+	dropKeep = 5000;
+	openTab(TAB_BAG);
+	gameFrames(2000);
+	int whip = findInBag(4151), logs = findInBag(1511);
+	dropTap();
+	bagTapOn(whip);
+	gameFrames(1200);
+	bool drop = bagItemAt(whip) == 4151 && dropLit && chatCount(NET_CHAT_GAME, "worth too much") == 1;
+	pluginShot(GFX_BOTTOM, "set_drop");
+	bagTapOn(logs);
+	gameFrames(1500);
+	drop = drop && bagItemAt(logs) < 0 && !dropLit;
+	prefs[PREF_WORTH] = prefs[PREF_DROP] = dropKeep = 0;
+	// Quick Reply
+	prefs[PREF_REPLY] = 1;
+	prefs[PREF_REPLY_WITH] = 2;
+	replyTo[0] = 0;
+	tapWidget(WIDGET_TAB_CHAT);
+	int said = chatCount(NET_CHAT_GAME, "Nobody has sent");
+	padKey(KEY_X);
+	bool reply = chatCount(NET_CHAT_GAME, "Nobody has sent") == said;
+	tapWidget(WIDGET_CHAT_REPLY);
+	gameFrames(200);
+	reply = reply && chatCount(NET_CHAT_GAME, "Nobody has sent") == said + 1;
+	prefs[PREF_REPLY_WITH] = 1;
+	Widget widgets[MAX_WIDGETS];
+	int count = panelLayout(320, widgets);
+	for (int i = 0; i < count; i++) if (widgets[i].id == WIDGET_CHAT_REPLY) reply = false;
+	padKey(KEY_X);
+	reply = reply && chatCount(NET_CHAT_GAME, "Nobody has sent") == said + 2;
+	prefs[PREF_REPLY] = 0;
+	// Ground Items
+	int lay = net.groundCount;
+	prefs[PREF_GROUND] = 1;
+	prefs[PREF_GROUND_LINES] = 2;
+	prefs[PREF_GROUND_MANY] = 2;
+	static const int MANY[] = {4151, 1127, 1333, 554, 1511, 2309};
+	for (int i = 0; i < 6; i++) groundPut(MANY[i], 1);
+	for (int x = -6; x <= 6; x += 2) for (int y = 0; y <= 6; y += 2) if (x || y) groundPutAt(x, y, MANY[(x + y + 20) % 6], 1);
+	gameFrames(2500);
+	bool ground = strncmp(groundSays(0, -2, 0), "Abyssal", 7) == 0 && strcmp(groundSays(0, -2, 1), "+5 more") == 0 && groundShown > 1 && groundShown <= 5;
+	pluginShot(GFX_TOP, "set_ground");
+	net.groundCount = lay;
+	net.groundVersion++;
+	prefs[PREF_GROUND] = 0;
+	// Player Names
+	prefs[PREF_NAMES] = prefs[PREF_NAMES_SELF] = 1;
+	gameFrames(300);
+	bool names = namesShown > 0 && nameWanted(&net.self);
+	pluginShot(GFX_TOP, "set_names");
+	prefs[PREF_NAMES_WHO] = 1;
+	gameFrames(100);
+	names = names && namesShown == 1; // none of the others is a friend
+	NetNpc* other = NULL;
+	for (int t = 0; t < 60 && !(other = nameSomeone(400)); t++) gameFrames(500);
+	if (other) {
+		NetFriend first = net.friends[0];
+		int friends = net.friendCount;
+		net.friends[0].key = net_name_key(nameLook(other)->name);
+		net.friends[0].world = 1;
+		if (!friends) net.friendCount = 1;
+		names = names && nameWanted(other);
+		net.friends[0] = first;
+		net.friendCount = friends;
+		names = names && !nameWanted(other);
+	} else names = false;
+	for (int i = PREF_SLAYER; i < PREF_COUNT; i++) prefs[i] = 0;
+	prefsSave();
+	fprintf(testOut, "plug settings pages=%d slayer=%d xp=%d globe=%d lists=%d attack=%d worth=%d drop=%d reply=%d ground=%d names=%d prices=%d\n", pages, slayer, xp, globe, lists, attack, worth, drop, reply, ground, names, groundPriceCount);
+	return pages && slayer && xp && globe && lists && attack && worth && drop && reply && ground && names;
+}
+
+static bool pluginTest(const char* name) {
+	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}};
+	overHome();
+	if (gameOnBottom) swapScreens();
+	gameFrames(500);
+	if (strcmp(name, "all") == 0) { // one after the other, for when something they share has changed
+		bool all = true;
+		for (size_t i = 0; i < sizeof(TESTS) / sizeof(TESTS[0]); i++) {
+			overHome();
+			if (gameOnBottom) swapScreens();
+			gameFrames(500);
+			if (!TESTS[i].run()) all = false;
+			fflush(testOut);
+		}
+		return all;
+	}
+	for (size_t i = 0; i < sizeof(TESTS) / sizeof(TESTS[0]); i++) if (strcmp(TESTS[i].name, name) == 0) return TESTS[i].run();
+	fprintf(testOut, "plug %s is not known\n", name);
+	return false;
+}

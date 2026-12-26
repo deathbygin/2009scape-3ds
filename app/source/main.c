@@ -306,6 +306,7 @@ static void updateScreens(void);
 static void updateOverlays(double frameMs);
 static void updateOrbs(void);
 static void putOrbs(int width);
+static void putPlugins(int width);
 static void putSwapButton(int width);
 static void drawOverlayPicture(void);
 static void putOverlays(int width, double cycles, int* at);
@@ -767,8 +768,11 @@ end:
 	free(full);
 }
 
+#include "binds.inc"
 #include "input.inc"
+#include "pluginitems.inc"
 #include "bag.inc"
+#include "pluginbag.inc"
 #include "worn.inc"
 #include "stats.inc"
 #include "quests.inc"
@@ -872,17 +876,22 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "clan.inc"
 #include "report.inc"
 #include "controls.inc"
+#include "plugins.inc"
 #include "market.inc"
 #include "settings.inc"
 #include "pages.inc"
 #include "screens.inc"
 #include "overlays.inc"
 #include "orbs.inc"
+#include "plugingame.inc"
+#include "pluginground.inc"
+#include "pluginnames.inc"
 #include "online_test.inc"
 #include "lowmem.inc"
 #include "loading.inc"
 #include "getfiles.inc"
 #include "update.inc"
+#include "prices.inc"
 
 int main(int argc, char** argv) {
 	clockBegin();
@@ -906,6 +915,7 @@ int main(int argc, char** argv) {
 	lampsInit();
 
 	prefsLoad();
+	bindsLoad();
 	if (updatePage(argc, argv)) {
 		irrstExit();
 		C3D_Fini();
@@ -913,6 +923,7 @@ int main(int argc, char** argv) {
 		updateStart();
 		return 0;
 	}
+	pricesLoad();
 	world_step_hook = loadingOpened;
 	int opened = world_open(&world, "sdmc:/3ds/rs3ds/cache", "sdmc:/3ds/rs3ds/xteas.json", brightnessPower(prefs[PREF_BRIGHTNESS]));
 	bool left = false;

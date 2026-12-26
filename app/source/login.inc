@@ -623,7 +623,14 @@ static void sessionForget(void) {
 }
 
 // Puts everything back as it was before logging in, ready for another session.
+static char replyTo[16]; // in social.inc
+static bool xpFresh;
+static long long totalStart;
+
 static void endSession(void) {
+	xpFresh = true;
+	totalStart = -1;
+	replyTo[0] = 0;
 	if (net.sock > 0) net_close(&net);
 	online = quitOpen = false;
 	audioQuiet();

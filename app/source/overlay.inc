@@ -175,6 +175,9 @@ static void clipNone(void) {
 
 static u8 overlaySolid = 255;
 
+static void putGroundNames(int width); // in pluginground.inc
+static void putPlayerNames(int width); // in pluginnames.inc
+
 static void putBlock(int x, int y, int length, int height, u8 r, u8 g, u8 b, int width) {
 	int bottom = y + height, right = x + length;
 	if (y < clipTop) y = clipTop;
@@ -404,7 +407,9 @@ static u32 speechColour(int colour, int t, int tick) {
 }
 
 // Where speech is already, so that what comes later goes above it. The first to be placed stay where they are.
-static struct { int x, half, bottom, height; } speechAt[OVERHEAD_LIMIT];
+#define NAMES_MOST 8 // of players, by the plugin, which speech keeps clear of as well
+#define SPEECH_PLACES (OVERHEAD_LIMIT + NAMES_MOST)
+static struct { int x, half, bottom, height; } speechAt[SPEECH_PLACES];
 static int speechCount, speechMoved; // moved is for the self-test
 
 static int placeSpeech(int x, int half, int bottom, int height) {
@@ -420,7 +425,7 @@ static int placeSpeech(int x, int half, int bottom, int height) {
 		}
 	}
 	if (bottom != from) speechMoved++;
-	if (speechCount < OVERHEAD_LIMIT) {
+	if (speechCount < SPEECH_PLACES) {
 		speechAt[speechCount].x = x;
 		speechAt[speechCount].half = half;
 		speechAt[speechCount].height = height;
@@ -845,6 +850,9 @@ static void drawTextOverlay(void) {
 	overlayMost -= menuRoom;
 	if (dialogIsHint()) overlayMost -= overlayHintVerts ? overlayHintVerts + 300 : OVERLAY_VERTS / 2;
 	if (tip.shown) overlayMost -= tipVerts + 600;
+	speechCount = 0;
+	putPlayerNames(width); // these two behind all else
+	putGroundNames(width);
 	for (int i = 0; i < net.npcCount; i++) {
 		const NpcDef* d = npcHere(net.npcs[i].type) ? npcShown(net.npcs[i].type) : NULL;
 		if (d) putHeadIcons(&net.npcs[i], d, -1, d->headIcon, width);
@@ -855,7 +863,6 @@ static void drawTextOverlay(void) {
 	for (int i = 0; i < net.npcCount; i++) putHits(&net.npcs[i], npcHere(net.npcs[i].type) ? npcShown(net.npcs[i].type) : NULL, now, width);
 	for (int i = 0; i < net.playerCount; i++) putHits(&net.players[i], NULL, now, width);
 	putHits(&net.self, NULL, now, width);
-	speechCount = 0;
 	shown = putOverhead(&net.self, now, width, shown);
 	for (int i = 0; i < net.playerCount; i++) shown = putOverhead(&net.players[i], now, width, shown);
 	for (int i = 0; i < net.npcCount; i++) shown = putOverhead(&net.npcs[i], now, width, shown);
@@ -888,6 +895,7 @@ static void drawTextOverlay(void) {
 	putSplit(rowsEnd - overlayRowCount * rowHeight - 2, width);
 	putSwapButton(width);
 	putRulesButton(width);
+	putPlugins(width);
 	overlayMost = OVERLAY_VERTS;
 	menuVerts = 0;
 	if (menuOverGame()) { // in front of everything else

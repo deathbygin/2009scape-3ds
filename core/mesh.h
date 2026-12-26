@@ -45,6 +45,7 @@ typedef struct {
 	uint16_t* ground;  // the lowest ground once more, which is what shadows fall on
 	uint16_t* wash;    // all that is under water once more, right after ground. Its corners have the colour of the water and how much of it
 	MeshCell cells[16]; // 2x2-tile cells in Morton order
+	uint16_t groundEnds[16], washEnds[16]; // where each cell ends in those two
 } MeshChunk;
 
 // Where one placed object lives in the index data, so it can be hidden later. One with textures is in several places.

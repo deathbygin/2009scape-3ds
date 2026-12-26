@@ -169,13 +169,16 @@ static bool updAsk(const char* heading, const char* const* lines, const char* ye
 // ---- getting ----
 
 // Fills getMemory, which has room for getEnd. Whoever answers for the release has to prove to be GitHub, since the
-// checksums come from there. The files themselves are checked with those, so for them it does not matter.
-static int updPull(CURL* curl, CURLM* multi, const char* url, bool answer) {
+// checksums come from there. The files themselves are checked with those, so for them it does not matter, and prices are
+// only shown.
+enum { UPD_A_FILE, UPD_AN_ANSWER, UPD_PRICES };
+
+static int updPull(CURL* curl, CURLM* multi, const char* url, int answer) {
 	struct curl_blob roots = {(void*)CA_ROOTS, sizeof(CA_ROOTS), CURL_BLOB_NOCOPY};
 	curl_easy_reset(curl);
 	curl_easy_setopt(curl, CURLOPT_URL, url);
-	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, answer ? 1L : 0L);
-	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, answer ? 2L : 0L);
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, answer == UPD_AN_ANSWER ? 1L : 0L);
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, answer == UPD_AN_ANSWER ? 2L : 0L);
 	if (answer) {
 		curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &roots);
 		curl_easy_setopt(curl, CURLOPT_TIMEOUT, UPD_CHECK_SECONDS);
@@ -199,7 +202,8 @@ static int updPull(CURL* curl, CURLM* multi, const char* url, bool answer) {
 		if (curl_multi_perform(multi, &running) != CURLM_OK) break;
 		if (nowMs() - drawn >= 100) {
 			drawn = nowMs();
-			if (answer) updDraw("Checking for updates", "This only takes a moment.", 0, 0, "Skip");
+			if (answer == UPD_PRICES) updDraw("Getting item prices", "This only takes a moment.", 0, 0, "Skip");
+			else if (answer) updDraw("Checking for updates", "This only takes a moment.", 0, 0, "Skip");
 			else updDraw("Downloading the update", "Please keep the console on.", getAt, getEnd, "Cancel");
 		}
 		if (getTick()) {
@@ -221,7 +225,7 @@ static int updFetch(CURL* curl, CURLM* multi, const UpdFile* file, u8** out) {
 	*out = NULL;
 	if (!(getMemory = malloc(file->size))) return GET_DISK;
 	getEnd = file->size;
-	int rc = updPull(curl, multi, file->url, false);
+	int rc = updPull(curl, multi, file->url, UPD_A_FILE);
 	if (rc == GET_DONE && !getSumRight(getMemory, file->size, file->sum)) rc = GET_WRONG;
 	if (rc == GET_DONE) *out = getMemory;
 	else free(getMemory);
@@ -407,6 +411,8 @@ static int updOffer(CURL* curl, CURLM* multi, const char* tag, const UpdFile* fi
 	return UPD_GO_ON;
 }
 
+static void pricesFetch(CURL* curl, CURLM* multi); // in prices.inc
+
 static int updRun(void) {
 	int result = UPD_GO_ON;
 	if (!socBegin()) return result;
@@ -424,7 +430,7 @@ static int updRun(void) {
 	if (answer) {
 		getMemory = (u8*)answer;
 		getEnd = UPD_ANSWER;
-		int rc = updPull(curl, multi, url, true);
+		int rc = updPull(curl, multi, url, UPD_AN_ANSWER);
 		getMemory = NULL;
 		answer[rc == GET_DONE ? getAt : 0] = 0;
 		offer = updText(answer, "tag_name", tag, sizeof(tag)) && updNewer(tag, APP_VERSION) && !updHadIt(tag)
@@ -437,6 +443,7 @@ static int updRun(void) {
 	}
 	updNote("offer/kind", offer, updKind);
 	if (offer) result = updOffer(curl, multi, tag, &file, withIcon ? &icon : NULL, iconPath);
+	if (result == UPD_GO_ON && curl && multi && !getLeaving) pricesFetch(curl, multi);
 	if (multi) curl_multi_cleanup(multi);
 	if (curl) curl_easy_cleanup(curl);
 	curl_global_cleanup();

@@ -478,6 +478,27 @@ static void pressChatPrivate(void) {
 	if (askForText("Message who?", name, sizeof(name), 12)) sendPrivate(net_name_key(name));
 }
 
+// ---- Quick Reply, after TabReply by Ceikry ----
+
+static char replyTo[16]; // whoever last sent a private message since logging in
+
+// Looked for as the lines come, since a busy chat soon pushes them out.
+static void replyUpdate(void) {
+	static long seen;
+	if (seen > net.chatVersion) seen = 0;
+	if (seen < net.chatVersion - NET_CHAT_LINES) seen = net.chatVersion - NET_CHAT_LINES;
+	for (; seen < net.chatVersion; seen++) {
+		const NetChat* line = &net.chat[seen % NET_CHAT_LINES];
+		if (line->kind == NET_CHAT_FROM) snprintf(replyTo, sizeof(replyTo), "%s", line->who);
+	}
+}
+
+static void pressReply(void) {
+	panelDirty = true;
+	if (replyTo[0]) sendPrivate(net_name_key(replyTo));
+	else net_say(&net, "Nobody has sent you a private message yet.");
+}
+
 static void pressSocialMessage(void) {
 	if (socialChosen) {
 		sendPrivate(socialChosen);

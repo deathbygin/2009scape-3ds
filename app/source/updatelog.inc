@@ -7,8 +7,17 @@ typedef struct {
 	const char* link;
 } UpdateEntry;
 
-// The newest comes first. Older ones are left out once there is no more room.
+// The newest comes first, and is what the log opens on. Each has a page of its own.
 static const UpdateEntry UPDATES[] = {
+	{"1.2-beta: Plugins and key rebinding.",
+		{"New: a Plugins page on the Settings tab. Ground item names and prices, XP drops, a Slayer tracker, player names and more. "
+		 "They are all off until you turn them on.",
+		 "New: Key Rebinding on the Controls page. Choose the button for each action.",
+		 "L and R now switch tabs. The D-pad zooms, unless you rebind it.",
+		 "This log scrolls when it is long, and L and R show the other versions.",
+		 "Fixed: grainy shadows on the ground.",
+		 "Fixed: lines showing through the floors of buildings, such as Lumbridge bank."},
+		NULL},
 	{"1.1-beta: Updates and controls.",
 		{"The app now updates itself when a new version is released.",
 		 "There is a Swap button on the game screen, and ZR and ZL work as left and right click.",
@@ -24,9 +33,21 @@ static const UpdateEntry UPDATES[] = {
 #define UPDATE_LEFT 30
 #define UPDATE_ROOM 340
 #define UPDATE_TOP 48
-#define UPDATE_BOTTOM 222
+#define UPDATE_BOTTOM 206
+#define UPDATE_FOOT 211
+#define UPDATE_COUNT ((int)(sizeof(UPDATES) / sizeof(UPDATES[0])))
+#define UPDATE_STEP 6 // pixels for each drawing while the button is down
+// What changes when it scrolls: from one line above the text to below the foot, with the scroll bar.
+#define UPDATE_EDGE 16
+#define UPDATE_KEPT_X 26
+#define UPDATE_KEPT_W 358
+#define UPDATE_KEPT_Y (UPDATE_TOP - UPDATE_EDGE)
+#define UPDATE_KEPT_H 198
 
 static bool updateLogShown = false, updateLogSwapped = false;
+static int updateAt = 0, updateScroll = 0; // which of them, and how far down
+static bool updateMoved = false;
+static u8* updateKept = NULL; // the empty box behind the text, since drawing that again takes too long to scroll with
 static int updateLogEntries = 0, updateLogEnd = 0; // for the self-test
 static long updateLogMs = 0;
 
@@ -41,7 +62,7 @@ static int updateText(u8* fb, const GameFont* f, const char* text, int y, u8 r, 
 			if (font_width(f, line) <= UPDATE_ROOM || !strchr(line, ' ')) break;
 			length = (size_t)(strrchr(line, ' ') - line);
 		}
-		if (fb) drawFontText(fb, 400, f, line, UPDATE_LEFT, y, r, g, b);
+		if (fb && y > UPDATE_KEPT_Y && y < UPDATE_BOTTOM) drawFontText(fb, 400, f, line, UPDATE_LEFT, y, r, g, b);
 		y += f->lineHeight + 2;
 		text += length;
 		while (*text == ' ') text++;
@@ -75,19 +96,88 @@ static void updateBack(u8* fb, int width) {
 	drawScaled(fb, width, &titleBg, (width - scaled) / 2, 0, scaled, TITLE_SCALE_H);
 }
 
+// The screens are stored in columns, from the bottom up. Rows are from the top of what is kept.
+static void updateCopy(u8* fb, bool keep, int row, int rows) {
+	for (int x = 0; x < UPDATE_KEPT_W; x++) {
+		u8* on = fb + ((UPDATE_KEPT_X + x) * SCREEN_H + SCREEN_H - (UPDATE_KEPT_Y + row + rows)) * 3;
+		u8* in = updateKept + (x * UPDATE_KEPT_H + UPDATE_KEPT_H - (row + rows)) * 3;
+		if (keep) memcpy(in, on, (size_t)rows * 3);
+		else memcpy(on, in, (size_t)rows * 3);
+	}
+}
+
+static const UpdateEntry* updateLong = NULL; // the self-test puts one here that does not fit
+
+static const UpdateEntry* updateNow(void) {
+	return updateLong && updateAt == 0 ? updateLong : &UPDATES[updateAt];
+}
+
+static int updateLimit(void) {
+	int over = updateEntry(NULL, updateNow(), 0) - 7 - (UPDATE_BOTTOM - UPDATE_TOP);
+	return over > 0 ? over : 0;
+}
+
+// The text, cut off where the box for it ends, and below it which one it is.
+static void updateLogPage(u8* fb) {
+	int limit = updateLimit(), room = UPDATE_BOTTOM - UPDATE_TOP;
+	updateLogEnd = updateEntry(fb, updateNow(), UPDATE_TOP - updateScroll);
+	updateLogEntries = 1;
+	if (updateKept) {
+		updateCopy(fb, false, 0, UPDATE_EDGE);
+		updateCopy(fb, false, UPDATE_BOTTOM - UPDATE_KEPT_Y, UPDATE_KEPT_H - (UPDATE_BOTTOM - UPDATE_KEPT_Y));
+	}
+	if (limit) {
+		int size = room * room / (room + limit), y = UPDATE_TOP + (room - size) * updateScroll / limit;
+		fillRect(fb, 400, 376, UPDATE_TOP, 4, room, 40, 34, 26);
+		fillRect(fb, 400, 376, y, 4, size, 200, 170, 110);
+	}
+	char text[48];
+	snprintf(text, sizeof(text), limit ? "%d of %d - D-pad scrolls" : "%d of %d", updateAt + 1, UPDATE_COUNT);
+	drawCentred(fb, 400, &smallFont, text, 200, UPDATE_FOOT, 200, 184, 150);
+	if (updateAt > 0) drawFontText(fb, 400, &smallFont, "L: Newer", UPDATE_LEFT, UPDATE_FOOT, 255, 200, 60);
+	if (updateAt + 1 < UPDATE_COUNT) drawFontText(fb, 400, &smallFont, "R: Older", UPDATE_LEFT + UPDATE_ROOM - font_width(&smallFont, "R: Older"), UPDATE_FOOT, 255, 200, 60);
+}
+
+// The keys of the log while it is shown. Up and down scroll, and L and R go to a newer or an older one.
+static void updateLogKeys(u32 down, u32 held, int padY) {
+	if (!updateLogShown || quitOpen) return;
+	int at = updateAt + (down & KEY_R ? 1 : down & KEY_L ? -1 : 0);
+	if (at != updateAt && at >= 0 && at < UPDATE_COUNT) {
+		updateAt = at;
+		updateScroll = 0;
+		updateMoved = true;
+		return;
+	}
+	int to = updateScroll + (held & KEY_DUP || padY > 60 ? -UPDATE_STEP : held & KEY_DDOWN || padY < -60 ? UPDATE_STEP : 0), limit = updateLimit();
+	if (to > limit) to = limit;
+	if (to < 0) to = 0;
+	if (to == updateScroll) return;
+	updateScroll = to;
+	updateMoved = true;
+}
+
 static void updateLogDraw(void) {
 	u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
 	updateBack(fb, 400);
 	drawScaled(fb, 400, &titleBox, 8, 6, 384, 228);
 	drawCentred(fb, 400, &overheadFont, "2009scape 3DS Client Update Log", 200, 22, 255, 200, 60);
-	int y = UPDATE_TOP;
-	updateLogEntries = 0;
-	for (size_t k = 0; k < sizeof(UPDATES) / sizeof(UPDATES[0]); k++) {
-		if (updateEntry(NULL, &UPDATES[k], y) > UPDATE_BOTTOM) break;
-		y = updateEntry(fb, &UPDATES[k], y) + 6;
-		updateLogEntries++;
+	if (!updateKept) updateKept = malloc(UPDATE_KEPT_W * UPDATE_KEPT_H * 3);
+	if (updateKept) updateCopy(fb, true, 0, UPDATE_KEPT_H);
+	updateLogPage(fb);
+	updateShow(GFX_TOP, fb, 400);
+}
+
+static void updateLogMove(void) {
+	updateMoved = false;
+	if (!updateKept) { // no memory for it: all of it again, which is slower
+		titleArt();
+		updateLogDraw();
+		titleFree();
+		return;
 	}
-	updateLogEnd = y;
+	u8* fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+	updateCopy(fb, false, 0, UPDATE_KEPT_H);
+	updateLogPage(fb);
 	updateShow(GFX_TOP, fb, 400);
 }
 
@@ -151,6 +241,8 @@ static bool updateLogFrame(void) {
 		updateLogSwapped = gameOnBottom;
 		gameOnBottom = false;
 		welcomePressed = false;
+		updateAt = updateScroll = 0;
+		updateMoved = false;
 		waitForGpu();
 		titleArt();
 		updateLogDraw();
@@ -165,9 +257,12 @@ static bool updateLogFrame(void) {
 			welcomeDraw();
 			titleFree();
 		} else if (drawnPressed != welcomePressed) welcomeAnswer();
+		if (updateMoved) updateLogMove();
 	} else if (updateLogShown) {
 		gameOnBottom = updateLogSwapped;
 		panelDirty = true;
+		free(updateKept);
+		updateKept = NULL;
 	}
 	if (!quitOpen) {
 		drawnPressed = welcomePressed;

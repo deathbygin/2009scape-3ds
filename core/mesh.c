@@ -44,6 +44,7 @@ typedef struct {
 	uint16_t ground[MAX_GROUND];
 	uint16_t* wash;
 	uint32_t washCount;
+	int above; // the level over the object being added, 0 for none
 	int washing, washX, washY; // set for what is under water, with the tile whose water it is
 	MeshPiece* pieces;
 	int pieceCount;
@@ -54,6 +55,10 @@ static int16_t clamp16(int v) {
 }
 
 static void end_part(Builder* b) {
+	if (b->chunk) {
+		b->chunk->groundEnds[b->cell] = (uint16_t)b->groundCount;
+		b->chunk->washEnds[b->cell] = (uint16_t)b->washCount;
+	}
 	if (b->chunk && b->mesh->parts) b->mesh->parts[b->mesh->chunkCount - 1][b->cell][b->part] = (uint16_t)(b->chunk->cells[b->cell].count / 3);
 }
 
@@ -108,6 +113,10 @@ static int finish_chunk(Builder* b) {
 	MeshChunk* c = b->chunk;
 	if (!c) return 0;
 	end_part(b);
+	for (int cell = 1; cell < 16; cell++) { // cells with nothing in them end where the one before did
+		if (c->groundEnds[cell] < c->groundEnds[cell - 1]) c->groundEnds[cell] = c->groundEnds[cell - 1];
+		if (c->washEnds[cell] < c->washEnds[cell - 1]) c->washEnds[cell] = c->washEnds[cell - 1];
+	}
 	if (m->parts) // parts with nothing in them end where the one before did
 		for (int cell = 0; cell < 16; cell++) {
 			uint16_t* p = m->parts[m->chunkCount - 1][cell];
@@ -467,6 +476,27 @@ static void add_terrain(Builder* b, int level, int x, int y) {
 	b->onGround = 0;
 }
 
+// A wall ends as high as the floor over it, and its top would show through that floor. So it is put a little lower,
+// which cannot be seen when that floor is left out. The sides stay as they are, so that nothing comes apart.
+#define TOP_UNDER 4
+
+static void sink_top(const Builder* b, Corner* c) {
+	const TerrainScene* t = &b->scene->terrain;
+	int x = (c[0].x + c[1].x + c[2].x) / 3, y = (c[0].z + c[1].z + c[2].z) / 3;
+	if (x < 0 || y < 0 || (x >>= 7) >= SCENE_SIZE || (y >>= 7) >= SCENE_SIZE) return;
+	if (t->plainIndex[b->above][x][y] < 0 && t->shapedIndex[b->above][x][y] < 0) return;
+	const int32_t (*h)[105] = (const int32_t (*)[105])t->heights[b->above];
+	for (int k = 0; k < 3; k++) {
+		int inX = c[k].x - x * 128, inY = c[k].z - y * 128;
+		inX = inX < 0 ? 0 : inX > 128 ? 128 : inX;
+		inY = inY < 0 ? 0 : inY > 128 ? 128 : inY;
+		int south = h[x][y] * (128 - inX) + h[x + 1][y] * inX, north = h[x][y + 1] * (128 - inX) + h[x + 1][y + 1] * inX;
+		int off = c[k].y - (south * (128 - inY) + north * inY) / (128 * 128);
+		if (off < -2 || off >= TOP_UNDER) return;
+	}
+	for (int k = 0; k < 3; k++) c[k].y += TOP_UNDER;
+}
+
 static void add_entity(Builder* b, const SceneEntity* e, int wx, int wy, int wz) {
 	if (!e || e->kind != ENTITY_LIT) return; // a model left unlit is never drawn by the client
 	const SceneBase* m = e->base;
@@ -489,6 +519,7 @@ static void add_entity(Builder* b, const SceneEntity* e, int wx, int wy, int wz)
 			c[k] = (Corner){e->vx[at[k]] + wx, e->vy[at[k]] + wy, e->vz[at[k]] + wz, rgb, 0, 0, e->vy[at[k]] + b->washing};
 		}
 		if (drawn >= 0) lay_face(m, i, e->vx, e->vy, e->vz, c);
+		if (b->above) sink_top(b, c);
 		add_triangle(b, c, drawn, alpha);
 	}
 }
@@ -527,6 +558,7 @@ static void end_object(Builder* b, int level, int x, int y, int layer, int id, i
 
 static void add_tile_objects(Builder* b, int level, int x, int y) {
 	const SceneTile* t = &b->scene->tiles[level][x][y];
+	b->above = level + 1 < SCENE_LEVELS ? level + 1 : 0;
 	if (t->wall) {
 		begin_object(b);
 		add_entity(b, t->wall->primary, t->wall->xFine, t->wall->zFine, t->wall->yFine);
@@ -547,6 +579,7 @@ static void add_tile_objects(Builder* b, int level, int x, int y) {
 		add_entity(b, s->entity, s->xFine, s->zFine, s->yFine);
 		end_object(b, level, x, y, 2, s->locId, s->xMax - s->xMin + 1, s->yMax - s->yMin + 1);
 	}
+	b->above = 0;
 }
 
 // The objects on the bottom belong to the ground, so nothing hides them but what is over them.

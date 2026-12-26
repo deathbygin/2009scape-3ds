@@ -6,6 +6,8 @@
 #define BAG_COLUMNS 7
 #define BAG_CELL_W 44
 #define BAG_CELL_H 41
+#define BAG_CELL_LOW 38 // when a plugin has the line below them
+#define BAG_CELL_LOWEST 36 // when that line has a button to press
 #define ICON_CACHE_SIZE 160
 
 typedef struct {
@@ -89,9 +91,19 @@ static void updateBag(void) {
 	}
 }
 
+static bool bagFoot(void) {
+	return prefs[PREF_WORTH] || prefs[PREF_DROP];
+}
+
+static int bagCellH(void) {
+	return prefs[PREF_DROP] ? BAG_CELL_LOWEST : bagFoot() ? BAG_CELL_LOW : BAG_CELL_H;
+}
+
+static void drawBagFoot(u8* fb, int width); // in pluginbag.inc
+
 static void bagCell(int slot, int width, int* x, int* y) {
 	*x = (width - BAG_COLUMNS * BAG_CELL_W) / 2 + (slot % BAG_COLUMNS) * BAG_CELL_W;
-	*y = CONTENT_TOP + 1 + (slot / BAG_COLUMNS) * BAG_CELL_H;
+	*y = CONTENT_TOP + 1 + (slot / BAG_COLUMNS) * bagCellH();
 }
 
 static int bagSlotAt(int px, int py, int width) {
@@ -99,7 +111,7 @@ static int bagSlotAt(int px, int py, int width) {
 	for (int slot = 0; slot < BAG_SLOTS; slot++) {
 		int x, y;
 		bagCell(slot, width, &x, &y);
-		if (px >= x && py >= y && px < x + BAG_CELL_W && py < y + BAG_CELL_H) return slot;
+		if (px >= x && py >= y && px < x + BAG_CELL_W && py < y + bagCellH()) return slot;
 	}
 	return -1;
 }
@@ -143,13 +155,14 @@ static void drawBag(u8* fb, int width) {
 		bagCell(slot, width, &x, &y);
 		bool chosen = slot == usingSlot;
 		bool target = bagDragging && slot != bagPressSlot && bagSlotAt(bagTouchX, bagTouchY, width) == slot;
-		skinCell(fb, width, x + 1, y + 1, BAG_CELL_W - 2, BAG_CELL_H - 2, chosen || target ? SKIN_LIT : SKIN_PLAIN);
+		skinCell(fb, width, x + 1, y + 1, BAG_CELL_W - 2, bagCellH() - 2, chosen || target ? SKIN_LIT : SKIN_PLAIN);
 		int id = bagItemAt(slot);
 		if (id < 0 || (bagDragging && slot == bagPressSlot)) continue; // a dragged item travels with the stylus
 		int amount = bagAmountAt(slot);
-		drawItemIcon(fb, width, id, amount, x + (BAG_CELL_W - ICON_W) / 2, y + (BAG_CELL_H - ICON_H) / 2 + 2);
+		drawItemIcon(fb, width, id, amount, x + (BAG_CELL_W - ICON_W) / 2, y + (bagCellH() - ICON_H) / 2 + (prefs[PREF_DROP] ? 1 : 2));
 		drawItemAmount(fb, width, id, amount, x + 3, y + 3);
 	}
+	if (bagFoot() && usingSlot < 0 && castComponent < 0) drawBagFoot(fb, width);
 	if (bagDragging) drawItemIcon(fb, width, bagPressItem, bagAmountAt(bagPressSlot), bagTouchX - ICON_W / 2, bagTouchY - ICON_H / 2);
 	if (usingSlot >= 0 || castComponent >= 0) {
 		char line[48];
@@ -172,7 +185,7 @@ static void buildBagMenu(int slot) {
 	menuCount = 0;
 	menuSelected = 0;
 	if (!d) return;
-	const char* name = d->name ? d->name : "";
+	const char* name = itemListName(d);
 	if (castComponent >= 0) {
 		char verb[40];
 		snprintf(verb, sizeof(verb), "Cast %s on", castName);
@@ -199,8 +212,33 @@ static bool useOnSlot(int slot) {
 	return true;
 }
 
+static bool dropLit = false; // a tap drops, by the plugin's button
+static int dropKeep = 0;     // what is worth this much stays, unless it is 0
+
+// What a tap does with the item the list was made for: its first option, or while the button is lit only dropping it.
+// The game puts Destroy in the place of Drop for what cannot be had back, and asks before it does so.
+static void runBagTap(void) {
+	if (!dropLit || castComponent >= 0) {
+		if (menuCount > 0 && menuEntries[0].kind != ENTRY_CANCEL) runEntry(&menuEntries[0]);
+		return;
+	}
+	for (int i = 0; i < menuCount; i++) {
+		const MenuEntry* e = &menuEntries[i];
+		if (e->kind != ENTRY_ITEM || (strncasecmp(e->label, "Drop ", 5) != 0 && strncasecmp(e->label, "Destroy ", 8) != 0)) continue;
+		const ObjDef* d = itemDef(bagItemAt(e->object));
+		if (d && dropKeep && (long long)d->cost * bagAmountAt(e->object) >= dropKeep) {
+			net_say(&net, "That is worth too much to drop with a tap.");
+			return;
+		}
+		runEntry(e);
+		if (prefs[PREF_DROP_ONCE]) dropLit = false;
+		panelDirty = true;
+		return;
+	}
+}
+
 static void pressBag(int slot) {
 	if (useOnSlot(slot) || bagItemAt(slot) < 0) return;
 	buildBagMenu(slot);
-	if (menuCount > 0 && menuEntries[0].kind != ENTRY_CANCEL) runEntry(&menuEntries[0]);
+	runBagTap();
 }

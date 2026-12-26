@@ -18,6 +18,7 @@
 static RunSprite orbSprites[2];
 static long orbLowSince = -1, orbTick = 0;
 static int orbBeats = 0, orbsDrawn = 0, orbY[2]; // for the self-test
+static int orbsEnd = 3; // the first free height below them
 
 static int orbPercent(int skill) {
 	int most = baseLevel(skill);
@@ -92,6 +93,7 @@ static void putOrbs(int width) {
 		top += ORB_H + ORB_GAP;
 		orbsDrawn++;
 	}
+	orbsEnd = top;
 }
 
 // Above whatever the server or a hint has in that corner.

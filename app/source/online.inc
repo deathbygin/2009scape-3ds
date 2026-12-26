@@ -309,6 +309,8 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	}
 	updateDialog();
 	updateBag();
+	dropUpdate();
+	replyUpdate();
 	updateQuests();
 	updateTabs();
 	updateSocial();

@@ -1,0 +1,248 @@
+// Plugins of the 2009scape client, made again for this one, and the page that turns each on and off. All are off at first.
+// The originals are at https://gitlab.com/2009scape/tools/client-plugins, and what is taken from each names its makers.
+
+static const struct {
+	const char *name, *does;
+	int pref;
+	const char *from, *by; // the original and who made it
+} PLUGINS[] = {
+	{"Slayer Tracker", "Your Slayer task and the kills left.", PREF_SLAYER, "SlayerTrackerPlugin", "Ceikry, Greg"},
+	{"XP Drops", "The XP you gain floats up on the game.", PREF_XP_DROPS, "XPDropPlugin", "Ceikry"},
+	{"Total XP", "All your XP added up, on the game.", PREF_XP_TOTAL, "XPDropPlugin", "Ceikry"},
+	{"XP Globes", "How far you are to the next level.", PREF_GLOBES, "XPGlobesPlugin", "Pyrethus"},
+	{"Clue Levels", "Easy, medium or hard after the name.", PREF_CLUES, "IdentifyClueScrolls", "bushtail"},
+	{"Valuable Items", "Coloured names for costly items.", PREF_DEAR, "MiniMenuQOL", "Ceikry"},
+	{"Attack First", "A tap attacks stronger monsters too.", PREF_ATTACK, "MiniMenuQOL", "Ceikry"},
+	{"Inventory Value", "What all you carry is worth.", PREF_WORTH, "ValUAdd", "bushtail"},
+	{"Drop Button", "While it is lit, a tap drops an item.", PREF_DROP, "BetterShiftDrop", "bushtail"},
+	{"Quick Reply", "Answers your last private message.", PREF_REPLY, "TabReply", "Ceikry"},
+	{"Ground Items", "Names over what lies on the ground.", PREF_GROUND, "GroundItems", "downthecrop"},
+	{"Player Names", "Names over the players near you.", PREF_NAMES, "Craftify", "bushtail"},
+};
+#define PLUGIN_COUNT ((int)(sizeof(PLUGINS) / sizeof(PLUGINS[0])))
+#define PLUGIN_ROW_H 40
+
+#define PLUGIN_VALUE_W 92
+#define PLUGIN_CREDIT_H 14
+
+// ---- the settings of each ----
+
+static int xpLeast = 0; // smaller gains do not float up
+static int groundLeast;
+static bool groundNamesStale;
+static int groundTaggedCount, groundHiddenCount;
+static int groundPriceCount;
+static void groundMarksSave(void);
+static void groundMarksClear(void);
+static void xpNumber(char* out, size_t room, long long n);
+
+// Each is one of a few choices kept in prefs, or a number that is typed, or something to do.
+static const struct {
+	int plugin; // by its switch
+	const char *name, *does;
+	int pref;
+	const char* choices[4];
+	int* number;
+	const char *hint, *zero; // for the keyboard, and what 0 is called
+	void (*run)(void);
+} PLUGIN_SETTINGS[] = {
+	{PREF_SLAYER, "Show", "Or for a minute after a kill.", PREF_SLAYER_SHOW, {"Always", "After kills"}},
+	{PREF_XP_DROPS, "Speed", "How fast they float up.", PREF_XP_SPEED, {"Normal", "Slow", "Fast"}},
+	{PREF_XP_DROPS, "Smallest Drop", "Leaves out smaller gains.", .number = &xpLeast, .hint = "Least XP to show, 0 for all", .zero = "All"},
+	{PREF_XP_TOTAL, "Count", "All, or since you logged in.", PREF_TOTAL_COUNT, {"All XP", "Session"}},
+	{PREF_GLOBES, "Stay For", "After the last XP you gained.", PREF_GLOBE_STAY, {"5 seconds", "10 seconds", "3 seconds"}},
+	{PREF_GLOBES, "At Once", "The most that show together.", PREF_GLOBE_MANY, {"3", "2", "1"}},
+	{PREF_CLUES, "Level", "How it is written.", PREF_CLUE_SHORT, {"(hard)", "(H)"}},
+	{PREF_DEAR, "Minimum", "What an item has to be worth.", .number = &dearLeast, .hint = "Least worth to colour", .zero = "None"},
+	{PREF_DEAR, "Colour", "Of the names of those items.", PREF_DEAR_COLOUR, {"Yellow", "Green", "Blue", "Pink"}},
+	{PREF_ATTACK, "Levels Above", "How much stronger they can be.", PREF_ATTACK_WITHIN, {"Any", "Up to 10", "Up to 20", "Up to 50"}},
+	{PREF_WORTH, "Price", "Which value is added up.", PREF_WORTH_PRICE, {"Alchemy", "Exchange"}},
+	{PREF_WORTH, "Coins", "Whether coins count too.", PREF_WORTH_NO_COINS, {"Counted", "Left out"}},
+	{PREF_DROP, "Stay Lit", "Or go out after one drop.", PREF_DROP_ONCE, {"Yes", "One drop"}},
+	{PREF_DROP, "Never Drop", "Keeps what is worth this or more.", .number = &dropKeep, .hint = "Worth to keep, 0 to drop all", .zero = "Off"},
+	{PREF_REPLY, "Reply With", "Its button, or Reply in Chat.", PREF_REPLY_WITH, {"Both", "Button", "Chat tab"}},
+	{PREF_GROUND, "Ground Price", "The price beside the name.", PREF_GROUND_PRICE, {"Exchange", "Alchemy", "None"}},
+	{PREF_GROUND, "Ground Minimum", "Hides what is worth less.", .number = &groundLeast, .hint = "Least value to show, 0 for all", .zero = "None"},
+	{PREF_GROUND, "Items in a Pile", "The best ones, by value.", PREF_GROUND_LINES, {"3", "2", "1"}},
+	{PREF_GROUND, "Names at Once", "The nearest come first.", PREF_GROUND_MANY, {"10", "6", "4"}},
+	{PREF_GROUND, "Tagged and Hidden", "Forgets all you have marked.", .run = groundMarksClear},
+	{PREF_NAMES, "Show", "Whose names you see.", PREF_NAMES_WHO, {"Everyone", "Friends", "Friends+Clan"}},
+	{PREF_NAMES, "Names at Once", "The nearest come first.", PREF_NAMES_MANY, {"8", "5", "3"}},
+	{PREF_NAMES, "Your Own Name", "Over your own head as well.", PREF_NAMES_SELF, {"Off", "On"}},
+};
+#define PLUGIN_SETTING_COUNT ((int)(sizeof(PLUGIN_SETTINGS) / sizeof(PLUGIN_SETTINGS[0])))
+#define PLUGIN_NUMBERS_FILE AUTOTEST_DIR "plugins.txt"
+
+// The typed ones, which are too big for prefs. That of Ground Items is kept with what it has tagged.
+static int* const PLUGIN_NUMBERS[] = {&xpLeast, &dearLeast, &dropKeep};
+
+static void pluginNumbersLoad(void) {
+	FILE* f = fopen(PLUGIN_NUMBERS_FILE, "r");
+	int which, value;
+	while (f && fscanf(f, "%d %d", &which, &value) == 2) if (which >= 0 && which < 3 && value >= 0) *PLUGIN_NUMBERS[which] = value;
+	if (f) fclose(f);
+}
+
+static void pluginNumbersSave(void) {
+	FILE* f = fopen(PLUGIN_NUMBERS_FILE, "w");
+	if (!f) return;
+	for (int i = 0; i < 3; i++) fprintf(f, "%d %d\n", i, *PLUGIN_NUMBERS[i]);
+	fclose(f);
+}
+
+static void pluginAskNumber(int* number, const char* hint) {
+	char text[12] = "";
+	if (testKeyboardText) askForText(hint, text, sizeof(text), 9);
+	else {
+		SwkbdState keyboard;
+		swkbdInit(&keyboard, SWKBD_TYPE_NUMPAD, 2, 9);
+		swkbdSetHintText(&keyboard, hint);
+		swkbdSetValidation(&keyboard, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+		if (keyboardShow(&keyboard, text, sizeof(text)) != SWKBD_BUTTON_CONFIRM) return;
+	}
+	if (text[0] < '0' || text[0] > '9') return;
+	*number = (int)strtol(text, NULL, 10);
+	if (number == &groundLeast) groundMarksSave();
+	else pluginNumbersSave();
+}
+
+// What there is to know about one, under its settings.
+static const struct { int plugin; const char* lines[4]; } PLUGIN_NOTES[] = {
+	{PREF_SLAYER, {"The server does not send your kills left when you log in.",
+		"The tracker shows again after your next Slayer kill, a",
+		"new task, or when you check your progress with an",
+		"enchanted gem or ring of slaying."}},
+};
+#define PLUGIN_NOTE_COUNT ((int)(sizeof(PLUGIN_NOTES) / sizeof(PLUGIN_NOTES[0])))
+#define PLUGIN_NOTE_LINE_H 13
+
+static int pluginInside = -1;   // whose settings are shown
+static int pluginsScrolled = 0; // where the list was
+
+// From the settings of one it goes back to the list.
+static void closePlugins(void) {
+	if (pluginInside >= 0) pageScroll = pluginsScrolled;
+	else pluginsOpen = false;
+	pluginInside = -1;
+	panelDirty = true;
+}
+
+static void pressPluginsOpen(void) {
+	pluginsOpen = panelDirty = true;
+	pluginInside = -1;
+}
+
+// The setting in a row of the one that is shown, or -1.
+static int pluginSettingAt(int row) {
+	for (int i = 0; i < PLUGIN_SETTING_COUNT; i++) if (PLUGIN_SETTINGS[i].plugin == PLUGINS[pluginInside].pref && row-- == 0) return i;
+	return -1;
+}
+
+static int pluginRows(void) {
+	int rows = 0;
+	if (pluginInside < 0) return PLUGIN_COUNT;
+	while (pluginSettingAt(rows) >= 0) rows++;
+	return rows;
+}
+
+static int pluginsTotal(int width) {
+	(void)width;
+	return pluginRows() * PLUGIN_ROW_H + 4 + (pluginInside >= 0 ? PLUGIN_CREDIT_H : 0);
+}
+
+static bool pluginSure; // the thing to do was pressed once, and is done at the second press
+
+static void pressPluginSetting(int at) {
+	bool sure = pluginSure;
+	pluginSure = false;
+	if (PLUGIN_SETTINGS[at].number) pluginAskNumber(PLUGIN_SETTINGS[at].number, PLUGIN_SETTINGS[at].hint);
+	else if (PLUGIN_SETTINGS[at].run) {
+		if (sure) PLUGIN_SETTINGS[at].run();
+		else pluginSure = groundTaggedCount + groundHiddenCount > 0;
+	} else {
+		int next = prefs[PLUGIN_SETTINGS[at].pref] + 1;
+		prefs[PLUGIN_SETTINGS[at].pref] = next < 4 && PLUGIN_SETTINGS[at].choices[next] ? next : 0;
+	}
+	groundNamesStale = true;
+}
+
+static void pressPluginsCell(int x, int y, int width) {
+	int at = y - PAGE_TOP - 2 + pageScroll, row = at / PLUGIN_ROW_H;
+	if (at < 0 || row >= pluginRows() || x < 8 || x >= width - SCROLL_W - 6) return;
+	panelDirty = true;
+	if (pluginInside >= 0) {
+		pressPluginSetting(pluginSettingAt(row));
+	} else if (x < width - SCROLL_W - 6 - CONTROL_STATE_W - 10) {
+		pluginInside = row;
+		pluginSure = false;
+		pluginsScrolled = pageScroll;
+		pageScroll = 0;
+		return;
+	} else prefs[PLUGINS[row].pref] = !prefs[PLUGINS[row].pref];
+	prefsSave();
+}
+
+// A line of the settings of one: what it is, and on the button what it is set to.
+static void drawPluginSetting(u8* fb, int width, int row, const char* name, const char* does, const char* value) {
+	const int right = width - SCROLL_W - 6, y = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
+	skinButton(fb, width, 8, y, right - 8, PLUGIN_ROW_H - 2, SKIN_PLAIN);
+	drawFitted(fb, width, &panelFont, name, 16, y + 5, right - PLUGIN_VALUE_W - 24, 255, 255, 255);
+	drawFitted(fb, width, &smallFont, does, 16, y + 21, right - PLUGIN_VALUE_W - 24, 200, 184, 150);
+	skinButton(fb, width, right - PLUGIN_VALUE_W - 4, y + 7, PLUGIN_VALUE_W, PLUGIN_ROW_H - 16, SKIN_PLAIN);
+	drawText(fb, width, right - PLUGIN_VALUE_W - 4 + (PLUGIN_VALUE_W - textWidth(value)) / 2, y + 14, value, 255, 255, 255);
+}
+
+static void drawPluginInside(u8* fb, int width) {
+	int rows = pluginRows(), y = PAGE_TOP + 2 + rows * PLUGIN_ROW_H;
+	char text[64];
+	for (int row = 0; row < rows; row++) {
+		int at = pluginSettingAt(row), top = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
+		if (top + PLUGIN_ROW_H <= PAGE_TOP || top >= SCREEN_H) continue;
+		const char *does = PLUGIN_SETTINGS[at].does, *value = text;
+		const int pref = PLUGIN_SETTINGS[at].pref, *number = PLUGIN_SETTINGS[at].number;
+		if (number && *number) xpNumber(text, sizeof(text), *number);
+		else if (number) value = PLUGIN_SETTINGS[at].zero;
+		else if (PLUGIN_SETTINGS[at].run) {
+			if (groundTaggedCount + groundHiddenCount) snprintf(text, sizeof(text), "%s", pluginSure ? "Sure?" : "Clear");
+			else value = "None";
+		} else {
+			value = PLUGIN_SETTINGS[at].choices[prefs[pref] & 3];
+			if (!value) value = PLUGIN_SETTINGS[at].choices[0];
+			// The list is only got and kept from a start of the game on.
+			if (!groundPriceCount && ((pref == PREF_WORTH_PRICE && prefs[pref] == 1) || (pref == PREF_GROUND_PRICE && prefs[pref] == 0 && prefs[PREF_GROUND]))) does = "Restart the game for prices.";
+		}
+		drawPluginSetting(fb, width, row, PLUGIN_SETTINGS[at].name, does, value);
+	}
+	for (int i = 0; i < PLUGIN_NOTE_COUNT; i++) {
+		if (PLUGIN_NOTES[i].plugin != PLUGINS[pluginInside].pref) continue;
+		for (int k = 0; k < 4 && PLUGIN_NOTES[i].lines[k]; k++, y += PLUGIN_NOTE_LINE_H) drawFitted(fb, width, &smallFont, PLUGIN_NOTES[i].lines[k], 10, y + 6 - pageScroll, width - SCROLL_W - 18, 230, 214, 180);
+		y += 8;
+	}
+	// At the foot of the page, or after the last setting where they do not all fit.
+	if (y < PAGE_BOTTOM - PLUGIN_CREDIT_H + 2) y = PAGE_BOTTOM - PLUGIN_CREDIT_H + 2;
+	snprintf(text, sizeof(text), "Adapted from \"%s\" by \"%s\".", PLUGINS[pluginInside].from, PLUGINS[pluginInside].by);
+	drawFitted(fb, width, &smallFont, text, 10, y - pageScroll, width - SCROLL_W - 18, 170, 155, 125);
+}
+
+static void drawPlugins(u8* fb, int width) {
+	const int right = width - SCROLL_W - 6;
+	if (pluginInside >= 0) drawPluginInside(fb, width);
+	else for (int i = 0; i < PLUGIN_COUNT; i++) {
+		int y = PAGE_TOP + 2 + i * PLUGIN_ROW_H - pageScroll;
+		if (y + PLUGIN_ROW_H <= PAGE_TOP || y >= SCREEN_H) continue;
+		bool on = prefs[PLUGINS[i].pref] != 0;
+		const char* state = on ? "On" : "Off";
+		const int words = right - CONTROL_STATE_W - 24;
+		skinButton(fb, width, 8, y, right - 8, PLUGIN_ROW_H - 2, SKIN_PLAIN); // raised, since all of it can be pressed
+		drawFitted(fb, width, &panelFont, PLUGINS[i].name, 16, y + 5, words, 255, 255, 255);
+		drawFitted(fb, width, &smallFont, PLUGINS[i].does, 16, y + 21, words, 200, 184, 150);
+		skinButton(fb, width, right - CONTROL_STATE_W - 4, y + 7, CONTROL_STATE_W, PLUGIN_ROW_H - 16, on ? SKIN_YES : SKIN_NO);
+		drawText(fb, width, right - CONTROL_STATE_W - 4 + (CONTROL_STATE_W - textWidth(state)) / 2, y + 14, state, 255, 255, 255);
+	}
+	skinPanel(fb, width, 0, 0, width, PAGE_TOP - 1);
+	skinRule(fb, width, PAGE_TOP - 2);
+	drawFitted(fb, width, &overheadFont, pluginInside >= 0 ? PLUGINS[pluginInside].name : "Plugins", 6, 3, width - CLOSE_W - 14, 255, 152, 31);
+	drawBoxButton(fb, width, width - CLOSE_W - 2, 2, CLOSE_W, 16, pluginInside >= 0 ? "Back" : "Close", false);
+	drawFitted(fb, width, &smallFont, pluginInside >= 0 ? "Tap a setting to change it." : "Tap a plugin to open its settings.", 6, PAGE_BUTTON_Y + 1, width - 12, 200, 184, 150);
+	drawScrollBar(fb, width, PAGE_TOP, PAGE_BOTTOM, pageScroll, pluginsTotal(width));
+}

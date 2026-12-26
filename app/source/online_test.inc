@@ -4633,6 +4633,7 @@ static bool effectsFocusTest(void) {
 #include "shadow_test.inc"
 #include "typing_test.inc"
 #include "box_test.inc"
+#include "plugin_test.inc"
 #include "prospect_test.inc"
 #include "style_test.inc"
 #include "rules_test.inc"
@@ -4640,8 +4641,10 @@ static bool effectsFocusTest(void) {
 #include "light_test.inc"
 #include "hover_test.inc"
 
+static bool updateLogGood = false; // looked at before every test, so that "log" has nothing more to do
+
 static void runFocusTest(void) {
-	bool ok = false;
+	bool ok = strcmp(testFocus, "log") == 0 && updateLogGood;
 	static const char* const WINDOWS[] = {"parity", "soundopts", "equip", "top", "tour"};
 	for (int i = 0; i < 5; i++) if (strcmp(testFocus, WINDOWS[i]) == 0) settingsAsWindows = true;
 	if (strcmp(testFocus, "overlays") == 0) ok = overlaysTest();
@@ -4654,10 +4657,12 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "gaps") == 0) ok = gapsTest();
 	if (strcmp(testFocus, "texture") == 0) ok = textureTest();
 	else if (strcmp(testFocus, "floor") == 0) ok = floorTest();
-	if (strcmp(testFocus, "shadow") == 0) ok = shadowTest();
+	if (strcmp(testFocus, "shadow") == 0 || strcmp(testFocus, "walls") == 0) ok = shadowTest();
 	if (strcmp(testFocus, "pad") == 0) ok = padTest();
 	if (strcmp(testFocus, "box") == 0) ok = boxTest();
 	if (strcmp(testFocus, "paws") == 0) ok = pawsTest();
+	if (strcmp(testFocus, "bind") == 0) ok = bindTest();
+	if (strncmp(testFocus, "plug-", 5) == 0) ok = pluginTest(testFocus + 5);
 	if (strcmp(testFocus, "prospect") == 0) ok = prospectTest();
 	if (strcmp(testFocus, "style") == 0) ok = styleTest();
 	if (strcmp(testFocus, "rules") == 0) ok = rulesTest();
@@ -5059,6 +5064,51 @@ static void runOnlineTest(bool* sceneReady) {
 		capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_log_pressed.bmp");
 		memcpy(c->texts[i].text, kept, sizeof(kept));
 		welcomePressed = false;
+	}
+	if (net.inLobby) {
+		static const UpdateEntry LONG = {"Test: a long list of changes.", {
+			"This one is only for the test. It has more to say than there is room for, so that there is something to scroll.",
+			"The second part is here to take up some room, as the first did, and goes on over a few lines as they really do.",
+			"The third part begins about where the box ends, and so it is cut off until somebody scrolls down to it.",
+			"The fourth part cannot be seen at all at first.", "This is the last line."}, NULL};
+		bool newest = updateAt == 0 && updateScroll == 0, scrolls, pages = true;
+		handleInput(0, KEY_DDOWN, NO_TOUCH, NO_PAD);
+		scrolls = (updateScroll > 0) == (updateLimit() > 0);
+		updateScroll = 0;
+		updateLong = &LONG;
+		scrolls = scrolls && updateLimit() > 40;
+		updateLogMove();
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_log_long.bmp");
+		for (int i = 0; i < 6; i++) handleInput(0, KEY_DDOWN, NO_TOUCH, NO_PAD);
+		gameFrames(100);
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_log_half.bmp");
+		for (int i = 0; i < 60; i++) {
+			handleInput(0, KEY_DDOWN, NO_TOUCH, NO_PAD);
+			gameFrames(1);
+		}
+		scrolls = scrolls && updateScroll == updateLimit();
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_log_end.bmp");
+		int limit = updateLimit();
+		long since = nowMs();
+		updateLogMove();
+		long moveMs = nowMs() - since;
+		for (int i = 1; i <= UPDATE_COUNT; i++) { // one more press than there are
+			handleInput(KEY_R, KEY_R, NO_TOUCH, NO_PAD);
+			gameFrames(100);
+			pages = pages && updateScroll == 0 && updateAt == (i < UPDATE_COUNT ? i : UPDATE_COUNT - 1);
+		}
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_log_old.bmp");
+		updateLong = NULL;
+		updateLogShown = false; // opened anew, it is on the newest again
+		gameFrames(300);
+		newest = newest && updateAt == 0 && updateScroll == 0;
+		handleInput(KEY_R, KEY_R, NO_TOUCH, NO_PAD);
+		handleInput(KEY_L, KEY_L, NO_TOUCH, NO_PAD);
+		gameFrames(100);
+		pages = pages && updateAt == 0;
+		fprintf(testOut, "log newest=%d scrolls=%d pages=%d limit=%d move_ms=%ld\n", newest, scrolls, pages, limit, moveMs);
+		updateLogGood = newest && scrolls && pages && updateKept != NULL;
+		waited &= updateLogGood;
 	}
 	fprintf(testOut, "lobby_waits_for_press=%d lobby=%d actions=%ld\n", waited, net.inLobby, actionsSent);
 	capture(GFX_BOTTOM, AUTOTEST_DIR "autotest_ui_lobby.bmp");
