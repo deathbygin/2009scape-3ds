@@ -167,6 +167,7 @@ static long nowMs(void) {
 
 static void loadingTo(const char* text, const char* note, int percent);
 static bool mapVisible(void);
+#include "log.inc"
 #include "loader.inc"
 #include "mapload.inc"
 #include "camera.inc"
@@ -841,9 +842,14 @@ static void soakTick(bool* sceneReady) {
 
 static bool updateLogFrame(void);
 
+// In feedback.inc.
+static bool feedbackOpened;
+static void feedbackTick(void);
+
 static void frameTick(double frameMs, bool* sceneReady) {
 	static int hudTick = 0;
 	if (online) updateOnline(frameMs, sceneReady);
+	feedbackTick();
 	updateTip();
 	bool welcome = updateLogFrame(); // it has both screens
 	if (welcome || (quitOpen && gameOnBottom)) gspWaitForVBlank();
@@ -877,6 +883,7 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "report.inc"
 #include "controls.inc"
 #include "plugins.inc"
+#include "feedback.inc"
 #include "market.inc"
 #include "settings.inc"
 #include "pages.inc"
@@ -895,13 +902,16 @@ static void frameTick(double frameMs, bool* sceneReady) {
 
 int main(int argc, char** argv) {
 	clockBegin();
+	logBegin();
 #ifndef RS3DS_NO_L2
 	osSetSpeedupEnable(true);
 #endif
 	gfxInitDefault();
 	if (memoryShort) { // nothing else would fit
+		logLine("too little memory: %lu KB", (unsigned long)(memoryGiven >> 10));
 		lowMemoryPage();
 		gfxExit();
+		logEnd("too little memory");
 		return 0;
 	}
 	irrstInit();
@@ -920,6 +930,7 @@ int main(int argc, char** argv) {
 		irrstExit();
 		C3D_Fini();
 		gfxExit();
+		logEnd("during the update check");
 		updateStart();
 		return 0;
 	}
@@ -935,6 +946,7 @@ int main(int argc, char** argv) {
 	if (left) {
 		C3D_Fini();
 		gfxExit();
+		logEnd("without the game files");
 		return 0;
 	}
 	bool roomToLoad = mapLoadInit();
@@ -968,6 +980,10 @@ int main(int argc, char** argv) {
 	if (opened != 0) snprintf(statusLine, sizeof(statusLine), "Cache error %d: %.70s", opened, world.cache.error);
 	else if (!poolsMade) snprintf(statusLine, sizeof(statusLine), "Not enough GPU memory, %lu KB free", (unsigned long)(linearSpaceFree() >> 10));
 	else if (!roomToLoad) snprintf(statusLine, sizeof(statusLine), "Not enough memory to load maps");
+
+	if (statusLine[0] && (opened != 0 || !poolsMade || !roomToLoad)) logLine("cannot start: %s", statusLine);
+	logLine("room for maps: %lu KB", (unsigned long)(meshPoolSize >> 10));
+	logMemory("at the start");
 
 	bool autotest = false, quitting = false;
 	struct stat trigger;
@@ -1064,7 +1080,7 @@ int main(int argc, char** argv) {
 	mapForget();
 	audioStop();
 	loaderStop();
-	shutDownNetwork();
+	if (feedbackStop()) shutDownNetwork();
 	waitForGpu(); // nothing may still be running when the launcher takes the GPU back
 	C3D_Fini();
 	if (meshPool) linearFree(meshPool);
@@ -1073,5 +1089,6 @@ int main(int argc, char** argv) {
 	if (movingPool) linearFree(movingPool);
 	irrstExit();
 	gfxExit();
+	logEnd("by the player");
 	return 0;
 }

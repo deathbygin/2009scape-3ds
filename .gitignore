@@ -11,6 +11,7 @@
 !/docs/*.png
 !/app/
 !/core/
+!/relay/
 
 /app/*
 !/app/Makefile
@@ -25,3 +26,8 @@
 !/core/*.c
 !/core/*.h
 !/core/*.inc
+
+/relay/*
+!/relay/*.js
+!/relay/*.mjs
+!/relay/README.md

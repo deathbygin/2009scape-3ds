@@ -26,6 +26,7 @@ static const PageType PAGE_TYPES[] = {
 	[PAGE_DEATH - PAGE_QUICK] = {updateDeath, drawDeath, deathTotal, NULL, pressDeathCell, NULL, NULL, NULL},
 	[PAGE_CONTROLS - PAGE_QUICK] = {updateReport, drawControls, controlsTotal, NULL, pressControlsCell, NULL, NULL, closeControls},
 	[PAGE_PLUGINS - PAGE_QUICK] = {updateReport, drawPlugins, pluginsTotal, NULL, pressPluginsCell, NULL, NULL, closePlugins},
+	[PAGE_FEEDBACK - PAGE_QUICK] = {updateFeedback, drawFeedback, NULL, pressFeedback, NULL, NULL, NULL, closeFeedback},
 };
 
 static const PageType* pageType(void) {
@@ -88,6 +89,6 @@ static int pageKindOpen(int older) {
 		: net_interface_is_open(&net, GUIDE_SCREEN) ? PAGE_GUIDE : net_interface_is_open(&net, COLLECT_SCREEN) ? PAGE_COLLECT : settingsAsWindows ? PAGE_NONE
 		: net_interface_is_open(&net, GRAPHICS_SCREEN) ? PAGE_GRAPHICS : net_interface_is_open(&net, AUDIO_SCREEN) ? PAGE_AUDIO : net_interface_is_open(&net, STATS_SCREEN) ? PAGE_STATS
 		: net_interface_is_open(&net, DEATH_SCREEN) ? PAGE_DEATH : net_interface_is_open(&net, HOUSE_SCREEN) ? PAGE_HOUSE : PAGE_NONE;
-	if (kind != PAGE_NONE) quickOpen = reportOpen = controlsOpen = pluginsOpen = false;
-	return kind != PAGE_NONE ? kind : pluginsOpen ? PAGE_PLUGINS : controlsOpen ? PAGE_CONTROLS : reportOpen ? PAGE_REPORT : quickOpen ? PAGE_QUICK : kind;
+	if (kind != PAGE_NONE) quickOpen = reportOpen = controlsOpen = pluginsOpen = feedbackOpened = false;
+	return kind != PAGE_NONE ? kind : feedbackOpened ? PAGE_FEEDBACK : pluginsOpen ? PAGE_PLUGINS : controlsOpen ? PAGE_CONTROLS : reportOpen ? PAGE_REPORT : quickOpen ? PAGE_QUICK : kind;
 }

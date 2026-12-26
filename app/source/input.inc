@@ -18,6 +18,7 @@ static void paperMove(int down);
 static bool controlsScroll(int step);
 static void pressControlsOpen(void);
 static void pressPluginsOpen(void);
+static void feedbackOpen(void);
 static void screenTurn(int way);
 #define PAPER_STEP 3 // pixels for each frame the button is down
 
@@ -898,6 +899,8 @@ static void pressPanel(int x, int y, int width) {
 			pressControlsOpen();
 		} else if (w->id == WIDGET_PLUGINS) {
 			pressPluginsOpen();
+		} else if (w->id == WIDGET_FEEDBACK) {
+			feedbackOpen();
 		} else if (w->id >= WIDGET_FILTER0 && w->id < WIDGET_FILTER_END) {
 			pressChatFilter(w->id - WIDGET_FILTER0);
 		} else if (w->id == WIDGET_REPORT) {

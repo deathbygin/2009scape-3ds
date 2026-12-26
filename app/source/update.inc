@@ -5,7 +5,6 @@
 
 #include <ctype.h>
 #include <mbedtls/ssl.h>
-#include "cacerts.h"
 
 #define UPD_API "https://api.github.com/repos/deathbygin/2009scape-3ds/releases/latest"
 #define UPD_FROM "https://github.com/deathbygin/2009scape-3ds/releases/download/" // nothing is taken from elsewhere
@@ -251,6 +250,7 @@ static int updPull(CURL* curl, CURLM* multi, const char* url, int answer) {
 	if (rc != GET_STOPPED && result == CURLE_OK && (answer || getAt == getEnd)) rc = GET_DONE;
 	curl_multi_remove_handle(multi, curl);
 	updNote(answer ? "answer curl/bytes" : "file curl/bytes", result, (long)getAt);
+	if (rc != GET_DONE) logLine("%s: %s, curl %d after %lu bytes", answer == UPD_PRICES ? "prices" : answer ? "update check" : "update download", rc == GET_STOPPED ? "stopped" : "failed", result, (unsigned long)getAt);
 	return rc;
 }
 
@@ -290,6 +290,7 @@ static bool updInstall(const u8* data, u32 size) {
 	}
 	amExit();
 	updNote("install rc/bytes", rc, (long)done);
+	logLine("update install: %08lX after %lu bytes", (unsigned long)rc, (unsigned long)done);
 	return R_SUCCEEDED(rc);
 }
 
@@ -321,6 +322,7 @@ static bool updReplace(const char* path, const u8* data, const UpdFile* file) {
 	}
 	remove(good ? old : fresh);
 	updNote("replace ok/bytes", good, (long)file->size);
+	logLine("update file: %s", good ? "replaced" : "could not be replaced");
 	return good;
 }
 
@@ -499,6 +501,7 @@ static int updRun(void) {
 		free(answer);
 	}
 	updNote("offer/kind", offer, updKind);
+	if (tag[0]) logLine("newest version %s%s", tag, offer ? ", offered" : "");
 	if (failed && !getLeaving) updTell(clock);
 	if (offer) result = updOffer(curl, multi, tag, &file, withIcon ? &icon : NULL, iconPath);
 	if (result == UPD_GO_ON && curl && multi && !getLeaving) pricesFetch(curl, multi);

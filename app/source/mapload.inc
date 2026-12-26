@@ -178,10 +178,17 @@ static void mapJobRun(MapJob* job) {
 	job->totalMs = nowMs() - t0;
 }
 
+static void mapLog(const MapJob* job) {
+	char how[24] = "built";
+	if (job->rc) snprintf(how, sizeof(how), "FAILED %d", job->rc);
+	logLine("map %d,%d%s: %s, %ld ms, %.1f MB, heap %ld KB", job->zoneX, job->zoneY, job->inPieces ? " (private)" : "", how, job->totalMs, job->mesh.poolUsed / 1048576.0, job->heapKb);
+}
+
 static void mapThreadMain(void* arg) {
 	MapJob* job = arg;
 	cacheRank = 2;
 	mapJobRun(job);
+	if (!world.cancel) mapLog(job); // here, since the card is too slow for the game to wait for
 	__dmb();
 	job->done = 1;
 }
@@ -323,10 +330,12 @@ static bool loadZone(int zoneX, int zoneY, const int32_t (*keys)[4], int keyCoun
 	loadingMap = false;
 	if (mapTestFail) mapJob->rc = -99;
 	mapTestFail = false;
+	mapLog(mapJob);
 	if (mapJob->rc != 0) {
 		audioMakeRoom();
 		mapJobRun(mapJob);
 		audioResume();
+		mapLog(mapJob);
 	}
 	if (mapJob->rc != 0) {
 		snprintf(statusLine, sizeof(statusLine), "map build failed: %d, used %luMB", mapJob->rc, (unsigned long)(mapJob->mesh.poolUsed >> 20));

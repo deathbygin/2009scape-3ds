@@ -461,6 +461,7 @@ static bool filesUpdate(void) {
 		loginFailure = rc;
 		return false;
 	}
+	if (rc != 0) logLine("game files from the server: %d", rc);
 	if (rc > 0) loginSay("Connecting...");
 	for (int a = 0; a < JS5_MAX_ARCHIVES; a++) {
 		if (!(changed >> a & 1) || !world.cache.index[a].groups) continue;
@@ -721,5 +722,6 @@ static bool reconnect(bool* sceneReady) {
 		if (net.reply != 0 && net.reply != 5) break; // it answered, and waiting will not change it
 	}
 	reconnecting = false;
+	if (!back) logLine("could not get back in");
 	return back;
 }

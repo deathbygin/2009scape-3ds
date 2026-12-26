@@ -183,7 +183,7 @@ static void drawHeadingMiddle(u8* fb, int width, int y, const char* text) {
 static const struct { const char* label; s16 sprite; } SKIN_ICONS[] = {
 	{"Close", 1202}, {"Hide", 1202}, {"Decline", 1203}, {"Cancel", 1203}, {"Abort", 1203}, {"Clear", 1203}, {"Accept", 1584}, {"Confirm", 1584},
 	{"Map", 1408}, {"World Map", 1408}, {"Controls", 907}, {"Plugins", 1435}, {"Chat", 664}, {"Run", 670}, {"Swap", 1391}, {"Back", 1147}, {"Find", 1423}, {"Search", 1423},
-	{"Say", 662}, {"Quick", 664}, {"Private", 1083}, {"Reply", 1083}, {"Message", 1083}, {"Report", 937}, {"Public", 664}, {"Clan", 1241},
+	{"Say", 662}, {"Quick", 664}, {"Private", 1083}, {"Reply", 1083}, {"Message", 1083}, {"Report", 937}, {"App Feedback", 937}, {"Report Issue", 937}, {"Request Feature", 1435}, {"Send", 1083}, {"Public", 664}, {"Clan", 1241},
 	{"Add", 1435}, {"Add Name", 1435}, {"Delete", 1165}, {"Join", 1241}, {"Leave", 906}, {"Setup", 907}, {"Kick", 940}, {"LootShare", 1084},
 	{"Effects:", 662}, {"Split chat:", 664}, {"Accept aid:", 665}, {"Log Out", 906}, {"House", 676}, {"Graphics", 1392}, {"Audio", 661},
 	{"Stats", 898}, {"On death", 439}, {"Loop", 1180}, {"Bag", 900}, {"Worn", 901}, {"Bank", 1084}, {"Shop", 1084}, {"Notes", 1427},

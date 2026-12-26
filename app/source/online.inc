@@ -234,6 +234,7 @@ static bool goOnline(void) {
 	if (loginFailure == -7) loginFailure = -3;
 	if (loginFailure != 0) {
 		snprintf(statusLine, sizeof(statusLine), "Login failed: %.70s", net.error);
+		logLine("%s: %d, reply %d, %s", reconnecting ? "reconnect" : "login", loginFailure, net.reply, net.error);
 		if (net.sock > 0) net_close(&net);
 		return false;
 	}
@@ -256,6 +257,8 @@ static bool goOnline(void) {
 	loadFonts();
 	if (!reconnecting) audioEnterGame();
 	online = true;
+	logLine("%s, %s server, port %d", reconnecting ? "back in the game" : "logged in", strcasecmp(serverHost, SERVER_USUAL) == 0 ? "2009scape" : "other", serverPort);
+	logMemory("in the game");
 	return true;
 }
 
@@ -273,6 +276,7 @@ static void idleTick(bool touched) {
 static bool updateOnline(double frameMs, bool* sceneReady) {
 	if (net_poll(&net, nowMs()) != 0) {
 		snprintf(statusLine, sizeof(statusLine), "Disconnected: %.70s", net.error);
+		logLine("left the game: %s%s", net.error, logoutPressed ? " (Log Out was pressed)" : "");
 		online = false;
 		panelDirty = true;
 		return false;

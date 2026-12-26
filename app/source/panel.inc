@@ -1,6 +1,6 @@
 // The interface panel, drawn in software on whichever screen is not showing the game.
 
-enum { WIDGET_NONE, WIDGET_PLAY, WIDGET_RUN, WIDGET_SWAP, WIDGET_TAB_MAP, WIDGET_TAB_CHAT, WIDGET_LOGOUT, WIDGET_SOCIAL_ADD, WIDGET_SOCIAL_DEL, WIDGET_SOCIAL_MSG, WIDGET_CHAT_SAY, WIDGET_CHAT_PRIVATE, WIDGET_CHAT_QUICK, WIDGET_CHAT_REPLY, WIDGET_FILTER0, WIDGET_FILTER_END = WIDGET_FILTER0 + 3, WIDGET_REPORT, WIDGET_CLAN_SETUP, WIDGET_CLAN_KICK, WIDGET_CLAN_LOOT, WIDGET_WORLD_MAP, WIDGET_CONTROLS, WIDGET_PLUGINS, WIDGET_HOUSE, WIDGET_GRAPHICS, WIDGET_AUDIO, WIDGET_WORN_STATS, WIDGET_WORN_DEATH, WIDGET_OPTION0, WIDGET_OPTION_END = WIDGET_OPTION0 + 3, WIDGET_TAB0 };
+enum { WIDGET_NONE, WIDGET_PLAY, WIDGET_RUN, WIDGET_SWAP, WIDGET_TAB_MAP, WIDGET_TAB_CHAT, WIDGET_LOGOUT, WIDGET_SOCIAL_ADD, WIDGET_SOCIAL_DEL, WIDGET_SOCIAL_MSG, WIDGET_CHAT_SAY, WIDGET_CHAT_PRIVATE, WIDGET_CHAT_QUICK, WIDGET_CHAT_REPLY, WIDGET_FILTER0, WIDGET_FILTER_END = WIDGET_FILTER0 + 3, WIDGET_REPORT, WIDGET_CLAN_SETUP, WIDGET_CLAN_KICK, WIDGET_CLAN_LOOT, WIDGET_WORLD_MAP, WIDGET_CONTROLS, WIDGET_PLUGINS, WIDGET_FEEDBACK, WIDGET_HOUSE, WIDGET_GRAPHICS, WIDGET_AUDIO, WIDGET_WORN_STATS, WIDGET_WORN_DEATH, WIDGET_OPTION0, WIDGET_OPTION_END = WIDGET_OPTION0 + 3, WIDGET_TAB0 };
 
 // The tabs of the original interface: seven along the top and seven along the bottom.
 enum { TAB_COMBAT, TAB_STATS, TAB_QUESTS, TAB_BAG, TAB_WORN, TAB_PRAYER, TAB_MAGIC,
@@ -139,6 +139,8 @@ static bool optionOn(int row) {
 #define WELCOME_PLAY_Y 186
 #define WELCOME_DAYS_MOST 10000
 
+static bool feedbackOn(void); // in feedback.inc
+
 static int panelLayout(int width, Widget* out) {
 	int n = 0;
 	if (online && net.inLobby) {
@@ -176,7 +178,8 @@ static int panelLayout(int width, Widget* out) {
 		out[n++] = (Widget){right, top + 56, 146, 26, WIDGET_AUDIO, "Audio"};
 		out[n++] = (Widget){left, top + 84, 146, 26, WIDGET_CONTROLS, "Controls"};
 		out[n++] = (Widget){right, top + 84, 146, 26, WIDGET_HOUSE, "House"};
-		out[n++] = (Widget){left, top + 112, 300, 26, WIDGET_PLUGINS, "Plugins"};
+		out[n++] = (Widget){left, top + 112, feedbackOn() ? 146 : 300, 26, WIDGET_PLUGINS, "Plugins"};
+		if (feedbackOn()) out[n++] = (Widget){right, top + 112, 146, 26, WIDGET_FEEDBACK, "App Feedback"};
 	} else if (panelTab == TAB_WORN) {
 		out[n++] = (Widget){width - 78, CONTENT_TOP + 6, 72, 34, WIDGET_WORN_STATS, "Stats"};
 		out[n++] = (Widget){width - 78, CONTENT_TOP + 46, 72, 34, WIDGET_WORN_DEATH, "On death"};
