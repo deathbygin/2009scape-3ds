@@ -376,7 +376,6 @@ static void drawPlayerMarker(void) {
 			out[11] = 255;
 		}
 	}
-	GSPGPU_FlushDataCache(v, MARKER_VERTS * VERT_SIZE);
 	C3D_CullFace(GPU_CULL_NONE);
 	C3D_BufInfo* buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);
@@ -402,7 +401,6 @@ static void drawGameCursor(void) {
 		out[8] = out[9] = out[10] = shade;
 		out[11] = 255;
 	}
-	GSPGPU_FlushDataCache(v, CURSOR_VERTS * VERT_SIZE);
 	C3D_Mtx ortho;
 	Mtx_OrthoTilt(&ortho, 0.0f, 400.0f, 240.0f, 0.0f, -1.0f, 1.0f, true);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &ortho);

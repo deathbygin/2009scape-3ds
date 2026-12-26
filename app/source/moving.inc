@@ -123,7 +123,6 @@ static bool movingPose(MovingModel* m, bool once, long now, bool smooth) {
 			return false;
 		}
 		memcpy(m->gpu, m->indices, (size_t)m->indexCount * 2);
-		GSPGPU_FlushDataCache(m->gpu, (u32)indexBytes);
 	}
 	int32_t *vx = poseScratch, *vy = poseScratch + poseScratchSize, *vz = poseScratch + poseScratchSize * 2;
 	moving_pose(m, &step, &scene.terrain, vx, vy, vz);
@@ -135,7 +134,6 @@ static bool movingPose(MovingModel* m, bool once, long now, bool smooth) {
 		memcpy(out + k * VERT_SIZE, p, 8);
 		memcpy(out + k * VERT_SIZE + 8, colours + k * 4, 4);
 	}
-	GSPGPU_FlushDataCache(out, m->cornerCount * VERT_SIZE);
 	m->posed = frame;
 	m->gone = step.gone;
 	movingPoses++;

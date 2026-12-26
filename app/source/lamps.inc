@@ -209,7 +209,7 @@ static void lampsUpdate(float mapX, float mapY, float radius) {
 	shownLampCount = 0;
 	lampsDrawn = 0;
 	if (lampsWanted()) {
-		u32 cycles = (u32)nowMs() / 20u;
+		u32 cycles = ripplesHeld ? 0 : (u32)nowMs() / 20u;
 		bool still = lampsStill || !prefs[PREF_FLICKER];
 		for (int i = 0; i < worldLights->count && shownLampCount < LAMPS_SEEN; i++) {
 			const MapLight* m = &worldLights->lamps[i];

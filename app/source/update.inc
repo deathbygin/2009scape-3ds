@@ -523,6 +523,9 @@ static void updateStart(void) {
 
 // True to leave: the new version has been put in place, or the player closed the game.
 static bool updatePage(int argc, char** argv) {
+#ifdef RS3DS_BENCH
+	return false; // it only measures
+#endif
 	struct stat found;
 	getTest = stat(ONLINE_TEST_FILE, &found) == 0;
 	if (getTest) { // the other tests are not to be held up

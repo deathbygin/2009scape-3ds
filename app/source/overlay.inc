@@ -906,7 +906,6 @@ static void drawTextOverlay(void) {
 	}
 	if (overlayVerts == 0) return;
 	overlayFrame ^= 1;
-	GSPGPU_FlushDataCache(overlayOut, (u32)overlayVerts * VERT_SIZE);
 	C3D_Mtx ortho;
 	Mtx_OrthoTilt(&ortho, 0.0f, (float)width, 240.0f, 0.0f, -1.0f, 1.0f, true);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &ortho);

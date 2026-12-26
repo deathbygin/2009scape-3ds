@@ -30,6 +30,18 @@ typedef struct {
 } MeshPiece;
 #define MESH_PIECES 8 // textures beyond these are drawn in their average colour
 
+// What one part of a cell takes up: x, y and z, in steps from the middle of its chunk. It may be a little larger than the
+// part, and never smaller.
+typedef struct {
+	int8_t low[3], high[3];
+} MeshBox;
+
+typedef struct {
+	uint32_t used[16];             // for each cell, which of its parts have anything in them
+	int16_t middle[3], shift[3];   // a step is 1 << shift game units
+	MeshBox boxes[];               // of those parts, in order
+} MeshBoxes;
+
 typedef struct {
 	uint32_t start, count;
 	uint32_t mainCount; // the part before the ground decor, which comes last in every cell
@@ -45,6 +57,7 @@ typedef struct {
 	uint16_t* ground;  // the lowest ground once more, which is what shadows fall on
 	uint16_t* wash;    // all that is under water once more, right after ground. Its corners have the colour of the water and how much of it
 	MeshCell cells[16]; // 2x2-tile cells in Morton order
+	MeshBoxes* boxes;
 	uint16_t groundEnds[16], washEnds[16]; // where each cell ends in those two
 } MeshChunk;
 
@@ -62,7 +75,7 @@ typedef struct {
 // Where each tile of each floor ends within a cell, in triangles from its start, so that floors above can be left out.
 // First the main part and then the ground decor, each by floor and then by tile: x and y odd are 2 and 1.
 #define MESH_CELL_PARTS (2 * SCENE_LEVELS * 4)
-typedef uint16_t MeshParts[16][MESH_CELL_PARTS];
+typedef uint16_t MeshParts[16][MESH_CELL_PARTS]; // a part's number fits a bit of 32
 
 typedef struct {
 	MeshChunk chunks[MESH_MAX_CHUNKS];

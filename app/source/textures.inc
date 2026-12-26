@@ -305,7 +305,7 @@ static void setTexture(int id) {
 		C3D_TexBind(0, (C3D_Tex*)&t->tex);
 		C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, 0);
 		if (t->info.moveU || t->info.moveV) { // whole pixels, as many as client cycles have gone by
-			u32 cycles = (u32)nowMs() / 20u, mask = t->info.size - 1u;
+			u32 cycles = ripplesHeld ? 0 : (u32)nowMs() / 20u, mask = t->info.size - 1u;
 			moveU = (float)(cycles * (u32)(s32)t->info.moveU & mask) / (float)t->info.size;
 			moveV = (float)(cycles * (u32)(s32)t->info.moveV & mask) / (float)t->info.size;
 		}

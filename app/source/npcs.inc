@@ -6,6 +6,7 @@
 #define NPC_POOL_SIZE (6656u * 1024)
 #define NPC_MODEL_REGION (2560u * 1024) // models get this much, poses the rest, so neither starves the other
 #define NPC_BLEND_REGION (384u * 1024)  // poses between two frames, made anew for every picture
+#define NPC_BLEND_BANK (NPC_BLEND_REGION / 2) // in one half, while the GPU still draws the last picture from the other
 // Poses fill one half at a time. When it is full the other half is reused, so the poses on screen stay valid.
 #define NPC_POSE_BANK ((NPC_POOL_SIZE - NPC_MODEL_REGION - NPC_BLEND_REGION) / 2)
 #define NPC_MODEL_MAX 160
@@ -61,6 +62,8 @@ static long fadedPoses = 0; // for the self-test
 // reads them after the frame ends. So a reset waits here until the GPU has finished and no draw is queued.
 static void movingUpdate(void);
 static void blendUpdate(void);
+static int blendBank = 0;
+static bool blendReady = false; // people are posed for the picture that is about to begin
 static bool npcPoseResetWanted = false, npcModelResetWanted = false;
 
 static const NpcDef* npcShown(int type) {
@@ -212,7 +215,6 @@ static void poseReach(const NpcModel* m, const int32_t* vx, const int32_t* vz, s
 
 static void writePose(const NpcModel* m, int32_t* vx, int32_t* vy, int32_t* vz, const u8* colours, u8* out) {
 	writeCorners(m, vx, vy, vz, colours, out);
-	GSPGPU_FlushDataCache(out, m->cornerCount * VERT_SIZE);
 }
 
 static bool copyToScratch(const NpcModel* m) {
@@ -252,12 +254,19 @@ static const u8* poseColours(const NpcModel* m, const AnimStep* motion, const An
 static void brightnessUpdate(void);
 static int brightnessShown;
 
+// Most pictures need none of the memory the GPU is using changed, and then people are posed while it works.
+static void poseAhead(void) {
+	blendReady = !npcModelResetWanted && !npcPoseResetWanted;
+	if (blendReady) blendUpdate();
+}
+
 static void applyPoolResets(void) {
 	brightnessUpdate();
 	if (npcModelResetWanted) compactModels();
 	if (npcPoseResetWanted) switchPoseBank();
 	npcModelResetWanted = npcPoseResetWanted = false;
-	blendUpdate();
+	if (!blendReady) blendUpdate();
+	blendReady = false;
 	movingUpdate();
 }
 
@@ -879,15 +888,15 @@ static const u8* blendPose(const NpcModel* m, const AnimStep* motion, const Anim
 	}
 	if (!m->bones && !m->cornerBone) return NULL;
 	size_t bytes = ((size_t)m->cornerCount * VERT_SIZE + 15) & ~(size_t)15;
-	if (blendUsed + bytes > NPC_BLEND_REGION) {
+	if (blendUsed + bytes > NPC_BLEND_BANK) {
 		blendsNoRoom++;
 		return NULL;
 	}
 	if (!copyToScratch(m)) return NULL;
-	u8* out = npcPool + NPC_MODEL_REGION + blendUsed;
+	u8* out = npcPool + NPC_MODEL_REGION + (size_t)blendBank * NPC_BLEND_BANK + blendUsed;
 	int32_t *vx = poseScratch, *vy = poseScratch + poseScratchSize, *vz = poseScratch + poseScratchSize * 2;
 	anim_apply_between(m->bones, vx, vy, vz, motion, action);
-	writeCorners(m, vx, vy, vz, poseColours(m, motion, action), out); // blendUpdate sends them all to memory at once
+	writeCorners(m, vx, vy, vz, poseColours(m, motion, action), out); // the end of the picture sends all of them to memory
 	blendUsed += bytes;
 	blendsMade++;
 	return out;
@@ -921,13 +930,14 @@ static void blendConsider(NetNpc* n, BlendChoice* nearest, int* count) {
 
 static void blendEffects(void);
 
-// Runs at the start of a picture, when the GPU has finished with the last one.
+// Runs before a picture, also while the GPU is still busy with the last one.
 static void blendUpdate(void) {
 	static BlendChoice nearest[BLEND_MAX];
 	if (!online || !npcPool) return;
 	u64 tick = svcGetSystemTick();
 	int count = 0;
 	blendUsed = 0;
+	blendBank ^= 1;
 	blendConsider(&net.self, nearest, &count);
 	for (int i = 0; i < net.npcCount; i++) blendConsider(&net.npcs[i], nearest, &count);
 	for (int i = 0; i < net.playerCount; i++) blendConsider(&net.players[i], nearest, &count);
@@ -958,7 +968,6 @@ static void blendUpdate(void) {
 		}
 	}
 	blendEffects();
-	if (blendUsed) GSPGPU_FlushDataCache(npcPool + NPC_MODEL_REGION, (u32)blendUsed);
 	if (ms > blendMsMax) blendMsMax = ms;
 }
 

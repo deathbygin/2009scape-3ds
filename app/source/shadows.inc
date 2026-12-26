@@ -47,7 +47,7 @@ static int uLoc_place, uLoc_haze, uLoc_wash;
 #define RIPPLES 16
 static C3D_Tex ripples[RIPPLES];
 static C3D_Tex nothingTexture; // stays in the second place when it is not used, which citro3d cannot empty: it reads from NULL
-static bool shadowsOff = false, waterOff = false, ripplesHeld = false, bottomOff = false; // for comparisons in the self-test
+static bool shadowsOff = false, waterOff = false, bottomOff = false; // for comparisons in the self-test
 
 static bool waterShown(void) {
 	return waterReady && !waterOff && prefs[PREF_WATER];
@@ -489,7 +489,7 @@ static void drawWater(void) {
 		drawRun.bound = false;
 		for (u32 r = 0; r < c->runCount; r++) {
 			const MeshRun* run = &c->runs[r];
-			if (run->texture < MESH_WATER || !(c->seen >> run->cell & 1)) continue;
+			if (run->texture < MESH_WATER || !(c->seen >> run->cell & 1) || (c->out[run->cell] >> run->part & 1)) continue;
 			if (run->texture != textureHere) {
 				drawRunEnd();
 				textureHere = run->texture;
@@ -611,7 +611,6 @@ static void drawDisc(const NetNpc* n, const NpcDef* d, int size, float limit) {
 	for (int k = 0; k < DISC_RINGS; k++)
 		for (int edge = k ? 0 : 1; edge < 2; edge++)
 			for (int i = 0; i < segments; i++) discVertex(&out, at[1 + (k - 1 + edge) * segments + i], colours[k]);
-	GSPGPU_FlushDataCache(start, (u32)(out - start));
 	discUsed += count;
 	C3D_BufInfo* buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);

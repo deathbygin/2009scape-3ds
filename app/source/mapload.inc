@@ -234,6 +234,7 @@ static void mapListChunks(void) {
 		c->indices = m->indices;
 		c->runs = m->runs;
 		c->runCount = m->runCount;
+		c->boxes = m->boxes;
 		float baseX = (m->sector % MESH_SECTOR_GRID) * 8.0f, baseZ = (m->sector / MESH_SECTOR_GRID) * 8.0f;
 		for (int n = 0; n < 16; n++) {
 			const MeshCell* w = &m->cells[n];
