@@ -4,6 +4,7 @@
 // Without a network, or with anything unexpected in the answer, the game just starts.
 
 #include <ctype.h>
+#include <mbedtls/ssl.h>
 #include "cacerts.h"
 
 #define UPD_API "https://api.github.com/repos/deathbygin/2009scape-3ds/releases/latest"
@@ -15,6 +16,8 @@
 #define UPD_MOST (16u * 1024 * 1024)
 #define UPD_PIECE (64u * 1024)
 #define UPD_CHECK_SECONDS 12L // the longest a start may be held up
+#define UPD_CLOCK_OFF (24 * 60 * 60) // seconds the console's clock may be wrong by
+#define UPD_TELL_MS 6000 // how long it says that the check failed, if nobody presses anything
 #define UPD_TAG 24
 #define UPD_PATH 256
 
@@ -172,6 +175,35 @@ static bool updAsk(const char* heading, const char* const* lines, const char* ye
 // checksums come from there. The files themselves are checked with those, so for them it does not matter, and prices are
 // only shown.
 enum { UPD_A_FILE, UPD_AN_ANSWER, UPD_PRICES };
+static int updError; // what curl said of the last one
+
+// Whether a moment comes after another one.
+static bool updAfter(const mbedtls_x509_time* a, const struct tm* b) {
+	const int A[6] = {a->year, a->mon, a->day, a->hour, a->min, a->sec};
+	const int B[6] = {b->tm_year + 1900, b->tm_mon + 1, b->tm_mday, b->tm_hour, b->tm_min, b->tm_sec};
+	for (int i = 0; i < 6; i++) if (A[i] != B[i]) return A[i] > B[i];
+	return false;
+}
+
+// The console's clock has the time of the place and does not know which place, so it can be most of a day away from the
+// time in a certificate, and one that was made an hour ago would not count yet. Only the dates get this room: who made
+// it, and for whom, is checked as always.
+static int updDates(void* unused, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
+	(void)unused;
+	(void)depth;
+	struct tm at;
+	time_t later = time(NULL) + UPD_CLOCK_OFF, earlier = later - 2 * UPD_CLOCK_OFF;
+	if ((*flags & MBEDTLS_X509_BADCERT_FUTURE) && gmtime_r(&later, &at) && !updAfter(&crt->valid_from, &at)) *flags &= ~MBEDTLS_X509_BADCERT_FUTURE;
+	if ((*flags & MBEDTLS_X509_BADCERT_EXPIRED) && gmtime_r(&earlier, &at) && updAfter(&crt->valid_to, &at)) *flags &= ~MBEDTLS_X509_BADCERT_EXPIRED;
+	return 0;
+}
+
+static CURLcode updSecure(CURL* curl, void* config, void* unused) {
+	(void)curl;
+	(void)unused;
+	mbedtls_ssl_conf_verify(config, updDates, NULL);
+	return CURLE_OK;
+}
 
 static int updPull(CURL* curl, CURLM* multi, const char* url, int answer) {
 	struct curl_blob roots = {(void*)CA_ROOTS, sizeof(CA_ROOTS), CURL_BLOB_NOCOPY};
@@ -179,6 +211,7 @@ static int updPull(CURL* curl, CURLM* multi, const char* url, int answer) {
 	curl_easy_setopt(curl, CURLOPT_URL, url);
 	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, answer == UPD_AN_ANSWER ? 1L : 0L);
 	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, answer == UPD_AN_ANSWER ? 2L : 0L);
+	if (answer == UPD_AN_ANSWER) curl_easy_setopt(curl, CURLOPT_SSL_CTX_FUNCTION, updSecure);
 	if (answer) {
 		curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &roots);
 		curl_easy_setopt(curl, CURLOPT_TIMEOUT, UPD_CHECK_SECONDS);
@@ -214,7 +247,7 @@ static int updPull(CURL* curl, CURLM* multi, const char* url, int answer) {
 	}
 	int left;
 	CURLMsg* message = curl_multi_info_read(multi, &left);
-	int result = message ? (int)message->data.result : -1;
+	int result = updError = message ? (int)message->data.result : -1;
 	if (rc != GET_STOPPED && result == CURLE_OK && (answer || getAt == getEnd)) rc = GET_DONE;
 	curl_multi_remove_handle(multi, curl);
 	updNote(answer ? "answer curl/bytes" : "file curl/bytes", result, (long)getAt);
@@ -411,6 +444,27 @@ static int updOffer(CURL* curl, CURLM* multi, const char* tag, const UpdFile* fi
 	return UPD_GO_ON;
 }
 
+// The game starts all the same, but nobody should think there is nothing newer.
+static void updTell(bool clock) {
+	static const char* const NO_ANSWER[] = {"GitHub could not be reached.", "The game will start as usual.", NULL};
+	static const char* const CLOCK[] = {"GitHub could not be trusted. Is the date", "right in System Settings?", "The game will start as usual.", NULL};
+	u8* fb = getPage("Could not check for updates", clock ? CLOCK : NO_ANSWER);
+	getButton(fb, (320 - GET_BUTTON_W) / 2, "Play", SKIN_YES);
+	getPresent(fb, true);
+	updNote("told/clock", 1, clock);
+	long since = nowMs();
+	while (nowMs() - since < UPD_TELL_MS) {
+		if (!aptMainLoop()) {
+			getLeaving = true;
+			return;
+		}
+		hidScanInput();
+		u32 down = hidKeysDown();
+		if ((down & (KEY_A | KEY_ZR | KEY_B | KEY_START)) || ((down & KEY_TOUCH) && getPressed((320 - GET_BUTTON_W) / 2))) return;
+		gspWaitForVBlank();
+	}
+}
+
 static void pricesFetch(CURL* curl, CURLM* multi); // in prices.inc
 
 static int updRun(void) {
@@ -423,7 +477,7 @@ static int updRun(void) {
 	char url[160], tag[UPD_TAG] = "";
 	snprintf(url, sizeof(url), "%s%s", updElsewhere() ? updTest : UPD_API, updElsewhere() ? "latest.json" : "");
 	char* answer = curl && multi ? malloc(UPD_ANSWER + 1) : NULL;
-	bool offer = false;
+	bool offer = false, failed = false, clock = false;
 	UpdFile file, icon;
 	char iconPath[UPD_PATH];
 	bool withIcon = false;
@@ -433,7 +487,10 @@ static int updRun(void) {
 		int rc = updPull(curl, multi, url, UPD_AN_ANSWER);
 		getMemory = NULL;
 		answer[rc == GET_DONE ? getAt : 0] = 0;
-		offer = updText(answer, "tag_name", tag, sizeof(tag)) && updNewer(tag, APP_VERSION) && !updHadIt(tag)
+		const bool read = updText(answer, "tag_name", tag, sizeof(tag)) != NULL;
+		failed = !read && rc != GET_STOPPED;
+		clock = updError == CURLE_PEER_FAILED_VERIFICATION;
+		offer = read && updNewer(tag, APP_VERSION) && !updHadIt(tag)
 			&& updFind(answer, updKind == UPD_CIA ? UPD_NAME ".cia" : UPD_NAME ".3dsx", &file) && file.size >= UPD_LEAST && file.size <= UPD_MOST;
 		if (offer && updKind == UPD_3DSX) {
 			snprintf(iconPath, sizeof(iconPath), "%.*s.smdh", (int)strlen(updPath) - 5, updPath);
@@ -442,6 +499,7 @@ static int updRun(void) {
 		free(answer);
 	}
 	updNote("offer/kind", offer, updKind);
+	if (failed && !getLeaving) updTell(clock);
 	if (offer) result = updOffer(curl, multi, tag, &file, withIcon ? &icon : NULL, iconPath);
 	if (result == UPD_GO_ON && curl && multi && !getLeaving) pricesFetch(curl, multi);
 	if (multi) curl_multi_cleanup(multi);
