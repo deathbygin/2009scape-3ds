@@ -1,0 +1,1 @@
+cd "$(dirname "$0")/.."; . vm/env.sh; mkdir -p out-vm/snap; $J/javac -nowarn -d out-vm/snap vm/java/Snap.java 2>&1 | grep -A2 "error"; printf 'Premain-Class: Snap\n' > out-vm/m.txt; $J/jar cfm out-vm/snap.jar out-vm/m.txt -C out-vm/snap .

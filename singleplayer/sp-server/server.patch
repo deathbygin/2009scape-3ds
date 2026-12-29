@@ -1,0 +1,4754 @@
+diff --git a/src/main/content/global/skill/hunter/HunterNPC.java b/src/main/content/global/skill/hunter/HunterNPC.java
+index 725cdb1..39d0085 100644
+--- a/src/main/content/global/skill/hunter/HunterNPC.java
++++ b/src/main/content/global/skill/hunter/HunterNPC.java
+@@ -125,7 +125,7 @@ public final class HunterNPC extends AbstractNPC {
+ 		super.tick();
+ 
+ 		if (this.getId() == NPCs.IMP_708 || this.getId() == NPCs.IMP_709 || this.getId() == NPCs.IMP_1531) {
+-			if (RandomFunction.roll(IMP_TELEPORT_CHANCE_ON_TICK)) {
++			if (!asleep && RandomFunction.roll(IMP_TELEPORT_CHANCE_ON_TICK)) {
+ 				getRandomLocAndTeleport();
+ 			}
+ 		}
+diff --git a/src/main/content/region/wilderness/handlers/revenants/RevenantController.kt b/src/main/content/region/wilderness/handlers/revenants/RevenantController.kt
+index cb78b7a..ccbe398 100644
+--- a/src/main/content/region/wilderness/handlers/revenants/RevenantController.kt
++++ b/src/main/content/region/wilderness/handlers/revenants/RevenantController.kt
+@@ -262,6 +262,7 @@ class RevenantController : TickListener, Commands {
+     }
+ 
+     override fun tick() {
++        if (!core.game.world.update.Near.wilderness()) return
+         taskTimeRemaining.replaceAll { _, t -> t - 1 }
+         currentTask.entries.forEach { entry ->
+             if (entry.value == RevenantTask.NONE) {
+@@ -399,7 +400,7 @@ class RevenantController : TickListener, Commands {
+                 if (routeIdx == -1) {
+                     GameWorld.Pulser.submit(object : Pulse() {
+                         override fun pulse(): Boolean {
+-                            if (revenantNPC.location.region.isActive) {
++                            if (core.game.world.map.RegionManager.forId(revenantNPC.location.regionId).isActive) {
+                                 Graphics.send(Graphics(86), revenantNPC.location)
+                             }
+                             return true
+diff --git a/src/main/content/region/wilderness/handlers/revenants/RevenantNPC.java b/src/main/content/region/wilderness/handlers/revenants/RevenantNPC.java
+index e8b213f..02393ac 100644
+--- a/src/main/content/region/wilderness/handlers/revenants/RevenantNPC.java
++++ b/src/main/content/region/wilderness/handlers/revenants/RevenantNPC.java
+@@ -138,6 +138,9 @@ public class RevenantNPC extends AbstractNPC {
+ 
+ 	@Override
+ 	public void tick() {
++		if (!core.game.world.update.Near.wilderness() && !core.game.world.update.Near.any(getLocation(), 128)) {
++			return; // nobody to find it
++		}
+ 		skills.pulse();
+ 		getWalkingQueue().update();
+ 		if (this.getLocation().getRegion().isActive()) {
+diff --git a/src/main/core/api/ContentAPI.kt b/src/main/core/api/ContentAPI.kt
+index 43feaec..b260003 100644
+--- a/src/main/core/api/ContentAPI.kt
++++ b/src/main/core/api/ContentAPI.kt
+@@ -548,7 +548,7 @@ fun poofClear(npc: NPC) {
+             when (counter++) {
+                 2 -> {
+                     npc.isInvisible = true;
+-                    if (npc.location.region.isActive) {
++                    if (core.game.world.map.RegionManager.forId(npc.location.regionId).isActive) {
+                         Graphics.send(Graphics(86), npc.location)
+                     }
+                 }
+@@ -1125,6 +1125,7 @@ fun getScenery(loc: Location): Scenery? {
+  */
+ fun findNPC(refLoc: Location, id: Int): NPC? {
+     return Repository.npcs.firstOrNull { it.id == id && it.location.withinDistance(refLoc) }
++        ?: core.game.system.config.NPCSpawner.find(id, refLoc)
+ }
+ 
+ /**
+diff --git a/src/main/core/api/utils/NPCDropTable.kt b/src/main/core/api/utils/NPCDropTable.kt
+index defe06e..90fad44 100644
+--- a/src/main/core/api/utils/NPCDropTable.kt
++++ b/src/main/core/api/utils/NPCDropTable.kt
+@@ -7,6 +7,41 @@ class NPCDropTable : WeightBasedTable() {
+     private val charmDrops = WeightBasedTable()
+     private val tertiaryDrops = WeightBasedTable()
+ 
++    fun save(out: java.io.DataOutputStream) {
++        for (list in arrayOf<List<WeightedItem>>(this, guaranteedItems, charmDrops, charmDrops.guaranteedItems, tertiaryDrops, tertiaryDrops.guaranteedItems)) {
++            out.writeByte(list.size)
++            for (it in list) {
++                out.writeShort(it.id)
++                val small = it.minAmt in 0..127 && it.maxAmt in 0..255
++                out.writeShort(if (small) it.minAmt shl 8 or it.maxAmt else -1)
++                if (!small) {
++                    out.writeInt(it.minAmt)
++                    out.writeInt(it.maxAmt)
++                }
++                out.writeDouble(it.weight)
++            }
++        }
++    }
++
++    fun load(data: java.nio.ByteBuffer) {
++        read(data, this, false)
++        read(data, this, true)
++        read(data, charmDrops, false)
++        read(data, charmDrops, true)
++        read(data, tertiaryDrops, false)
++        read(data, tertiaryDrops, true)
++    }
++
++    private fun read(data: java.nio.ByteBuffer, to: WeightBasedTable, guaranteed: Boolean) {
++        for (i in 0 until (data.get().toInt() and 0xFF)) {
++            val id = data.short.toInt() and 0xFFFF
++            val both = data.short.toInt()
++            val min = if (both >= 0) both shr 8 else data.int
++            val max = if (both >= 0) both and 0xFF else data.int
++            to.add(WeightedItem(id, min, max, data.double, guaranteed))
++        }
++    }
++
+     fun addToCharms(element: WeightedItem): Boolean {
+         return charmDrops.add(element)
+     }
+diff --git a/src/main/core/cache/CacheFileManager.java b/src/main/core/cache/CacheFileManager.java
+index 023803e..ec1b6c9 100644
+--- a/src/main/core/cache/CacheFileManager.java
++++ b/src/main/core/cache/CacheFileManager.java
+@@ -1,293 +1,107 @@
+ package core.cache;
+ 
+-import java.nio.ByteBuffer;
+-
+ import core.cache.misc.ContainersInformation;
+ import core.tools.StringUtils;
+ 
++import java.nio.ByteBuffer;
++
+ /**
+- * A cache file manager.
+- * @author Dragonkk
++ * Reads the files of one index of the cache. Only the archive read last is kept, if it has more than one file.
+  */
+ public final class CacheFileManager {
+-
+-	/**
+-	 * The cache file.
+-	 */
+-	private CacheFile cacheFile;
+-
+-	/**
+-	 * The containers information.
+-	 */
++	private final CacheFile cacheFile;
+ 	private ContainersInformation information;
++	private int lastArchive = -1;
++	private byte[][] lastFiles;
+ 
+-	/**
+-	 * Discard a files data.
+-	 */
+-	private boolean discardFilesData;
+-
+-	/**
+-	 * A array holding file data.
+-	 */
+-	private byte[][][] filesData;
+-
+-	/**
+-	 * Construct a new cache file manager.
+-	 * @param cacheFile The cache file.
+-	 * @param discardFilesData To discard a files data.
+-	 */
+ 	public CacheFileManager(CacheFile cacheFile, boolean discardFilesData) {
+ 		this.cacheFile = cacheFile;
+-		this.discardFilesData = discardFilesData;
+-		byte[] informContainerPackedData = Cache.getReferenceFile().getContainerData(cacheFile.getIndexFileId());
+-		if (informContainerPackedData == null) {
+-			return;
++		byte[] data = Cache.getReferenceFile().getContainerData(cacheFile.getIndexFileId());
++		if (data != null) {
++			information = new ContainersInformation(data);
+ 		}
+-		information = new ContainersInformation(informContainerPackedData);
+-		resetFilesData();
+ 	}
+ 
+-	/**
+-	 * Get the cache file.
+-	 * @return The cache file.
+-	 */
+ 	public CacheFile getCacheFile() {
+ 		return cacheFile;
+ 	}
+ 
+-	/**
+-	 * Get the containers size.
+-	 * @return The containers size.
+-	 */
+ 	public int getContainersSize() {
+-		return information.getContainers().length;
++		return information.size;
+ 	}
+ 
+-	/**
+-	 * Get the files size.
+-	 * @param containerId The container id.
+-	 * @return The files size.
+-	 */
+-	public int getFilesSize(int containerId) {
+-		if (!validContainer(containerId)) {
+-			return -1;
+-		}
+-		return information.getContainers()[containerId].getFiles().length;
++	public int getFilesSize(int archive) {
++		return archive < 0 || archive >= information.size ? -1 : information.fileCount(archive);
+ 	}
+ 
+-	/**
+-	 * Reset the file data.
+-	 */
+-	public void resetFilesData() {
+-		filesData = new byte[information.getContainers().length][][];
++	public int[] getFileIds(int archive) {
++		return archive < 0 || archive >= information.size ? null : information.files(archive);
+ 	}
+ 
+-	/**
+-	 * Check if a file is valid.
+-	 * @param containerId The container id.
+-	 * @param fileId The file id.
+-	 * @return If the file is valid {@code true}.
+-	 */
+-	public boolean validFile(int containerId, int fileId) {
+-		if (!validContainer(containerId)) {
+-			return false;
+-		}
+-		if (fileId < 0 || information.getContainers()[containerId] == null || information.getContainers()[containerId].getFiles().length <= fileId) {
+-			return false;
+-		}
+-		return true;
+-
++	public int getArchiveId(String name) {
++		return name == null ? -1 : information.find(StringUtils.getNameHash(name));
+ 	}
+ 
+-	/**
+-	 * If a container is valid.
+-	 * @param containerId The container id.
+-	 * @return If the container is valid {@code true}.
+-	 */
+-	public boolean validContainer(int containerId) {
+-		if (containerId < 0 || information.getContainers().length <= containerId) {
+-			return false;
+-		}
+-		return true;
++	public byte[] getFileData(int archive, int file) {
++		return getFileData(archive, file, null);
+ 	}
+ 
+-	/**
+-	 * Get the file ids.
+-	 * @param containerId The container id.
+-	 * @return The file ids.
+-	 */
+-	public int[] getFileIds(int containerId) {
+-		if (!validContainer(containerId)) {
++	public synchronized byte[] getFileData(int archive, int file, int[] keys) {
++		int count = information.fileCount(archive);
++		if (file < 0 || file >= count) {
+ 			return null;
+ 		}
+-		return information.getContainers()[containerId].getFilesIndexes();
+-	}
+-
+-	/**
+-	 * Get the archive id.
+-	 * @param name The archive name.
+-	 * @return The archive id.
+-	 */
+-	public int getArchiveId(String name) {
+-		if (name == null) {
+-			return -1;
+-		}
+-		int hash = StringUtils.getNameHash(name);
+-		for (int containerIndex = 0; containerIndex < information.getContainersIndexes().length; containerIndex++) {
+-			if (information.getContainers()[information.getContainersIndexes()[containerIndex]].getNameHash() == hash) {
+-				return information.getContainersIndexes()[containerIndex];
+-			}
++		if (archive == lastArchive) {
++			return lastFiles[file];
+ 		}
+-		return -1;
+-	}
+-
+-	/**
+-	 * Get the file data.
+-	 * @param containerId The container id.
+-	 * @param fileId The file id.
+-	 * @return The get file data.
+-	 */
+-	public byte[] getFileData(int containerId, int fileId) {
+-		return getFileData(containerId, fileId, null);
+-	}
+-
+-	/**
+-	 * Load the file data.
+-	 * @param archiveId The container id.
+-	 * @param keys The container keys.
+-	 * @return If the file data is loaded {@code true}.
+-	 */
+-	public boolean loadFilesData(int archiveId, int[] keys) {
+-		byte[] data = cacheFile.getContainerUnpackedData(archiveId, keys);
++		byte[] data = cacheFile.getContainerUnpackedData(archive, keys);
+ 		if (data == null) {
+-			return false;
++			return null;
+ 		}
+-		if (filesData[archiveId] == null) {
+-			if (information.getContainers()[archiveId] == null) {
+-				return false; // container inform doesnt exist anymore
+-			}
+-			filesData[archiveId] = new byte[information.getContainers()[archiveId].getFiles().length][];
++		int[] ids = information.files(archive);
++		if (ids.length == 1) {
++			return file == ids[0] ? data : null;
+ 		}
+-		if (information.getContainers()[archiveId].getFilesIndexes().length == 1) {
+-			int fileId = information.getContainers()[archiveId].getFilesIndexes()[0];
+-			filesData[archiveId][fileId] = data;
+-		} else {
+-			int readPosition = data.length;
+-			int amtOfLoops = data[--readPosition] & 0xff;
+-			readPosition -= amtOfLoops * (information.getContainers()[archiveId].getFilesIndexes().length * 4);
+-			ByteBuffer buffer = ByteBuffer.wrap(data);
+-			int filesSize[] = new int[information.getContainers()[archiveId].getFilesIndexes().length];
+-			buffer.position(readPosition);
+-			for (int loop = 0; loop < amtOfLoops; loop++) {
+-				int offset = 0;
+-				for (int fileIndex = 0; fileIndex < information.getContainers()[archiveId].getFilesIndexes().length; fileIndex++) {
+-					filesSize[fileIndex] += offset += buffer.getInt();
+-				}
++		lastFiles = split(data, ids, count);
++		lastArchive = archive;
++		return lastFiles[file];
++	}
++
++	private static byte[][] split(byte[] data, int[] ids, int count) {
++		int loops = data[data.length - 1] & 0xff, start = data.length - 1 - loops * ids.length * 4;
++		ByteBuffer sizes = ByteBuffer.wrap(data);
++		int[] size = new int[ids.length];
++		sizes.position(start);
++		for (int loop = 0; loop < loops; loop++) {
++			for (int i = 0, n = 0; i < ids.length; i++) {
++				size[i] += n += sizes.getInt();
+ 			}
+-			byte[][] filesBufferData = new byte[information.getContainers()[archiveId].getFilesIndexes().length][];
+-			for (int fileIndex = 0; fileIndex < information.getContainers()[archiveId].getFilesIndexes().length; fileIndex++) {
+-				filesBufferData[fileIndex] = new byte[filesSize[fileIndex]];
+-				filesSize[fileIndex] = 0;
+-			}
+-			buffer.position(readPosition);
+-			int sourceOffset = 0;
+-			for (int loop = 0; loop < amtOfLoops; loop++) {
+-				int dataRead = 0;
+-				for (int fileIndex = 0; fileIndex < information.getContainers()[archiveId].getFilesIndexes().length; fileIndex++) {
+-					dataRead += buffer.getInt();
+-					System.arraycopy(data, sourceOffset, filesBufferData[fileIndex], filesSize[fileIndex], dataRead);
+-					sourceOffset += dataRead;
+-					filesSize[fileIndex] += dataRead;
+-				}
+-			}
+-			for (int fileIndex = 0; fileIndex < information.getContainers()[archiveId].getFilesIndexes().length; fileIndex++) {
+-				filesData[archiveId][information.getContainers()[archiveId].getFilesIndexes()[fileIndex]] = filesBufferData[fileIndex];
+-			}
+-		}
+-		return true;
+-
+-	}
+-
+-	/**
+-	 * Get the file data.
+-	 * @param containerId The container id.
+-	 * @param fileId The file id.
+-	 * @param xteaKeys The container keys.
+-	 * @return The file data.
+-	 */
+-	public byte[] getFileData(int containerId, int fileId, int[] xteaKeys) {
+-		if (!validFile(containerId, fileId)) {
+-			return null;
+ 		}
+-		if (filesData[containerId] == null || filesData[containerId][fileId] == null) {
+-			if (!loadFilesData(containerId, xteaKeys)) {
+-				return null;
+-			}
++		byte[][] files = new byte[count][];
++		for (int i = 0; i < ids.length; i++) {
++			files[ids[i]] = new byte[size[i]];
++			size[i] = 0;
+ 		}
+-		byte[] data = filesData[containerId][fileId];
+-		if (discardFilesData) {
+-			if (filesData[containerId].length == 1) {
+-				filesData[containerId] = null;
+-			} else {
+-				filesData[containerId][fileId] = null;
++		sizes.position(start);
++		int from = 0;
++		for (int loop = 0; loop < loops; loop++) {
++			for (int i = 0, n = 0; i < ids.length; i++) {
++				n += sizes.getInt();
++				System.arraycopy(data, from, files[ids[i]], size[i], n);
++				from += n;
++				size[i] += n;
+ 			}
+ 		}
+-		return data;
+-	}
+-
+-	/**
+-	 * Get the containers information.
+-	 * @return The containers information.
+-	 */
+-	public ContainersInformation getInformation() {
+-		return information;
+-	}
+-
+-	/**
+-	 * Gets the discardFilesData.
+-	 * @return the discardFilesData.
+-	 */
+-	public boolean isDiscardFilesData() {
+-		return discardFilesData;
+-	}
+-
+-	/**
+-	 * Sets the discardFilesData.
+-	 * @param discardFilesData the discardFilesData to set
+-	 */
+-	public void setDiscardFilesData(boolean discardFilesData) {
+-		this.discardFilesData = discardFilesData;
+-	}
+-
+-	/**
+-	 * Gets the filesData.
+-	 * @return the filesData.
+-	 */
+-	public byte[][][] getFilesData() {
+-		return filesData;
+-	}
+-
+-	/**
+-	 * Sets the filesData.
+-	 * @param filesData the filesData to set
+-	 */
+-	public void setFilesData(byte[][][] filesData) {
+-		this.filesData = filesData;
++		return files;
+ 	}
+ 
+-	/**
+-	 * Sets the cacheFile.
+-	 * @param cacheFile the cacheFile to set
+-	 */
+-	public void setCacheFile(CacheFile cacheFile) {
+-		this.cacheFile = cacheFile;
++	/** Lets go of the archive read last. */
++	public synchronized void forget() {
++		lastArchive = -1;
++		lastFiles = null;
+ 	}
+ 
+-	/**
+-	 * Sets the information.
+-	 * @param information the information to set
+-	 */
+-	public void setInformation(ContainersInformation information) {
+-		this.information = information;
++	public ContainersInformation getInformation() {
++		return information;
+ 	}
+ }
+diff --git a/src/main/core/cache/def/DefinitionStore.java b/src/main/core/cache/def/DefinitionStore.java
+new file mode 100644
+index 0000000..a2cb993
+--- /dev/null
++++ b/src/main/core/cache/def/DefinitionStore.java
+@@ -0,0 +1,314 @@
++package core.cache.def;
++
++import core.game.node.entity.combat.CombatStyle;
++import core.game.node.entity.impl.Animator;
++import core.game.world.update.flag.context.Animation;
++
++import java.io.ByteArrayOutputStream;
++import java.io.DataOutputStream;
++import java.io.IOException;
++import java.lang.reflect.Array;
++import java.lang.reflect.Field;
++import java.lang.reflect.Modifier;
++import java.nio.ByteBuffer;
++import java.nio.charset.StandardCharsets;
++import java.util.*;
++
++/**
++ * Definitions by id. While the server starts it is a plain list. Then {@link #seal} turns each into the bytes it was read from
++ * and what the configuration files added, and from there on one is made when it is asked for, and only the last few are kept.
++ */
++public abstract class DefinitionStore<T extends Definition<?>> extends AbstractMap<Integer, T> {
++	private Object[] all = new Object[1024];
++	private int count;
++
++	private byte[] data; // null until sealed
++	private int[] at;    // where each one starts, or -1
++	private Object[] recent;
++	private final HashMap<Integer, T> pinned = new HashMap<>();        // the ones that cannot be made from their bytes
++	private final HashMap<Integer, Object[]> code = new HashMap<>();   // keys and values that are not plain data
++	private static final ArrayList<String> KEYS = new ArrayList<>();   // of the values in the bytes
++
++	/** The bytes a definition is read from, or null. */
++	protected abstract byte[] raw(int id);
++
++	/** Reads one. It must not touch the others, once this is sealed. */
++	protected abstract T read(int id, ByteBuffer raw);
++
++	/** Writes what was changed after reading, that is not in the handlers. */
++	protected void saveMore(T was, T is, DataOutputStream out) throws IOException {}
++
++	protected void loadMore(T def, ByteBuffer in) {}
++
++	/** Fields that are worked out again when needed. */
++	protected Set<String> skipped() {
++		return Collections.emptySet();
++	}
++
++	public boolean isSealed() {
++		return data != null;
++	}
++
++	@SuppressWarnings("unchecked")
++	public T find(int id) {
++		if (id < 0) return pinned.get(id);
++		if (data == null) return id < all.length ? (T) all[id] : null;
++		if (id >= at.length) return pinned.get(id);
++		int slot = id & recent.length - 1;
++		T def = (T) recent[slot];
++		if (def != null && def.getId() == id) return def;
++		if (at[id] < 0) return pinned.get(id);
++		return (T) (recent[slot] = make(id));
++	}
++
++	@Override
++	public T get(Object key) {
++		return find((Integer) key);
++	}
++
++	@Override
++	@SuppressWarnings("unchecked")
++	public T put(Integer id, T def) {
++		if (id < 0 || data != null) return pinned.put(id, def);
++		if (id >= all.length) all = Arrays.copyOf(all, Math.max(id + 1, all.length * 2));
++		T old = (T) all[id];
++		if (old == null) count++;
++		all[id] = def;
++		return old;
++	}
++
++	@Override
++	public boolean containsKey(Object key) {
++		return find((Integer) key) != null;
++	}
++
++	@Override
++	public int size() {
++		return count + (data == null ? pinned.size() : 0);
++	}
++
++	@Override
++	public Set<Entry<Integer, T>> entrySet() {
++		return new AbstractSet<Entry<Integer, T>>() {
++			@Override
++			public Iterator<Entry<Integer, T>> iterator() {
++				return new Iterator<Entry<Integer, T>>() {
++					private int next = 0;
++
++					@Override
++					public boolean hasNext() {
++						int end = data == null ? all.length : at.length;
++						while (next < end && find(next) == null) next++;
++						return next < end;
++					}
++
++					@Override
++					public Entry<Integer, T> next() {
++						if (!hasNext()) throw new NoSuchElementException();
++						return new SimpleEntry<>(next, find(next++));
++					}
++				};
++			}
++
++			@Override
++			public int size() {
++				return DefinitionStore.this.size();
++			}
++		};
++	}
++
++	private T make(int id) {
++		ByteBuffer in = ByteBuffer.wrap(data);
++		in.position(at[id]);
++		int length = in.getShort() & 0xFFFF;
++		T def = read(id, length == 0xFFFF ? null : in.slice());
++		if (length != 0xFFFF) in.position(at[id] + 2 + length);
++		for (int n = in.get() & 0xFF; n > 0; n--) {
++			String key = KEYS.get(in.get() & 0xFF);
++			Object value = readValue(in);
++			def.getHandlers().put(key, value);
++		}
++		loadMore(def, in);
++		Object[] more = code.get(id);
++		if (more != null) for (int i = 0; i < more.length; i += 2) def.getHandlers().put((String) more[i], more[i + 1]);
++		return def;
++	}
++
++	/** Packs everything. keep is how many are kept made, a power of two. Says what could not be packed. */
++	@SuppressWarnings("unchecked")
++	public String seal(int keep) throws Exception {
++		int end = all.length;
++		while (end > 0 && all[end - 1] == null) end--;
++		Object[] was = all;
++		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++		DataOutputStream out = new DataOutputStream(bytes);
++		int[] places = new int[end];
++		sealing = true;
++		for (int id = 0; id < end; id++) {
++			T is = (T) was[id];
++			places[id] = -1;
++			if (is == null) continue;
++			places[id] = bytes.size();
++			byte[] raw = raw(id);
++			out.writeShort(raw == null ? 0xFFFF : raw.length);
++			if (raw != null) out.write(raw);
++			T base = read(id, raw == null ? null : ByteBuffer.wrap(raw));
++			ArrayList<Object> more = new ArrayList<>();
++			ByteArrayOutputStream values = new ByteArrayOutputStream();
++			DataOutputStream v = new DataOutputStream(values);
++			int n = 0;
++			for (Entry<String, Object> e : is.getHandlers().entrySet()) {
++				if (e.getValue().equals(base.getHandlers().get(e.getKey()))) continue;
++				int size = values.size();
++				int key = KEYS.indexOf(e.getKey());
++				if (key < 0 && !e.getKey().startsWith("option:") && KEYS.size() < 255) {
++					key = KEYS.size();
++					KEYS.add(e.getKey());
++				}
++				if (key >= 0) v.writeByte(key);
++				if (key >= 0 && writeValue(v, e.getValue())) n++;
++				else {
++					byte[] before = Arrays.copyOf(values.toByteArray(), size);
++					values.reset();
++					values.write(before);
++					more.add(e.getKey().intern());
++					more.add(e.getValue());
++				}
++			}
++			out.writeByte(n);
++			out.write(values.toByteArray());
++			if (!more.isEmpty()) code.put(id, more.toArray());
++			saveMore(base, is, out);
++		}
++		data = bytes.toByteArray();
++		at = places;
++		recent = new Object[keep];
++		all = null;
++		// make each one again, and keep the original of any that comes out different
++		TreeMap<String, Integer> why = new TreeMap<>();
++		int kept = 0;
++		for (int id = 0; id < end; id++) {
++			if (was[id] == null) continue;
++			String field = difference((T) was[id], make(id));
++			if (field == null) continue;
++			why.merge(field, 1, Integer::sum);
++			pinned.put(id, (T) was[id]);
++			at[id] = -1;
++			kept++;
++		}
++		sealing = false;
++		return count + " in " + data.length / 1024 + " KB, " + kept + " kept whole " + why + ", " + code.size() + " with code";
++	}
++
++	protected boolean sealing;
++
++	private String difference(T a, T b) throws Exception {
++		if (!a.getName().equals(b.getName())) return "name";
++		for (Class<?> c = a.getClass(); c != Object.class; c = c.getSuperclass()) {
++			for (Field f : c.getDeclaredFields()) {
++				if (Modifier.isStatic(f.getModifiers()) || f.getName().equals("examine") || f.getName().equals("handlers") || skipped().contains(f.getName())) continue;
++				f.setAccessible(true);
++				if (!same(f.get(a), f.get(b))) return f.getName();
++			}
++		}
++		Map<String, Object> p = a.getHandlers(), q = b.getHandlers();
++		if (!p.keySet().equals(q.keySet())) return "keys";
++		for (String key : p.keySet()) if (!same(p.get(key), q.get(key))) return "value " + key;
++		return a.getExamine() == null || a.getExamine().equals(b.getExamine()) ? null : "examine";
++	}
++
++	private static boolean same(Object a, Object b) {
++		if (a == b) return true;
++		if (a == null || b == null || a.getClass() != b.getClass()) return false;
++		if (a.getClass().isArray()) {
++			int n = Array.getLength(a);
++			if (n != Array.getLength(b)) return false;
++			for (int i = 0; i < n; i++) if (!same(Array.get(a, i), Array.get(b, i))) return false;
++			return true;
++		}
++		if (a instanceof Animation) return ((Animation) a).getId() == ((Animation) b).getId() && ((Animation) a).getPriority() == ((Animation) b).getPriority() && ((Animation) a).getDelay() == ((Animation) b).getDelay();
++		return a.equals(b);
++	}
++
++	private static boolean isPlain(Object a) {
++		return a.getClass() == Animation.class && ((Animation) a).getPriority() == Animator.Priority.HIGH && ((Animation) a).getDelay() == 0 && ((Animation) a).getObject() == null;
++	}
++
++	private static boolean writeValue(DataOutputStream out, Object v) throws IOException {
++		if (v instanceof Boolean) out.writeByte((Boolean) v ? 1 : 0);
++		else if (v instanceof Integer) {
++			int i = (Integer) v;
++			if (i == (byte) i) { out.writeByte(2); out.writeByte(i); }
++			else if (i == (short) i) { out.writeByte(3); out.writeShort(i); }
++			else { out.writeByte(4); out.writeInt(i); }
++		} else if (v instanceof Double) {
++			double d = (Double) v;
++			if ((float) d == d) { out.writeByte(5); out.writeFloat((float) d); }
++			else { out.writeByte(6); out.writeDouble(d); }
++		} else if (v instanceof String) {
++			byte[] b = ((String) v).getBytes(StandardCharsets.UTF_8);
++			out.writeByte(7);
++			out.writeShort(b.length);
++			out.write(b);
++		} else if (v instanceof int[]) {
++			int[] a = (int[]) v;
++			for (int i : a) if (i != (short) i) return false;
++			out.writeByte(8);
++			out.writeByte(a.length);
++			for (int i : a) out.writeShort(i);
++		} else if (v instanceof CombatStyle) {
++			out.writeByte(9);
++			out.writeByte(((CombatStyle) v).ordinal());
++		} else if (isPlain(v)) {
++			out.writeByte(10);
++			out.writeInt(((Animation) v).getId());
++		} else if (v.getClass() == Animation[].class) {
++			for (Animation a : (Animation[]) v) if (!isPlain(a)) return false;
++			out.writeByte(11);
++			out.writeByte(((Animation[]) v).length);
++			for (Animation a : (Animation[]) v) out.writeInt(a.getId());
++		} else if (v.getClass() == HashMap.class) {
++			Map<?, ?> m = (Map<?, ?>) v;
++			for (Entry<?, ?> e : m.entrySet()) if (!(e.getKey() instanceof Integer) || !(e.getValue() instanceof Integer)) return false;
++			out.writeByte(12);
++			out.writeByte(m.size());
++			for (Entry<?, ?> e : m.entrySet()) { out.writeShort((Integer) e.getKey()); out.writeShort((Integer) e.getValue()); }
++		} else return false;
++		return true;
++	}
++
++	private static Object readValue(ByteBuffer in) {
++		switch (in.get()) {
++			case 0: return false;
++			case 1: return true;
++			case 2: return (int) in.get();
++			case 3: return (int) in.getShort();
++			case 4: return in.getInt();
++			case 5: return (double) in.getFloat();
++			case 6: return in.getDouble();
++			case 7: {
++				byte[] b = new byte[in.getShort() & 0xFFFF];
++				in.get(b);
++				return new String(b, StandardCharsets.UTF_8);
++			}
++			case 8: {
++				int[] a = new int[in.get() & 0xFF];
++				for (int i = 0; i < a.length; i++) a[i] = in.getShort();
++				return a;
++			}
++			case 9: return CombatStyle.values()[in.get()];
++			case 10: return new Animation(in.getInt(), Animator.Priority.HIGH);
++			case 11: {
++				Animation[] a = new Animation[in.get() & 0xFF];
++				for (int i = 0; i < a.length; i++) a[i] = new Animation(in.getInt(), Animator.Priority.HIGH);
++				return a;
++			}
++			case 12: {
++				HashMap<Integer, Integer> m = new HashMap<>();
++				for (int n = in.get() & 0xFF; n > 0; n--) m.put((int) in.getShort(), (int) in.getShort());
++				return m;
++			}
++			default: throw new IllegalStateException();
++		}
++	}
++}
+diff --git a/src/main/core/cache/def/impl/ItemDefinition.java b/src/main/core/cache/def/impl/ItemDefinition.java
+index b7c17e5..640bc62 100644
+--- a/src/main/core/cache/def/impl/ItemDefinition.java
++++ b/src/main/core/cache/def/impl/ItemDefinition.java
+@@ -34,7 +34,47 @@ public class ItemDefinition extends Definition<Item> {
+ 	/**
+ 	 * The item definitions mapping.
+ 	 */
+-	private static final Map<Integer, ItemDefinition> DEFINITIONS = new HashMap<>();
++	private static final core.cache.def.DefinitionStore<ItemDefinition> DEFINITIONS = new core.cache.def.DefinitionStore<ItemDefinition>() {
++		@Override
++		protected byte[] raw(int id) {
++			return Cache.getIndexes()[19].getFileData(id >>> 8, id & 0xFF);
++		}
++
++		@Override
++		protected ItemDefinition read(int id, ByteBuffer raw) {
++			if (raw == null) {
++				ItemDefinition def = new ItemDefinition();
++				def.id = id;
++				return def;
++			}
++			ItemDefinition def = parseDefinition(id, raw);
++			if (id == 14958) def.setStackable(true);
++			def.applyTemplates();
++			def.equipId = EQUIP_IDS[id];
++			return def;
++		}
++	};
++
++	private static short[] EQUIP_IDS;
++
++	public static String seal() throws Exception {
++		EQUIP_IDS = new short[DEFINITIONS.size()];
++		for (int i = 0; i < EQUIP_IDS.length; i++) EQUIP_IDS[i] = (short) forId(i).equipId;
++		return DEFINITIONS.seal(512);
++	}
++
++	private void applyTemplates() {
++		if (noteTemplateId != -1) {
++			transferNoteDefinition(forId(noteId), forId(noteTemplateId));
++		}
++		if (lendTemplateId != -1) {
++			transferLendDefinition(forId(lendId), forId(lendTemplateId));
++		}
++		if (recolourTemplateId != -1) {
++			transferRecolourDefinition(forId(recolourId), forId(recolourTemplateId));
++		}
++	}
++
+ 
+ 	/**
+ 	 * The default option handlers.
+@@ -261,7 +301,9 @@ public class ItemDefinition extends Definition<Item> {
+ 		for (int itemId = 0; itemId < Cache.getItemDefinitionsSize(); itemId++) {
+ 			byte[] data = Cache.getIndexes()[19].getFileData(itemId >>> 8, itemId & 0xFF);
+ 			if (data == null) {
+-				ItemDefinition.getDefinitions().put(itemId, new ItemDefinition());
++				ItemDefinition none = new ItemDefinition();
++				none.id = itemId;
++				ItemDefinition.getDefinitions().put(itemId, none);
+ 				continue;
+ 			}
+ 			ItemDefinition def = ItemDefinition.parseDefinition(itemId, ByteBuffer.wrap(data));
+@@ -283,7 +325,7 @@ public class ItemDefinition extends Definition<Item> {
+ 	 * @return The item definition.
+ 	 */
+ 	public static ItemDefinition forId(int itemId) {
+-		ItemDefinition def = DEFINITIONS.get(itemId);
++		ItemDefinition def = DEFINITIONS.find(itemId);
+ 		if (def != null) {
+ 			return def;
+ 		}
+@@ -459,15 +501,7 @@ public class ItemDefinition extends Definition<Item> {
+ 		int equipId = 0;
+ 		for (int i = 0; i < Cache.getItemDefinitionsSize(); i++) {
+ 			ItemDefinition def = forId(i);
+-			if (def.noteTemplateId != -1) {
+-				def.transferNoteDefinition(forId(def.noteId), forId(def.noteTemplateId));
+-			}
+-			if (def.lendTemplateId != -1) {
+-				def.transferLendDefinition(forId(def.lendId), forId(def.lendTemplateId));
+-			}
+-			if (def.recolourTemplateId != -1) {
+-				def.transferRecolourDefinition(forId(def.recolourId), forId(def.recolourTemplateId));
+-			}
++			def.applyTemplates();
+ 			if (def != null && (def.maleWornModelId1 >= 0 || def.maleWornModelId2 >= 0)) {
+ 				def.equipId = equipId++;
+ 			}
+diff --git a/src/main/core/cache/def/impl/NPCDefinition.java b/src/main/core/cache/def/impl/NPCDefinition.java
+index dbf3bdf..e80dedc 100644
+--- a/src/main/core/cache/def/impl/NPCDefinition.java
++++ b/src/main/core/cache/def/impl/NPCDefinition.java
+@@ -32,7 +32,43 @@ public final class NPCDefinition extends Definition<NPC> {
+ 	/**
+ 	 * The definitions.
+ 	 */
+-	private static final Map<Integer, NPCDefinition> DEFINITIONS = new HashMap<>();
++	private static final core.cache.def.DefinitionStore<NPCDefinition> DEFINITIONS = new core.cache.def.DefinitionStore<NPCDefinition>() {
++		@Override
++		protected byte[] raw(int id) {
++			return Cache.getIndexes()[18].getFileData(id >>> 7, id & 0x7f);
++		}
++
++		@Override
++		protected NPCDefinition read(int id, ByteBuffer raw) {
++			NPCDefinition def = new NPCDefinition(id);
++			if (raw != null) def.parse(raw);
++			return def;
++		}
++
++		@Override
++		protected void saveMore(NPCDefinition was, NPCDefinition is, java.io.DataOutputStream out) throws java.io.IOException {
++			out.writeByte(was.combatDistance != is.combatDistance ? 1 : 0);
++			if (was.combatDistance != is.combatDistance) out.writeInt(is.combatDistance);
++			is.dropTables.table.save(out);
++		}
++
++		@Override
++		protected void loadMore(NPCDefinition def, ByteBuffer in) {
++			if (in.get() != 0) def.combatDistance = in.getInt();
++			def.dropTables.table.load(in);
++		}
++
++		@Override
++		protected java.util.Set<String> skipped() {
++			return new java.util.HashSet<>(java.util.Arrays.asList("dropTables", "combatGraphics"));
++		}
++	};
++
++	public static String seal() throws Exception {
++		for (int id = 0; id < Cache.getNPCDefinitionsSize(); id++) forId(id);
++		return DEFINITIONS.seal(256);
++	}
++
+ 
+ 	/**
+ 	 * The default option handlers.
+@@ -198,7 +234,7 @@ public final class NPCDefinition extends Definition<NPC> {
+ 	 * @return The NPC definition object.
+ 	 */
+ 	public static NPCDefinition forId(int id) {
+-		NPCDefinition def = DEFINITIONS.get(id);
++		NPCDefinition def = DEFINITIONS.find(id);
+ 		if (def == null) {
+ 			def = new NPCDefinition(id);
+ 			byte[] data = Cache.getIndexes()[18].getFileData(id >>> 7, id & 0x7f);
+diff --git a/src/main/core/cache/def/impl/SceneryDefinition.java b/src/main/core/cache/def/impl/SceneryDefinition.java
+index 6172d78..dda3a06 100644
+--- a/src/main/core/cache/def/impl/SceneryDefinition.java
++++ b/src/main/core/cache/def/impl/SceneryDefinition.java
+@@ -25,7 +25,40 @@ public class SceneryDefinition extends Definition<Scenery> {
+ 	/**
+ 	 * The item definitions mapping.
+ 	 */
+-	private static final Map<Integer, SceneryDefinition> DEFINITIONS = new HashMap<Integer, SceneryDefinition>();
++	private static final core.cache.def.DefinitionStore<SceneryDefinition> DEFINITIONS = new core.cache.def.DefinitionStore<SceneryDefinition>() {
++		@Override
++		protected byte[] raw(int id) {
++			return Cache.getIndexes()[16].getFileData(getContainerId(id), id & 0xff);
++		}
++
++		@Override
++		protected SceneryDefinition read(int id, ByteBuffer raw) {
++			if (raw != null) return parseDefinition(id, raw);
++			SceneryDefinition def = new SceneryDefinition();
++			def.id = id;
++			return def;
++		}
++
++		@Override
++		protected void saveMore(SceneryDefinition was, SceneryDefinition is, java.io.DataOutputStream out) throws java.io.IOException {
++			out.writeByte((was.configFileId != is.configFileId ? 1 : 0) | (was.animationId != is.animationId ? 2 : 0) | (is.id == 0 ? 4 : 0));
++			if (was.configFileId != is.configFileId) out.writeInt(is.configFileId);
++			if (was.animationId != is.animationId) out.writeInt(is.animationId);
++		}
++
++		@Override
++		protected void loadMore(SceneryDefinition def, ByteBuffer in) {
++			int more = in.get();
++			if ((more & 1) != 0) def.configFileId = in.getInt();
++			if ((more & 2) != 0) def.animationId = in.getInt();
++		}
++	};
++
++	public static String seal() throws Exception {
++		configured = true;
++		return DEFINITIONS.seal(512);
++	}
++
+ 
+ 	/**
+ 	 * The default option handlers.
+@@ -575,7 +608,9 @@ public class SceneryDefinition extends Definition<Scenery> {
+ 		for (int objectId = 0; objectId < Cache.getObjectDefinitionsSize(); objectId++) {
+ 			byte[] data = Cache.getIndexes()[16].getFileData(getContainerId(objectId), objectId & 0xff);
+ 			if (data == null) {
+-				SceneryDefinition.getDefinitions().put(objectId, new SceneryDefinition());
++				SceneryDefinition none = new SceneryDefinition();
++				none.id = objectId;
++				SceneryDefinition.getDefinitions().put(objectId, none);
+ 				//SystemLogger.logErr("Could not load object definitions for id " + objectId + " - no data!");
+ 				continue;
+ 			}
+@@ -594,8 +629,11 @@ public class SceneryDefinition extends Definition<Scenery> {
+ 	 * @param objectId The object's id.
+ 	 * @return The object definition.
+ 	 */
++	/** Set once all are read, after which reading one again leaves the others alone. */
++	private static boolean configured;
++
+ 	public static SceneryDefinition forId(int objectId) {
+-		SceneryDefinition def = DEFINITIONS.get(objectId);
++		SceneryDefinition def = DEFINITIONS.find(objectId);
+ 		if (def != null) {
+ 			return def;
+ 		}
+@@ -833,7 +871,7 @@ public class SceneryDefinition extends Definition<Scenery> {
+ 				}
+ 			}
+ 		}
+-		if(childrenIds != null) {
++		if(childrenIds != null && !DEFINITIONS.isSealed() && !configured) {
+ 			for (int i = 0; i < childrenIds.length; ++i) {
+ 				SceneryDefinition def = forId(childrenIds[i]);
+ 				def.configFileId = configFileId;
+diff --git a/src/main/core/cache/misc/ContainersInformation.kt b/src/main/core/cache/misc/ContainersInformation.kt
+index 831eb95..439f328 100644
+--- a/src/main/core/cache/misc/ContainersInformation.kt
++++ b/src/main/core/cache/misc/ContainersInformation.kt
+@@ -8,111 +8,68 @@ import java.util.zip.CRC32
+ 
+ class ContainersInformation(informationContainerPackedData: ByteArray) {
+     @JvmField
+-	val informationContainer: Container
+-    private var protocol = 0
++    val informationContainer = Container()
+     var revision = 0
+-    var containersIndexes: IntArray = intArrayOf()
+-    var containers: Array<FilesContainer?> = arrayOf()
+-    private var filesNamed = false // If files has to be named
+-    private var whirpool = false // Flag for whirpool
+-    val data: ByteArray
++
++    /** One more than the highest archive. */
++    @JvmField
++    var size = 0
++    private lateinit var fileCounts: CharArray             // one more than the highest file of each archive, 0 if there is none
++    private val gaps = HashMap<Int, IntArray>()            // the files of archives that do not have every one up to the highest
++    private var names: LongArray? = null                   // the hash of a name and the number of its archive, sorted
+ 
+     init {
+-        data = Arrays.copyOf(informationContainerPackedData, informationContainerPackedData.size)
+-        informationContainer = Container()
+-        informationContainer.version =
+-            (informationContainerPackedData[informationContainerPackedData.size - 2].toInt() shl 8 and 0xff00) + (informationContainerPackedData[-1 + informationContainerPackedData.size].toInt() and 0xff)
++        val size = informationContainerPackedData.size
++        informationContainer.version = (informationContainerPackedData[size - 2].toInt() and 0xff shl 8) + (informationContainerPackedData[size - 1].toInt() and 0xff)
+         val crc32 = CRC32()
+         crc32.update(informationContainerPackedData)
+         informationContainer.crc = crc32.value.toInt()
+-        decodeContainersInformation(unpackCacheContainer(informationContainerPackedData))
++        decode(ByteBuffer.wrap(unpackCacheContainer(informationContainerPackedData)))
+     }
+ 
+-    fun decodeContainersInformation(data: ByteArray?) {
+-        val buffer = ByteBuffer.wrap(data)
+-        protocol = buffer.get().toInt() and 0xFF
+-        if (protocol != 5 && protocol != 6) {
+-            throw RuntimeException()
+-        }
++    private fun decode(buffer: ByteBuffer) {
++        val protocol = buffer.get().toInt() and 0xFF
++        if (protocol != 5 && protocol != 6) throw RuntimeException()
+         revision = if (protocol < 6) 0 else buffer.getInt()
+-        val nameHash = buffer.get().toInt() and 0xFF
+-        filesNamed = 0x1 and nameHash != 0
+-        whirpool = 0x2 and nameHash != 0
+-        containersIndexes = IntArray(buffer.getShort().toInt() and 0xFFFF)
+-        var lastIndex = -1
+-        for (index in containersIndexes.indices) {
+-            val containerIndex =
+-                (buffer.getShort().toInt() and 0xFFFF) + if (index == 0) 0 else containersIndexes[index - 1]
+-            containersIndexes[index] = containerIndex
+-            if (containerIndex > lastIndex) {
+-                lastIndex = containerIndex
+-            }
+-        }
+-        containers = arrayOfNulls(lastIndex + 1)
+-        for (containerIdx in containersIndexes) {
+-            containers[containerIdx] = FilesContainer()
++        val settings = buffer.get().toInt()
++        val named = settings and 1 != 0
++        val whirlpool = settings and 2 != 0
++        val ids = IntArray(buffer.getShort().toInt() and 0xFFFF)
++        var id = 0
++        for (i in ids.indices) {
++            id += buffer.getShort().toInt() and 0xFFFF
++            ids[i] = id
+         }
+-        if (filesNamed) {
+-            for (containerIdx in containersIndexes) {
+-                containers[containerIdx]!!.nameHash = buffer.getInt()
+-            }
+-        }
+-        var filesHashes: Array<ByteArray?>? = null
+-        if (whirpool) {
+-            filesHashes = arrayOfNulls(containers.size)
+-            for (containerIdx in containersIndexes) {
+-                filesHashes[containerIdx] = ByteArray(64)
+-                buffer[filesHashes[containerIdx], 0, 64]
+-            }
+-        }
+-        for (containerIdx in containersIndexes) {
+-            containers[containerIdx]!!.crc = buffer.getInt()
+-        }
+-        for (containerIdx in containersIndexes) {
+-            containers[containerIdx]!!.version = buffer.getInt()
+-        }
+-        for (containerIdx in containersIndexes) {
+-            containers[containerIdx]!!.filesIndexes = IntArray(buffer.getShort().toInt() and 0xFFFF)
+-        }
+-        for (containerIdx in containersIndexes) {
+-            val container = containers[containerIdx]
+-            val filesIndexes = container!!.filesIndexes
+-            var lastFileIndex = -1
+-            for (fileIndex in filesIndexes!!.indices) {
+-                val fileIdx =
+-                    (buffer.getShort().toInt() and 0xFFFF) + if (fileIndex == 0) 0 else filesIndexes[fileIndex - 1]
+-                filesIndexes[fileIndex] = fileIdx
+-                if (fileIdx > lastFileIndex) {
+-                    lastFileIndex = fileIdx
+-                }
+-            }
+-            val files = arrayOfNulls<Container>(lastFileIndex + 1)
+-            container.files = files
+-            for (fileIdx in filesIndexes) {
+-                files[fileIdx] = Container()
+-            }
+-        }
+-        if (whirpool) {
+-            for (containerIdx in containersIndexes) {
+-                val container = containers[containerIdx]
+-                val containerHashes = filesHashes!![containerIdx]
+-                val files = container!!.files
+-                for (fileIdx in container.filesIndexes!!) {
+-                    files!![fileIdx]!!.version = containerHashes!![fileIdx].toInt()
+-                }
+-            }
+-        }
+-        if (filesNamed) {
+-            for (containerIdx in containersIndexes) {
+-                val container = containers[containerIdx]
+-                val files = container!!.files
+-                for (fileIdx in container.filesIndexes!!) {
+-                    files!![fileIdx]!!.nameHash = buffer.getInt()
+-                }
++        size = if (ids.isEmpty()) 0 else ids.last() + 1
++        if (named) names = LongArray(ids.size) { buffer.getInt().toLong() shl 32 or ids[it].toLong() }.also { Arrays.sort(it) }
++        if (whirlpool) buffer.position(buffer.position() + ids.size * 64)
++        buffer.position(buffer.position() + ids.size * 8) // checksums and versions
++        val counts = IntArray(ids.size) { buffer.getShort().toInt() and 0xFFFF }
++        fileCounts = CharArray(size)
++        for (i in ids.indices) {
++            val files = IntArray(counts[i])
++            var file = 0
++            for (f in files.indices) {
++                file += buffer.getShort().toInt() and 0xFFFF
++                files[f] = file
+             }
++            if (files.isEmpty()) continue
++            fileCounts[ids[i]] = (file + 1).toChar()
++            if (file + 1 != files.size) gaps[ids[i]] = files
+         }
+     }
+ 
++    fun fileCount(archive: Int): Int = if (archive < 0 || archive >= size) 0 else fileCounts[archive].code
++
++    fun files(archive: Int): IntArray = gaps[archive] ?: IntArray(fileCount(archive)) { it }
++
++    fun find(hash: Int): Int {
++        val names = names ?: return -1
++        var at = Arrays.binarySearch(names, hash.toLong() shl 32)
++        if (at < 0) at = -at - 1
++        return if (at < names.size && (names[at] shr 32).toInt() == hash) names[at].toInt() else -1
++    }
++
+     companion object {
+         @JvmStatic
+ 		fun unpackCacheContainer(packedData: ByteArray?): ByteArray? {
+diff --git a/src/main/core/cache/misc/FilesContainer.kt b/src/main/core/cache/misc/FilesContainer.kt
+deleted file mode 100644
+index 192ca33..0000000
+--- a/src/main/core/cache/misc/FilesContainer.kt
++++ /dev/null
+@@ -1,9 +0,0 @@
+-package core.cache.misc
+-
+-data class FilesContainer(
+-	var version: Int = -1,
+-	var crc: Int = -1,
+-	var nameHash: Int = -1,
+-	var filesIndexes: IntArray? = null,
+-	var files: Array<Container?>? = null
+-)
+\ No newline at end of file
+diff --git a/src/main/core/game/bots/AIPlayer.java b/src/main/core/game/bots/AIPlayer.java
+index 6620771..c6df49f 100644
+--- a/src/main/core/game/bots/AIPlayer.java
++++ b/src/main/core/game/bots/AIPlayer.java
+@@ -39,7 +39,7 @@ public class AIPlayer extends Player {
+      */
+     private static int currentUID = 0x1;
+ 
+-    private static final List<String> botNames = new ArrayList<String>();
++    private static final java.util.HashSet<String> usedNames = new java.util.HashSet<>();
+ 
+     /**
+      * The active Artificial intelligent players mapping.
+@@ -85,7 +85,6 @@ public class AIPlayer extends Player {
+      * @param l The location.
+      */
+     static {
+-        loadNames("botnames.txt");
+     }
+ 
+     public AIPlayer(Location l) {
+@@ -181,24 +180,17 @@ public class AIPlayer extends Player {
+ 
+     }
+ 
+-    /**
+-     * Load a list of bot names into memory
+-     */
+-    public static void loadNames(String fileName){
+-        try {
+-            Scanner sc = new Scanner(new File(ServerConstants.BOT_DATA_PATH + fileName));
+-            while (sc.hasNextLine()) {
+-                botNames.add(sc.nextLine());
+-            }
+-        } catch (Exception e){
++    public static String getRandomName(){
++        String name = "bot";
++        try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(ServerConstants.BOT_DATA_PATH + "botnames.txt", "r")) {
++            do {
++                file.seek(RandomFunction.random((int) file.length() - 40));
++                file.readLine();
++                name = file.readLine();
++            } while (!usedNames.add(name));
++        } catch (java.io.IOException e) {
+             e.printStackTrace();
+         }
+-    }
+-
+-    public static String getRandomName(){
+-        int index = (RandomFunction.random(botNames.size()));
+-        String name = botNames.get(index);
+-        botNames.remove(index);
+         return name;
+     }
+ 
+diff --git a/src/main/core/game/ge/GrandExchange.kt b/src/main/core/game/ge/GrandExchange.kt
+index 4472ed2..3cd93c6 100644
+--- a/src/main/core/game/ge/GrandExchange.kt
++++ b/src/main/core/game/ge/GrandExchange.kt
+@@ -34,25 +34,31 @@ class GrandExchange : StartupListener, Commands {
+ 
+         SystemLogger.logGE("Initializing GE Update Worker")
+ 
++        isRunning = true
++        current = this
++        if (core.sp.Sp.on) return
++
+         Thread {
+             Thread.currentThread().name = "GE Update Worker"
+             while(true) {
+-                var offer = pendingOffers.takeFirst()
+-                offer.writeNew()
+-                offer = getOfferByUid(offer.uid) ?: continue
+-                selectPotentialMatches(offer).asSequence()
+-                    .sortedBy { if (offer.sell) -it.offeredValue else it.offeredValue }
+-                    .filter { if (offer.sell) it.offeredValue >= offer.offeredValue else it.offeredValue <= offer.offeredValue }
+-                    .forEach { match -> exchange(offer, match) }
+-                if (!offer.isBot && offer.amountLeft > 0 && !offer.sell)
+-                    tryExchangeWithBots(offer)
++                handle(pendingOffers.takeFirst())
+             }
+         }.start()
+-
+-        isRunning = true
+     }
+ 
+ 
++    private fun handle(first: GrandExchangeOffer) {
++        var offer = first
++        offer.writeNew()
++        offer = getOfferByUid(offer.uid) ?: return
++        selectPotentialMatches(offer).asSequence()
++            .sortedBy { if (offer.sell) -it.offeredValue else it.offeredValue }
++            .filter { if (offer.sell) it.offeredValue >= offer.offeredValue else it.offeredValue <= offer.offeredValue }
++            .forEach { match -> exchange(offer, match) }
++        if (!offer.isBot && offer.amountLeft > 0 && !offer.sell)
++            tryExchangeWithBots(offer)
++    }
++
+     private fun tryExchangeWithBots(offer: GrandExchangeOffer) {
+         GEDB.run { conn ->
+             val query = conn.prepareStatement(GET_MATCH_FROM_BOT_OFFERS)
+@@ -101,6 +107,9 @@ class GrandExchange : StartupListener, Commands {
+     }
+ 
+     companion object {
++        private var current: GrandExchange? = null
++        /** Singleplayer has no thread for this; it is called once a tick. */
++        fun work() { while (true) (current ?: return).handle(pendingOffers.pollFirst() ?: return) }
+         val pendingOffers = LinkedBlockingDeque<GrandExchangeOffer>()
+         private val GET_SPECIFIC_OFFER_BY_UID = "SELECT * FROM player_offers WHERE uid = ?;"
+         private val GET_MATCHES_FROM_PLAYER_OFFERS = "SELECT * FROM player_offers WHERE item_id = ? AND is_sale = ? AND offer_state < 4 AND NOT offer_state = 2;"
+diff --git a/src/main/core/game/interaction/InteractionListeners.kt b/src/main/core/game/interaction/InteractionListeners.kt
+index e3cab3e..52493bf 100644
+--- a/src/main/core/game/interaction/InteractionListeners.kt
++++ b/src/main/core/game/interaction/InteractionListeners.kt
+@@ -9,7 +9,9 @@ import core.game.world.map.Location
+ 
+ object InteractionListeners {
+     private val listeners = HashMap<String,(Player, Node) -> Boolean>(1000)
+-    private val useWithListeners = HashMap<String,(Player,Node,Node) -> Boolean>(1000)
++    private val useWithListeners = PairTable<(Player,Node,Node) -> Boolean>()
++
++    fun seal() = useWithListeners.seal()
+     private val useAnyWithListeners = HashMap<String, (Player, Node, Node) -> Boolean>(10)
+     private val useWithWildcardListeners = HashMap<Int, ArrayList<Pair<(Int, Int) -> Boolean, (Player, Node, Node) -> Boolean>>>(10)
+     private val destinationOverrides = HashMap<String,(Entity, Node) -> Location>(100)
+@@ -30,7 +32,7 @@ object InteractionListeners {
+     }
+ 
+     private fun validate(key: String): Boolean {
+-        return !listeners.containsKey(key) && !useWithListeners.containsKey(key)
++        return !listeners.containsKey(key)
+     }
+ 
+     @JvmStatic
+@@ -58,12 +60,11 @@ object InteractionListeners {
+ 
+     @JvmStatic
+     fun add(used: Int, with: Int, type: Int, method: (Player,Node,Node) -> Boolean){
+-        val key = "$used:$with:$type"
+-        val altKey = "$with:$used:$type"
+-        if (!validate(key) || !validate(altKey)) {
+-            throw IllegalStateException("Usewith using $used with $with for type ${IntType.values()[type]} already in use: [${(useWithListeners[key] ?: useWithListeners[altKey])!!::class}")
++        val before = useWithListeners[used, with, type] ?: useWithListeners[with, used, type]
++        if (before != null) {
++            throw IllegalStateException("Usewith using $used with $with for type ${IntType.values()[type]} already in use: [${before::class}")
+         }
+-        useWithListeners[key] = method
++        useWithListeners[used, with, type] = method
+     }
+ 
+     @JvmStatic
+@@ -103,7 +104,7 @@ object InteractionListeners {
+ 
+     @JvmStatic
+     fun get(used: Int, with: Int, type: Int): ((Player,Node,Node) -> Boolean)? {
+-        val method = useWithListeners["$used:$with:$type"] ?: useAnyWithListeners["$with:$type"]
++        val method = useWithListeners[used, with, type] ?: useAnyWithListeners["$with:$type"]
+         if(method != null) {
+             return method
+         }
+@@ -276,7 +277,7 @@ object InteractionListeners {
+     fun add(type: Int, used: IntArray, with: IntArray, handler: (Player, Node, Node) -> Boolean) {
+         for(u in used){
+             for (w in with){
+-                useWithListeners["$u:$w:$type"] = handler
++                useWithListeners[u, w, type] = handler
+             }
+         }
+     }
+diff --git a/src/main/core/game/interaction/PairTable.kt b/src/main/core/game/interaction/PairTable.kt
+new file mode 100644
+index 0000000..67db8e3
+--- /dev/null
++++ b/src/main/core/game/interaction/PairTable.kt
+@@ -0,0 +1,99 @@
++package core.game.interaction
++
++/** What happens when one thing is used on another, by their ids and what kind of thing the second is. */
++class PairTable<T : Any> {
++    private var keys = LongArray(1024)     // 0 is empty
++    private var which = ShortArray(1024)   // the place of the handler in the list
++    private val handlers = ArrayList<T>()
++    private var count = 0
++
++    // ids can be -1
++    private fun key(used: Int, with: Int, type: Int): Long =
++        1L shl 62 or ((used and 0xFFFFFF).toLong() shl 32) or ((with and 0xFFFFFF).toLong() shl 8) or type.toLong()
++
++    private fun place(keys: LongArray, key: Long): Int {
++        val mask = keys.size - 1
++        var i = (key xor (key ushr 32)).toInt() * -1640531527
++        i = (i xor (i ushr 15)) and mask
++        while (keys[i] != 0L && keys[i] != key) i = (i + 1) and mask
++        return i
++    }
++
++    private class Row(val with: IntArray, val which: ShortArray) {
++        override fun hashCode() = with.contentHashCode() * 31 + which.contentHashCode()
++        override fun equals(other: Any?) = other is Row && with.contentEquals(other.with) && which.contentEquals(other.which)
++    }
++
++    private var rowKeys = IntArray(0) // used << 3 | type, in order
++    private var rows = arrayOfNulls<Row>(0)
++
++    /** Once all are in: many things work on the same list, so each list is kept once. What is added later goes on top. */
++    fun seal() {
++        val sorted = LongArray(count)
++        var n = 0
++        for (i in keys.indices) if (keys[i] != 0L) {
++            val key = keys[i]
++            // used, type, with, then the handler
++            sorted[n++] = ((key ushr 32) and 0xFFFFFF shl 3 or (key and 7)) shl 36 or ((key ushr 8 and 0xFFFFFF) shl 12) or which[i].toLong()
++        }
++        check(handlers.size < 4096)
++        sorted.sort()
++        val ids = ArrayList<Int>()
++        val found = ArrayList<Row>()
++        val same = HashMap<Row, Row>()
++        var i = 0
++        while (i < n) {
++            var end = i
++            while (end < n && sorted[end] ushr 36 == sorted[i] ushr 36) end++
++            val row = Row(IntArray(end - i) { (sorted[i + it] ushr 12).toInt() and 0xFFFFFF }, ShortArray(end - i) { (sorted[i + it] and 4095).toShort() })
++            ids.add((sorted[i] ushr 36).toInt())
++            found.add(same.getOrPut(row) { row })
++            i = end
++        }
++        rowKeys = ids.toIntArray()
++        rows = found.toTypedArray()
++        keys = LongArray(64)
++        which = ShortArray(64)
++        count = 0
++    }
++
++    operator fun get(used: Int, with: Int, type: Int): T? {
++        val r = rowKeys.binarySearch((used and 0xFFFFFF) shl 3 or type)
++        return late(used, with, type) ?: if (r < 0) null else rows[r]!!.let {
++            val at = it.with.binarySearch(with and 0xFFFFFF)
++            if (at < 0) null else handlers[it.which[at].toInt()]
++        }
++    }
++
++    private fun late(used: Int, with: Int, type: Int): T? {
++        val key = key(used, with, type)
++        val i = place(keys, key)
++        return if (keys[i] == key) handlers[which[i].toInt()] else null
++    }
++
++    operator fun set(used: Int, with: Int, type: Int, handler: T) {
++        if (count * 4 >= keys.size * 3) {
++            val oldKeys = keys
++            val oldWhich = which
++            keys = LongArray(oldKeys.size * 2)
++            which = ShortArray(oldKeys.size * 2)
++            for (j in oldKeys.indices) if (oldKeys[j] != 0L) {
++                val i = place(keys, oldKeys[j])
++                keys[i] = oldKeys[j]
++                which[i] = oldWhich[j]
++            }
++        }
++        // the ones of a kind are added together, so it is nearly always the last
++        var h = handlers.size - 1
++        while (h >= 0 && handlers[h] !== handler) h--
++        if (h < 0) {
++            h = handlers.size
++            handlers.add(handler)
++        }
++        val key = key(used, with, type)
++        val i = place(keys, key)
++        if (keys[i] == 0L) count++
++        keys[i] = key
++        which[i] = h.toShort()
++    }
++}
+diff --git a/src/main/core/game/interaction/ScriptProcessor.kt b/src/main/core/game/interaction/ScriptProcessor.kt
+index 2c638f3..f42fb06 100644
+--- a/src/main/core/game/interaction/ScriptProcessor.kt
++++ b/src/main/core/game/interaction/ScriptProcessor.kt
+@@ -30,7 +30,10 @@ class ScriptProcessor(val entity: Entity) {
+     var persistent = false
+     var targetDestination: Location? = null
+ 
++    val isQueueEmpty: Boolean get() = queue.isEmpty()
++
+     fun preMovement() {
++        if (queue.isEmpty() && entity !is Player) return
+         var allSkipped = false
+         while (!allSkipped) {
+             allSkipped = processQueue()
+@@ -91,6 +94,7 @@ class ScriptProcessor(val entity: Entity) {
+     }
+ 
+     fun processQueue() : Boolean {
++        if (queue.isEmpty()) return true
+         var anyExecuted = false
+         val strongInQueue = hasTypeInQueue(QueueStrength.STRONG)
+ 
+diff --git a/src/main/core/game/node/entity/Entity.java b/src/main/core/game/node/entity/Entity.java
+index 904d3ab..7216f08 100644
+--- a/src/main/core/game/node/entity/Entity.java
++++ b/src/main/core/game/node/entity/Entity.java
+@@ -207,11 +207,16 @@ public abstract class Entity extends Node {
+ 	 */
+ 	public void tick() {
+ 		scripts.preMovement();
+-		dispatch(new TickEvent(GameWorld.getTicks()));
++		if (!hooks.isEmpty() && hooks.containsKey(TickEvent.class)) {
++			dispatch(new TickEvent(GameWorld.getTicks()));
++		}
+ 		skills.pulse();
+-		Location old = location != null ? location.transform(0, 0, 0) : Location.create(0,0,0);
++		Location old = location; // moving always makes a new one
+ 		walkingQueue.update();
+-		scripts.postMovement(!Objects.equals(location, old));
++		boolean moved = location != old && !Objects.equals(location, old);
++		if (moved || this instanceof Player) {
++			scripts.postMovement(moved);
++		}
+ 				timers.processTimers();
+ 		updateMasks.prepare(this);
+ 	}
+diff --git a/src/main/core/game/node/entity/impl/GameAttributes.java b/src/main/core/game/node/entity/impl/GameAttributes.java
+index 4596b76..79d476d 100644
+--- a/src/main/core/game/node/entity/impl/GameAttributes.java
++++ b/src/main/core/game/node/entity/impl/GameAttributes.java
+@@ -25,12 +25,12 @@ public final class GameAttributes {
+ 	/**
+ 	 * The list of attributes to save.
+ 	 */
+-	private final List<String> savedAttributes = new ArrayList<>(250);
++	private final List<String> savedAttributes = new ArrayList<>(0);
+ 
+ 	/**
+ 	 * The list of key expirations
+ 	 */
+-	public final HashMap<String,Long> keyExpirations = new HashMap<>(250);
++	public final HashMap<String,Long> keyExpirations = new HashMap<>();
+ 
+ 	/**
+ 	 * Constructs a new {@code GameAttributes} {@code Object}.
+@@ -150,7 +150,7 @@ public final class GameAttributes {
+ 	 */
+ 	@SuppressWarnings("unchecked")
+ 	public <T> T getAttribute(String key) {
+-		key = key.replace("/save:","");
++		if (!key.isEmpty() && key.charAt(0) == '/') key = key.replace("/save:","");
+ 		return (T) attributes.get(key);
+ 	}
+ 
+@@ -162,7 +162,7 @@ public final class GameAttributes {
+ 	 */
+ 	@SuppressWarnings("unchecked")
+ 	public <T> T getAttribute(String string, T fail) {
+-		string = string.replace("/save:","");
++		if (!string.isEmpty() && string.charAt(0) == '/') string = string.replace("/save:","");
+ 		Object object = attributes.get(string);
+ 		if (object != null) {
+ 			return (T) object;
+diff --git a/src/main/core/game/node/entity/impl/PulseManager.java b/src/main/core/game/node/entity/impl/PulseManager.java
+index 6f93e12..c3cdddb 100644
+--- a/src/main/core/game/node/entity/impl/PulseManager.java
++++ b/src/main/core/game/node/entity/impl/PulseManager.java
+@@ -26,6 +26,8 @@ public final class PulseManager {
+ 	/**
+ 	 * The movement pulse.
+ 	 */
++	private static final PulseType[] TYPES = PulseType.values();
++
+ 	private final HashMap<PulseType, Pulse> currentPulses = new HashMap<>();
+ 
+ 	public void run(Pulse pulse) {
+@@ -127,7 +129,8 @@ public final class PulseManager {
+ 	 * @return {@code True} if so.
+ 	 */
+ 	public boolean hasPulseRunning() {
+-		return getCurrent() != null && getCurrent().isRunning();
++		Pulse current = getCurrent();
++		return current != null && current.isRunning();
+ 	}
+ 
+ 	/**
+@@ -146,10 +149,13 @@ public final class PulseManager {
+ 	 * @return The current.
+ 	 */
+ 	public Pulse getCurrent() {
+-		PulseType[] types = PulseType.values();
+-		for (PulseType type : types) {
+-			if (currentPulses.get(type) != null) {
+-				return currentPulses.get(type);
++		if (currentPulses.isEmpty()) {
++			return null;
++		}
++		for (PulseType type : TYPES) {
++			Pulse pulse = currentPulses.get(type);
++			if (pulse != null) {
++				return pulse;
+ 			}
+ 		}
+ 		return null;
+diff --git a/src/main/core/game/node/entity/impl/WalkingQueue.java b/src/main/core/game/node/entity/impl/WalkingQueue.java
+index ba0c2de..bb16bf3 100644
+--- a/src/main/core/game/node/entity/impl/WalkingQueue.java
++++ b/src/main/core/game/node/entity/impl/WalkingQueue.java
+@@ -84,11 +84,14 @@ public final class WalkingQueue {
+ 		if (isPlayer && updateRegion(prevLocation, entity.getLocation(), true)) {
+ 			return;
+ 		}
++		if (!isPlayer && walkingQueue.isEmpty()) {
++			return;
++		}
+ 		if (hasTimerActive(entity, "frozen")) {
+ 			return;
+ 		}
+ 		Point point = walkingQueue.poll();
+-		boolean drawPath = entity.getAttribute("routedraw", false);
++		boolean drawPath = isPlayer && entity.getAttribute("routedraw", false);
+ 		if (point == null) {
+ 			updateRunEnergy(false);
+ 			if (isPlayer && drawPath) {
+diff --git a/src/main/core/game/node/entity/npc/NPC.java b/src/main/core/game/node/entity/npc/NPC.java
+index 9df3e17..f2cde03 100644
+--- a/src/main/core/game/node/entity/npc/NPC.java
++++ b/src/main/core/game/node/entity/npc/NPC.java
+@@ -95,6 +95,39 @@ public class NPC extends Entity {
+ 	 */
+ 	private int respawnTick = -1;
+ 
++	/** Whether it is on the list of characters that get a tick. */
++	public boolean listed;
++
++	protected boolean asleep;
++	private Boolean ordinary;
++	private static final java.util.HashMap<Class<?>, Boolean> ORDINARY = new java.util.HashMap<>();
++
++	/** Nobody is around, and it has nothing going on. Then it stands still until somebody comes. */
++	private boolean isAsleep() {
++		if (core.game.world.update.Near.any(location, core.game.world.update.Near.SLEEP)) {
++			return asleep = false;
++		}
++		if (asleep && (GameWorld.getTicks() + getIndex() & 7) != 0) {
++			return true;
++		}
++		if (ordinary == null) {
++			ordinary = ORDINARY.computeIfAbsent(getClass(), c -> declares(c, NPC.class, "handleTickActions"))
++				&& ORDINARY.computeIfAbsent(behavior.getClass(), c -> declares(c, NPCBehavior.class, "tick", NPC.class));
++		}
++		return asleep = ordinary && getWalkingQueue().getQueue().isEmpty() && getProperties().getTeleportLocation() == null
++			&& !getPulseManager().hasPulseRunning() && !getProperties().getCombatPulse().isAttacking() && !getProperties().getCombatPulse().isInCombat()
++			&& !getLocks().isMovementLocked() && !getLocks().isInteractionLocked() && scripts.isQueueEmpty() && scripts.getDelay() <= GameWorld.getTicks()
++			&& getImpactHandler().getImpactQueue().isEmpty() && getSkills().getLifepoints() >= getSkills().getMaximumLifepoints() && timers.isPlain();
++	}
++
++	private static boolean declares(Class<?> c, Class<?> base, String name, Class<?>... args) {
++		try {
++			return c.getMethod(name, args).getDeclaringClass() == base;
++		} catch (NoSuchMethodException e) {
++			return false;
++		}
++	}
++
+ 	/**
+ 	 * If the NPC walks bound to a path.
+ 	 */
+@@ -142,6 +175,10 @@ public class NPC extends Entity {
+ 
+ 	public NPCBehavior behavior;
+ 
++	/** Its place in the table of spawns, or -1 if something else made it. */
++	public int spawn = -1;
++
++
+ 		public boolean isRespawning = false;
+ 
+ 	/**
+@@ -222,12 +259,6 @@ public class NPC extends Entity {
+ 		setDefaultBehavior();
+ 		if (definition.childNPCIds != null) {
+ 			children = new NPC[definition.childNPCIds.length];
+-			for (int i = 0; i < children.length; i++) {
+-				NPC npc = children[i] = new NPC(definition.childNPCIds[i]);
+-				npc.interactPlugin.setDefault();
+-				npc.index = index;
+-				npc.size = size;
+-			}
+ 		}
+ 		behavior.onCreation(this);
+ 		// FIXME: hack around MovementPulse's constructor getting run while behavior is null when behavior is set between NPC constructor and init.
+@@ -237,6 +268,7 @@ public class NPC extends Entity {
+ 
+ 	@Override
+ 	public void clear() {
++		core.game.system.config.NPCSpawner.gone(this);
+ 		super.clear();
+ 		Repository.removeRenderableNPC(this);
+ 		Repository.getNpcs().remove(this);
+@@ -447,6 +479,9 @@ public class NPC extends Entity {
+ 						fullRestore();
+ 						isRespawning = false;
+ 		}
++		if (isAsleep()) {
++			return;
++		}
+ 		handleTickActions();
+ 		super.tick();
+ 	}
+@@ -1004,7 +1039,15 @@ public class NPC extends Entity {
+ 			return this;
+ 		}
+ 		int npcId = definition.getChildNPC(player).getId();
+-		for (NPC npc : children) {
++		for (int i = 0; i < children.length; i++) {
++			if (definition.childNPCIds[i] != npcId) continue;
++			NPC npc = children[i];
++			if (npc == null) {
++				npc = children[i] = new NPC(npcId);
++				npc.interactPlugin.setDefault();
++				npc.index = index;
++				npc.size = size;
++			}
+ 			if (npc.getId() == npcId) {
+ 				return npc;
+ 			}
+diff --git a/src/main/core/game/node/entity/npc/agg/AggressiveHandler.java b/src/main/core/game/node/entity/npc/agg/AggressiveHandler.java
+index c2a4984..1458f2a 100644
+--- a/src/main/core/game/node/entity/npc/agg/AggressiveHandler.java
++++ b/src/main/core/game/node/entity/npc/agg/AggressiveHandler.java
+@@ -45,11 +45,6 @@ public final class AggressiveHandler {
+ 	 */
+ 	private int chanceRatio = 2;
+ 
+-	/**
+-	 * The tolerance data.
+-	 */
+-	private final int[] playerTolerance = new int[ServerConstants.MAX_PLAYERS];
+-
+ 	/**
+ 	 * If tolerance is allowed.
+ 	 */
+@@ -101,14 +96,6 @@ public final class AggressiveHandler {
+ 		return entity.getProperties().getCombatPulse().isAttacking();
+ 	}
+ 
+-	/**
+-	 * Removes the tolerance of a player.
+-	 * @param index The player index.
+-	 */
+-	public synchronized void removeTolerance(int index) {
+-		playerTolerance[index] = 0;
+-	}
+-
+ 	/**
+ 	 * Gets the radius.
+ 	 * @return The radius.
+@@ -141,14 +128,6 @@ public final class AggressiveHandler {
+ 		this.pauseTicks = GameWorld.getTicks() + pauseTicks;
+ 	}
+ 
+-	/**
+-	 * Gets the playerTolerance.
+-	 * @return The playerTolerance.
+-	 */
+-	public int[] getPlayerTolerance() {
+-		return playerTolerance;
+-	}
+-
+ 	/**
+ 	 * Gets the targetSwitching.
+ 	 * @return The targetSwitching.
+diff --git a/src/main/core/game/node/item/GroundItemManager.java b/src/main/core/game/node/item/GroundItemManager.java
+index 89583a2..bbcb114 100644
+--- a/src/main/core/game/node/item/GroundItemManager.java
++++ b/src/main/core/game/node/item/GroundItemManager.java
+@@ -24,6 +24,9 @@ public final class GroundItemManager {
+ 	 */
+ 	private static final List<GroundItem> GROUND_ITEMS = new ArrayList<>(20);
+ 
++	/** The ones that go away after a while, which is all but the spawns. */
++	private static final List<GroundItem> LOOSE = new ArrayList<>(20);
++
+ 	/**
+ 	 * Creates a ground item.
+ 	 * @param item The ground item to create.
+@@ -83,6 +86,9 @@ public final class GroundItemManager {
+ 		}
+ 		item.setRemoved(false);
+ 		RegionManager.getRegionChunk(item.getLocation()).add(item);
++		if (!item.isAutoSpawn()) {
++			LOOSE.add(item);
++		}
+ 		if (GROUND_ITEMS.add(item)) {
+ 			return item;
+ 		}
+@@ -98,6 +104,7 @@ public final class GroundItemManager {
+ 			return null;
+ 		}
+ 		GROUND_ITEMS.remove(item);
++		LOOSE.remove(item);
+ 		RegionManager.getRegionChunk(item.getLocation()).remove(item);
+ 		if (item.isAutoSpawn()) {
+ 			item.respawn();
+@@ -152,7 +159,10 @@ public final class GroundItemManager {
+ 	 * Handles the ground items.
+ 	 */
+ 	public static void pulse() {
+-		Object[] giArray = GROUND_ITEMS.toArray();
++		if (LOOSE.isEmpty()) {
++			return;
++		}
++		Object[] giArray = LOOSE.toArray();
+ 		int size = giArray.length;
+ 		for (int i = 0; i < size; i++) {
+ 			GroundItem item = (GroundItem) giArray[i];
+@@ -161,6 +171,7 @@ public final class GroundItemManager {
+ 			}
+ 			if (!item.isActive()) {
+ 				GROUND_ITEMS.remove(item);
++				LOOSE.remove(item);
+ 				if(item.getDropper() != null) {
+ 					if (item.getDropper().isArtificial()) {
+ 						ArrayList<GroundItem> val = AIRepository.getItems(item.getDropper());
+diff --git a/src/main/core/game/node/item/Item.java b/src/main/core/game/node/item/Item.java
+index c950771..419dc4a 100644
+--- a/src/main/core/game/node/item/Item.java
++++ b/src/main/core/game/node/item/Item.java
+@@ -68,7 +68,7 @@ public class Item extends Node{
+ 		super.interactPlugin = new InteractPlugin(this);
+ 		this.idHash = id << 16 | charge;
+ 		this.amount = amount;
+-		this.definition = ItemDefinition.forId(id);
++		this.definition = null; // looked up when asked for
+ 	}
+ 
+ 	/**
+@@ -97,19 +97,19 @@ public class Item extends Node{
+ 	 */
+ 	public long getValue() {
+ 		long value = 1;
+-		if (definition.getValue() > value) {
+-			value = definition.getValue();
++		if (getDefinition().getValue() > value) {
++			value = getDefinition().getValue();
+ 		}
+-		if (definition.getAlchemyValue(true) > value) {
+-			value = definition.getAlchemyValue(true);
++		if (getDefinition().getAlchemyValue(true) > value) {
++			value = getDefinition().getAlchemyValue(true);
+ 		}
+ 		return value * getAmount();
+ 	}
+ 
+     public long getAlchemyValue() {
+ 		long value = 1;
+-		if (definition.getAlchemyValue(true) > value) {
+-			value = definition.getAlchemyValue(true);
++		if (getDefinition().getAlchemyValue(true) > value) {
++			value = getDefinition().getAlchemyValue(true);
+ 		}
+ 		return value * getAmount();
+     }
+@@ -128,7 +128,7 @@ public class Item extends Node{
+ 	 * if this item is noted.
+ 	 */
+ 	public int getNoteChange() {
+-		int noteId = definition.getNoteId();
++		int noteId = getDefinition().getNoteId();
+ 		if (noteId > -1) {
+ 			return noteId;
+ 		}
+@@ -141,10 +141,10 @@ public class Item extends Node{
+ 	 * @return The unnoted version of the item. Returns the original Item if already unnoted.
+ 	 */
+ 	public Item toUnnotedItem() {
+-		if (definition.isUnnoted()) {
++		if (getDefinition().isUnnoted()) {
+ 			return this;
+ 		} else {
+-			return new Item(definition.getNoteId(), getAmount(), getCharge());
++			return new Item(getDefinition().getNoteId(), getAmount(), getCharge());
+ 		}
+ 	}
+ 
+@@ -160,7 +160,7 @@ public class Item extends Node{
+ 	 */
+ 	public void setId(int id) {
+ 		this.idHash = id << 16 | (idHash & 0xFFFF);
+-		this.definition = ItemDefinition.forId(id);
++		this.definition = null; // looked up when asked for
+ 	}
+ 
+ 	/**
+@@ -222,10 +222,10 @@ public class Item extends Node{
+ 	 * @return the plugin.
+ 	 */
+ 	public ItemPlugin getPlugin() {
+-		if (definition == null) {
++		if (getDefinition() == null) {
+ 			return null;
+ 		}
+-		return definition.getItemPlugin();
++		return getDefinition().getItemPlugin();
+ 	}
+ 
+ 	/**
+@@ -233,7 +233,7 @@ public class Item extends Node{
+ 	 * @return The definition.
+ 	 */
+ 	public ItemDefinition getDefinition() {
+-		return definition;
++		return definition != null ? definition : ItemDefinition.forId(getId());
+ 	}
+ 
+ 	/**
+diff --git a/src/main/core/game/shops/Shop.kt b/src/main/core/game/shops/Shop.kt
+index 8953a41..ff32198 100644
+--- a/src/main/core/game/shops/Shop.kt
++++ b/src/main/core/game/shops/Shop.kt
+@@ -149,6 +149,7 @@ class Shop(val title: String, val stock: Array<ShopItem>, val general: Boolean =
+ 
+     fun restock()
+     {
++        if (needsUpdate.isEmpty()) return
+         stockInstances.filter { needsUpdate[it.key] == true }.forEach{ (player,cont) ->
+             for(i in 0 until cont.capacity())
+             {
+diff --git a/src/main/core/game/system/config/NPCSpawner.kt b/src/main/core/game/system/config/NPCSpawner.kt
+index 958b3e2..b3fc468 100644
+--- a/src/main/core/game/system/config/NPCSpawner.kt
++++ b/src/main/core/game/system/config/NPCSpawner.kt
+@@ -3,43 +3,162 @@ package core.game.system.config
+ import core.ServerConstants
+ import core.api.log
+ import core.game.node.entity.npc.NPC
+-import core.tools.SystemLogger
++import core.game.world.GameWorld
+ import core.game.world.map.Direction
+ import core.game.world.map.Location
++import core.game.world.map.Region
++import core.game.world.map.RegionManager
+ import core.tools.Log
+ import org.json.simple.JSONArray
+ import org.json.simple.JSONObject
+ import org.json.simple.parser.JSONParser
+ import java.io.FileReader
++import java.util.Arrays
+ 
++/**
++ * Knows where every NPC of the world belongs, but only makes the ones in regions that a player can see. They are let go
++ * when the region is, and what is remembered is when they are due back, if they had been killed.
++ */
+ class NPCSpawner {
+-    val parser = JSONParser()
+-    var reader: FileReader? = null
+-    fun load(){
++    fun load() {
++        val made = LongArray(40000)
+         var count = 0
+-        reader = FileReader(ServerConstants.CONFIG_PATH + "npc_spawns.json")
+-        val configs = parser.parse(reader) as JSONArray
+-        for(config in configs){
+-            val e = config as JSONObject
+-            val datas: Array<String> = e["loc_data"].toString().split("-".toRegex()).toTypedArray()
+-            var tokens: Array<String>? = null
+-            val id = e["npc_id"].toString().toInt()
+-            for (d in datas) {
+-                if(d.isEmpty()){
+-                    continue
++        FileReader(ServerConstants.CONFIG_PATH + "npc_spawns.json").use { reader ->
++            for (config in JSONParser().parse(reader) as JSONArray) {
++                val e = config as JSONObject
++                val id = e["npc_id"].toString().toInt()
++                for (d in e["loc_data"].toString().split("-")) {
++                    if (d.isEmpty()) continue
++                    val t = d.replace("{", "").replace("}", "").split(",").map { it.trim() }
++                    val at = Location.create(t[0].toInt(), t[1].toInt(), t[2].toInt())
++                    // sorted by region, and in the order of the file within one
++                    order[count] = at.regionId.toLong() shl 32 or count.toLong()
++                    made[count++] = at.hash.hash.toLong() shl 32 or (id shl 5).toLong() or (t[4].toInt() shl 1).toLong() or (if (t[3] == "1") 1L else 0L)
+                 }
+-                tokens = d.replace("{", "").replace("}", "").split(",".toRegex()).toTypedArray()
+-                val npc = NPC.create(id, Location.create(Integer.valueOf(tokens[0].trim { it <= ' ' }), Integer.valueOf(tokens[1].trim { it <= ' ' }), Integer.valueOf(tokens[2].trim { it <= ' ' })))
+-                npc.isWalks = tokens[3].trim { it <= ' ' } == "1"
+-                npc.direction = Direction.values()[Integer.valueOf(tokens[4].trim { it <= ' ' })]
+-                npc.setAttribute("spawned:npc", true)
+-                if(npc.definition.getConfiguration("facing_booth",false)){
+-                    npc.setAttribute("facing_booth",true)
++            }
++        }
++        Arrays.sort(order, 0, count)
++        places = IntArray(count) { (made[order[it].toInt()] ushr 32).toInt() }
++        kinds = IntArray(count) { made[order[it].toInt()].toInt() }
++        regions = IntArray(count) { (order[it] ushr 32).toInt() }
++        order = LongArray(0)
++        live = arrayOfNulls(count)
++        due = IntArray(count)
++        loose.clear()
++        RegionManager.apply { enter(it) }
++        log(this::class.java, Log.FINE, "Read $count NPC spawns")
++    }
++
++    private var order = LongArray(40000)
++
++    companion object {
++        private const val LOOSE_TICKS = 100
++        private const val NEVER = Int.MAX_VALUE
++
++        private var places = IntArray(0)          // a packed location
++        private var kinds = IntArray(0)           // the NPC's id, the way it faces and whether it walks
++        private var regions = IntArray(0)         // sorted
++        private var live = arrayOfNulls<NPC>(0)
++        private var due = IntArray(0)             // the tick it comes back, or NEVER if the game took it away for good
++        private val loose = HashMap<Int, Int>()   // made although nobody can see their region, and when
++
++        private fun first(region: Int): Int {
++            var low = 0
++            var high = regions.size
++            while (low < high) {
++                val mid = (low + high) ushr 1
++                if (regions[mid] < region) low = mid + 1 else high = mid
++            }
++            return low
++        }
++
++        private fun make(i: Int): NPC {
++            val kind = kinds[i]
++            val npc = NPC.create(kind shr 5, Location(Location.LocationHash(places[i])))
++            npc.isWalks = kind and 1 == 1
++            npc.direction = Direction.values()[kind shr 1 and 15]
++            npc.setAttribute("spawned:npc", true)
++            if (npc.definition.getConfiguration("facing_booth", false)) npc.setAttribute("facing_booth", true)
++            npc.spawn = i
++            live[i] = npc
++            npc.init()
++            if (due[i] > GameWorld.ticks) {
++                npc.respawnTick = due[i]
++                npc.isRespawning = true
++            }
++            due[i] = 0
++            return npc
++        }
++
++        /** Makes everyone who belongs in a region that is now seen. */
++        @JvmStatic
++        fun enter(region: Region) {
++            val id = region.id
++            var i = first(id)
++            while (i < regions.size && regions[i] == id) {
++                if (live[i] == null && due[i] != NEVER) make(i)
++                i++
++            }
++        }
++
++        /** Makes everyone who belongs in a region for a moment, to be copied into an instance. */
++        @JvmStatic
++        fun lend(region: Region) {
++            if (region.isActive) return
++            val id = region.id
++            var i = first(id)
++            while (i < regions.size && regions[i] == id) {
++                if (live[i] == null && due[i] != NEVER) {
++                    make(i)
++                    loose[i] = GameWorld.ticks
+                 }
+-                npc.init()
+-                count++
++                i++
++            }
++        }
++
++        /** Lets go of an NPC standing in a region that is no longer seen. */
++        @JvmStatic
++        fun leave(npc: NPC, region: Region?) {
++            val i = npc.spawn
++            if (i < 0) return
++            npc.spawn = -1
++            live[i] = null
++            loose.remove(i)
++            due[i] = if (npc.respawnTick > GameWorld.ticks) npc.respawnTick else 0
++            npc.clear()
++            if (region != null && regions[i] != region.id && RegionManager.forId(regions[i]).isActive) make(i)
++        }
++
++        /** The game removed it, so it does not come back. */
++        @JvmStatic
++        fun gone(npc: NPC) {
++            val i = npc.spawn
++            if (i < 0) return
++            npc.spawn = -1
++            live[i] = null
++            loose.remove(i)
++            due[i] = NEVER
++        }
++
++        /** Makes the first NPC of a kind that nobody can see now, for something that asks for it from afar. */
++        @JvmStatic
++        fun find(id: Int, near: Location?): NPC? {
++            for (i in kinds.indices) {
++                if (kinds[i] shr 5 != id || live[i] != null || due[i] == NEVER) continue
++                if (near != null && !Location(Location.LocationHash(places[i])).withinDistance(near)) continue
++                loose[i] = GameWorld.ticks
++                return make(i)
++            }
++            return null
++        }
++
++        fun dropLoose(now: Int) {
++            if (loose.isEmpty()) return
++            for ((i, since) in ArrayList(loose.entries.map { it.key to it.value })) {
++                val npc = live[i]
++                if (npc == null || RegionManager.forId(npc.location.regionId).isActive) loose.remove(i)
++                else if (now - since > LOOSE_TICKS) leave(npc, null)
+             }
+         }
+-        log(this::class.java, Log.FINE,  "Spawned $count NPCs")
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/core/game/system/config/RangedConfigLoader.kt b/src/main/core/game/system/config/RangedConfigLoader.kt
+index 6c54cbd..41b23d2 100644
+--- a/src/main/core/game/system/config/RangedConfigLoader.kt
++++ b/src/main/core/game/system/config/RangedConfigLoader.kt
+@@ -25,6 +25,7 @@ class RangedConfigLoader {
+         var count = 0
+         reader = FileReader(ServerConstants.CONFIG_PATH + "ammo_configs.json")
+         var configs = parser.parse(reader) as JSONArray
++        val nobody = NPC(0, Location(0,0,0)) // they only hold a place until it is shot
+         for(entry in configs){
+             val e = entry as JSONObject
+             var dbowgfx: Graphics? = null
+@@ -39,8 +40,8 @@ class RangedConfigLoader {
+                     Graphics(Integer.parseInt(gfx[0]),Integer.parseInt(gfx[1])),
+                     dbowgfx,
+                     Projectile.create(
+-                            NPC(0, Location(0,0,0)),
+-                            NPC(0,Location(0,0,0)),
++                            nobody,
++                            nobody,
+                             Integer.parseInt(projectile[0]),
+                             Integer.parseInt(projectile[1]),
+                             Integer.parseInt(projectile[2]),
+diff --git a/src/main/core/game/system/timer/TimerManager.kt b/src/main/core/game/system/timer/TimerManager.kt
+index 92bd50e..78cfe91 100644
+--- a/src/main/core/game/system/timer/TimerManager.kt
++++ b/src/main/core/game/system/timer/TimerManager.kt
+@@ -19,13 +19,18 @@ class TimerManager (val entity: Entity) {
+     }
+ 
+     fun processTimers () {
+-        activeTimers.removeAll(toRemoveTimers)
+-        newTimers.removeAll(toRemoveTimers)
+-        toRemoveTimers.clear()
++        if (toRemoveTimers.isNotEmpty()) {
++            activeTimers.removeAll(toRemoveTimers)
++            newTimers.removeAll(toRemoveTimers)
++            toRemoveTimers.clear()
++        }
++        val now = getWorldTicks()
+ 
+         val canRunNormalTimers = (entity !is Player) || !(entity.asPlayer().hasModalOpen() || entity.scripts.delay > getWorldTicks())
+-        for (timer in activeTimers) {
+-            if (timer.nextExecution > getWorldTicks()) continue
++        var i = 0
++        while (i < activeTimers.size) {
++            val timer = activeTimers[i++]
++            if (timer.nextExecution > now) continue
+             if (!canRunNormalTimers && !timer.isSoft) continue
+ 
+             try {
+@@ -39,6 +44,7 @@ class TimerManager (val entity: Entity) {
+             }
+         }
+ 
++        if (newTimers.isEmpty()) return
+         for (timer in newTimers) {
+             activeTimers.add(timer)
+             timer.nextExecution = timer.getInitialRunDelay() + getWorldTicks()
+@@ -47,6 +53,13 @@ class TimerManager (val entity: Entity) {
+         newTimers.clear()
+     }
+ 
++    /** Whether there is nothing but the timers every character has. */
++    fun isPlain (): Boolean {
++        if (newTimers.isNotEmpty() || toRemoveTimers.isNotEmpty()) return false
++        for (timer in activeTimers) if (!timer.isAuto) return false
++        return true
++    }
++
+     fun clearTimers () {
+         activeTimers.clear()
+         newTimers.clear()
+diff --git a/src/main/core/game/system/timer/impl/SkillRestore.kt b/src/main/core/game/system/timer/impl/SkillRestore.kt
+index f14d46a..f2a5eab 100644
+--- a/src/main/core/game/system/timer/impl/SkillRestore.kt
++++ b/src/main/core/game/system/timer/impl/SkillRestore.kt
+@@ -13,9 +13,16 @@ import org.rs09.consts.Items
+ 
+ class SkillRestore : RSTimer (1, "skillrestore", isAuto = true, isSoft = true) {
+     val ticksSinceLastRestore = IntArray (25)
+-    val restoreTicks = IntArray (25) { 100 }
++    private var restoreTicks = USUAL
+ 
+     override fun run (entity: Entity) : Boolean {
++        // most ticks only count, so they are counted together until the next one that does something
++        if (skip > 0) {
++            skip--
++            passed++
++            return true
++        }
++        settle()
+         var skills = entity.skills
+ 
+         for (i in 0 until 24) {
+@@ -39,9 +46,29 @@ class SkillRestore : RSTimer (1, "skillrestore", isAuto = true, isSoft = true) {
+             ticksSinceLastRestore[24] = 0
+         }
+ 
++        var next = if (entity is Player) 50 - ticksSinceLastRestore[24] else 100
++        for (i in 0 until 24) {
++            if (i == Skills.PRAYER || i == Skills.SUMMONING) continue
++            val left = restoreTicks[i] - ticksSinceLastRestore[i]
++            if (left < next) next = left
++        }
++        skip = next
+         return true
+     }
+ 
++    private companion object {
++        val USUAL = IntArray (25) { 100 } // for all that have no prayer on
++    }
++
++    private var skip = 0
++    private var passed = 0
++
++    private fun settle() {
++        if (passed > 0) for (i in 0..24) ticksSinceLastRestore[i] += passed
++        passed = 0
++        skip = 0
++    }
++
+     override fun onRegister (entity: Entity) {
+         entity.hook (Event.PrayerActivated, PrayerActivatedHook)
+         entity.hook (Event.PrayerDeactivated, PrayerDeactivatedHook)
+@@ -60,6 +87,8 @@ class SkillRestore : RSTimer (1, "skillrestore", isAuto = true, isSoft = true) {
+     object PrayerActivatedHook : EventHook <PrayerActivatedEvent> {
+         override fun process (entity: Entity, event: PrayerActivatedEvent) {
+             val restore = getOrStartTimer <SkillRestore> (entity)
++            restore.settle()
++            if (restore.restoreTicks === USUAL) restore.restoreTicks = USUAL.copyOf()
+             
+             when (event.type) {
+                 PrayerType.RAPID_HEAL -> { 
+@@ -81,6 +110,8 @@ class SkillRestore : RSTimer (1, "skillrestore", isAuto = true, isSoft = true) {
+     object PrayerDeactivatedHook : EventHook <PrayerDeactivatedEvent> {
+         override fun process (entity: Entity, event: PrayerDeactivatedEvent) {
+             val restore = getOrStartTimer <SkillRestore> (entity)
++            restore.settle()
++            if (restore.restoreTicks === USUAL) restore.restoreTicks = USUAL.copyOf()
+ 
+             when (event.type) {
+                 PrayerType.RAPID_HEAL -> {
+diff --git a/src/main/core/game/world/GameWorld.kt b/src/main/core/game/world/GameWorld.kt
+index a7b5e1f..d706105 100644
+--- a/src/main/core/game/world/GameWorld.kt
++++ b/src/main/core/game/world/GameWorld.kt
+@@ -3,6 +3,8 @@ package core.game.world
+ import core.api.*
+ import core.cache.Cache
+ import core.cache.def.impl.SceneryDefinition
++import core.cache.def.impl.ItemDefinition
++import core.cache.def.impl.NPCDefinition
+ import core.game.node.entity.player.Player
+ import core.game.system.SystemManager
+ import core.game.system.SystemState
+@@ -123,6 +125,7 @@ object GameWorld {
+                 } catch (t: Throwable) {
+                     t.printStackTrace()
+                 }
++                if (core.sp.Sp.on) core.sp.SpDb.flush()
+             }
+         }
+     }
+@@ -182,7 +185,12 @@ object GameWorld {
+         if (run) {
+             SystemManager.flag(if (settings?.isDevMode == true) SystemState.PRIVATE else SystemState.ACTIVE)
+         }
+-        SceneryDefinition.getDefinitions().values.forEach(Consumer { obj: SceneryDefinition -> obj.examine })
++        ClassScanner.release()
++        core.game.interaction.InteractionListeners.seal()
++        log(this::class.java, Log.INFO, "Items: ${ItemDefinition.seal()}")
++        log(this::class.java, Log.INFO, "Scenery: ${SceneryDefinition.seal()}")
++        log(this::class.java, Log.INFO, "NPCs: ${NPCDefinition.seal()}")
++        for (index in Cache.getIndexes()) index?.forget()
+ 
+         if (ServerConstants.PRELOAD_MAP) {
+             //force early loading of all commonly accessed regions to improve performance at the cost of memory usage
+diff --git a/src/main/core/game/world/PulseRunner.kt b/src/main/core/game/world/PulseRunner.kt
+index e320cd7..9afb37e 100644
+--- a/src/main/core/game/world/PulseRunner.kt
++++ b/src/main/core/game/world/PulseRunner.kt
+@@ -37,17 +37,17 @@ class PulseRunner {
+                 }
+             }
+ 
+-            var pulseName = pulse::class.java.name
+-
+-            if (pulse is GeneralBotCreator.BotScriptPulse || pulseName.contains("ScriptAPI")) {
+-                totalTimeBotPulses += elapsedTime.toInt()
+-            } else {
+-                totalTimeOtherPulses += elapsedTime.toInt()
++            if (ServerConstants.GRAFANA_LOGGING) {
++                var pulseName = pulse::class.java.name
++                if (pulse is GeneralBotCreator.BotScriptPulse || pulseName.contains("ScriptAPI")) {
++                    totalTimeBotPulses += elapsedTime.toInt()
++                } else {
++                    totalTimeOtherPulses += elapsedTime.toInt()
++                }
++                Grafana.addPulseLength (pulseName, elapsedTime.toInt())
++                Grafana.countPulse (pulseName)
+             }
+ 
+-            Grafana.addPulseLength (pulseName, elapsedTime.toInt())
+-            Grafana.countPulse (pulseName)
+-
+             notifyIfTooLong(pulse, elapsedTime)
+         }
+ 
+@@ -57,7 +57,7 @@ class PulseRunner {
+         }
+     }
+ 
+-    private fun measure(logic: () -> Unit): Long {
++    private inline fun measure(logic: () -> Unit): Long {
+         val startTime = System.currentTimeMillis()
+ 
+         logic()
+diff --git a/src/main/core/game/world/map/Location.kt b/src/main/core/game/world/map/Location.kt
+index 0d2d01b..2d3b4c0 100644
+--- a/src/main/core/game/world/map/Location.kt
++++ b/src/main/core/game/world/map/Location.kt
+@@ -119,7 +119,7 @@ class Location(var hash: LocationHash) : Node(null, null) {
+ 
+     // Chunk - (Officially: Zones) 8x8
+     /** The chunk. */
+-    val chunk: RegionChunk get() = region.chunks[chunkX][chunkY][z]
++    val chunk: RegionChunk get() = region.chunkAt(chunkX, chunkY, z)
+     /** The chunk base on the world map. */
+     val chunkBase: Location get() = create(regionX shl 3, regionY shl 3, z)
+     /** The ABSOLUTE chunk x index for this position. (Same as regionX, but named correctly.) */
+diff --git a/src/main/core/game/world/map/Region.java b/src/main/core/game/world/map/Region.java
+index 372361c..a7ec7e4 100644
+--- a/src/main/core/game/world/map/Region.java
++++ b/src/main/core/game/world/map/Region.java
+@@ -60,7 +60,33 @@ public class Region {
+ 	/**
+ 	 * The chunks in this region.
+ 	 */
+-	protected RegionChunk[][][] chunks = new RegionChunk[CHUNKS_SIZE][CHUNKS_SIZE][PLANES];
++	protected RegionChunk[][][] chunks; // null, or with gaps, where nothing has been looked at yet
++
++	private final int shiftX, shiftY; // what is taken off a tile to get the corner of the region
++
++	/** The tick this was last needed. */
++	int lastUse;
++
++	/** Whether scenery was put here or taken away since it was loaded. */
++	public boolean changed;
++
++	/** Walls on the edge that also block tiles of the regions beside it: where, and which flags. */
++	private HashMap<Integer, int[]> edges;
++
++	/** Singleplayer: regions waiting for their timer to run out. */
++	private static final ArrayList<Region> leaving = new ArrayList<>();
++
++	/** Lets go of regions nobody sees before their time, when memory is short. */
++	public static void letGo(boolean now) {
++		for (int i = leaving.size() - 1; i >= 0; i--) {
++			Region r = leaving.get(i);
++			if (now && r.activityPulse.isRunning() && r.isInactive(false)) {
++				r.activityPulse.stop();
++				r.flagInactive();
++			}
++			if (!r.activityPulse.isRunning()) leaving.remove(i);
++		}
++	}
+ 
+ 	/**
+ 	 * The activity pulse.
+@@ -70,7 +96,7 @@ public class Region {
+ 	/**
+ 	 * The region zones lying in this region.
+ 	 */
+-	private final List<RegionZone> regionZones = new ArrayList<>(20);
++	private final List<RegionZone> regionZones = new ArrayList<>(0);
+ 
+ 	/**
+ 	 * The region-wide music track ID for this region.
+@@ -80,7 +106,7 @@ public class Region {
+ 	/**
+ 	 * Any tile-specific music zones lying in this region.
+ 	 */
+-	private final List<MusicZone> musicZones = new ArrayList<>(20);
++	private final List<MusicZone> musicZones = new ArrayList<>(0);
+ 
+ 	/**
+ 	 * Keeps track of players and time in region for tolerance purposes
+@@ -131,15 +157,8 @@ public class Region {
+ 	public Region(int x, int y) {
+ 		this.x = x;
+ 		this.y = y;
+-		Location swCorner = getBaseLocation();
+-		for (x = 0; x < CHUNKS_SIZE; x++) {
+-			for (y = 0; y < CHUNKS_SIZE; y++) {
+-				for (int z = 0; z < PLANES; z++) {
+-					Location loc = swCorner.transform(x * RegionChunk.SIZE, y * RegionChunk.SIZE, z);
+-					chunks[x][y][z] = new RegionChunk(loc, 0);
+-				}
+-			}
+-		}
++		shiftX = x << 6;
++		shiftY = y << 6;
+ 		this.activityPulse = new Pulse(50) {
+ 			@Override
+ 			public boolean pulse() {
+@@ -163,9 +182,88 @@ public class Region {
+ 	 * @return The chunks.
+ 	 */
+ 	public RegionChunk[][][] getChunks() {
++		for (int x = 0; x < CHUNKS_SIZE; x++) {
++			for (int y = 0; y < CHUNKS_SIZE; y++) {
++				for (int z = 0; z < PLANES; z++) {
++					chunkAt(x, y, z);
++				}
++			}
++		}
+ 		return chunks;
+ 	}
+ 
++	/** One chunk, made now if nobody has asked for it before. */
++	public RegionChunk chunkAt(int chunkX, int chunkY, int z) {
++		if (chunks == null) {
++			chunks = new RegionChunk[CHUNKS_SIZE][CHUNKS_SIZE][PLANES];
++		}
++		RegionChunk chunk = chunks[chunkX][chunkY][z];
++		if (chunk == null) {
++			chunk = chunks[chunkX][chunkY][z] = new RegionChunk(Location.create(shiftX + chunkX * RegionChunk.SIZE, shiftY + chunkY * RegionChunk.SIZE, z), 0);
++		}
++		return chunk;
++	}
++
++	/** One chunk, or null if nobody has asked for it, which means there is nothing in it. */
++	public RegionChunk chunkIfAny(int chunkX, int chunkY, int z) {
++		return chunks == null ? null : chunks[chunkX][chunkY][z];
++	}
++
++	/** Lets go of the chunks that have nothing in them. */
++	void dropBlankChunks() {
++		if (chunks == null) {
++			return;
++		}
++		boolean any = false;
++		for (RegionChunk[][] column : chunks) {
++			for (RegionChunk[] stack : column) {
++				for (int z = 0; z < PLANES; z++) {
++					if (stack[z] != null && stack[z].isBlank()) {
++						stack[z] = null;
++					}
++					any |= stack[z] != null;
++				}
++			}
++		}
++		if (!any) {
++			chunks = null;
++		}
++	}
++
++	/** Remembers a wall of this region that also blocks a tile of one that is not loaded. */
++	void keepEdge(int x, int y, int z, boolean projectile, int flag, boolean add) {
++		int key = z << 30 | x << 15 | y;
++		if (edges == null) {
++			if (!add) return;
++			edges = new HashMap<>();
++		}
++		int[] flags = edges.get(key);
++		if (flags == null) {
++			if (!add) return;
++			edges.put(key, flags = new int[2]);
++		}
++		if (add) flags[projectile ? 1 : 0] |= flag;
++		else flags[projectile ? 1 : 0] &= ~flag;
++	}
++
++	private void giveEdges(Region to) {
++		if (edges == null || !loaded) {
++			return;
++		}
++		for (java.util.Map.Entry<Integer, int[]> e : edges.entrySet()) {
++			int key = e.getKey(), x = key >> 15 & 0x7FFF, y = key & 0x7FFF, z = key >>> 30;
++			if (x >> 6 != to.x || y >> 6 != to.y) continue;
++			RegionChunk chunk = to.chunkAt(x >> 3 & 7, y >> 3 & 7, z);
++			if (e.getValue()[0] != 0) chunk.getFlags().addFlag(x & 7, y & 7, e.getValue()[0]);
++			if (e.getValue()[1] != 0) chunk.getProjectileFlags().addFlag(x & 7, y & 7, e.getValue()[1]);
++		}
++	}
++
++	/** Whether the cache has land for this region. */
++	boolean hasMap() {
++		return Cache.getIndexes()[5].getArchiveId("m" + x + "_" + y) > -1;
++	}
++
+ 	/**
+ 	 * Adds a region zone to this region.
+ 	 * @param zone The region zone.
+@@ -175,6 +273,7 @@ public class Region {
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
+ 				for (int z = 0; z < PLANES; z++) {
++					if (chunks == null || chunks[x][y][z] == null) continue;
+ 					for (NPC npc : chunks[x][y][z].getNpcs()) {
+ 						npc.getZoneMonitor().updateLocation(npc.getLocation());
+ 					}
+@@ -193,6 +292,7 @@ public class Region {
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
+ 				for (int z = 0; z < PLANES; z++) {
++					if (chunks == null || chunks[x][y][z] == null) continue;
+ 					for (NPC npc : chunks[x][y][z].getNpcs()) {
+ 						npc.getZoneMonitor().updateLocation(npc.getLocation());
+ 					}
+@@ -231,7 +331,7 @@ public class Region {
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
+ 				for (int z = 0; z < PLANES; z++) {
+-					if (!chunks[x][y][z].getPlayers().isEmpty()) {
++					if (chunks != null && chunks[x][y][z] != null && !chunks[x][y][z].getPlayers().isEmpty()) {
+ 						return false;
+ 					}
+ 				}
+@@ -242,6 +342,7 @@ public class Region {
+ 				activityPulse.restart();
+ 				activityPulse.start();
+ 				GameWorld.getPulser().submit(activityPulse);
++				if (core.sp.Sp.on) leaving.add(this);
+ 			}
+ 		}
+ 		return true;
+@@ -258,6 +359,7 @@ public class Region {
+ 			for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 				for (int y = 0; y < CHUNKS_SIZE; y++) {
+ 					for (int z = 0; z < PLANES; z++) {
++						if (chunks == null || chunks[x][y][z] == null) continue;
+ 						for (NPC npc : chunks[x][y][z].getNpcs()) {
+ 							if (npc.isActive()) {
+ 								Repository.addRenderableNPC(npc);
+@@ -266,6 +368,7 @@ public class Region {
+ 					}
+ 				}
+ 			}
++			core.game.system.config.NPCSpawner.enter(this);
+ 		}
+ 	}
+ 
+@@ -301,6 +404,7 @@ public class Region {
+ 	public static void load(Region r, boolean build) {
+ 		try {
+ 			if (r.isLoaded() && r.isBuild() == build) {
++				r.lastUse = GameWorld.getTicks();
+ 				return;
+ 			}
+ 			r.build = build;
+@@ -315,11 +419,14 @@ public class Region {
+ 				return;
+ 			}
+ 
++			r.lastUse = GameWorld.getTicks();
++			RegionManager.loads++;
++			RegionChunk[][][] chunks = r.getChunks();
+ 			byte[][][] mapscapeData = new byte[PLANES][SIZE][SIZE];
+ 			for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 				for (int y = 0; y < CHUNKS_SIZE; y++) {
+ 					for (int z = 0; z < PLANES; z++) {
+-						r.chunks[x][y][z].getFlags().setLandscape(new boolean[RegionChunk.SIZE][RegionChunk.SIZE]);
++						chunks[x][y][z].getFlags().clearLand();
+ 					}
+ 				}
+ 			}
+@@ -337,12 +444,12 @@ public class Region {
+ 				}
+ 				r.hasFlags = true;
+ 				try {
+-					LandscapeParser.parse(r, r.chunks, mapscapeData, ByteBuffer.wrap(landscape), build);
++					LandscapeParser.parse(r, chunks, mapscapeData, ByteBuffer.wrap(landscape), build);
+ 				} catch (Throwable t) {
+ 					new Throwable("Failed parsing region " + regionId + "!", t).printStackTrace();
+ 				}
+ 			}
+-			MapscapeParser.clipMapscape(r, r.chunks, mapscapeData);
++			MapscapeParser.clipMapscape(r, chunks, mapscapeData);
+ 			for (Scenery object : r.removeSceneries) {
+ 				// Get the actual object, not the instance that's kept in the removeScenery array
+ 				Location loc = object.getLocation();
+@@ -354,6 +461,15 @@ public class Region {
+ 			for (Scenery object : r.addSceneries) {
+ 				SceneryBuilder.add(object);
+ 			}
++			for (int x = -1; x <= 1; x++) {
++				for (int y = -1; y <= 1; y++) {
++					Region beside = (x | y) == 0 ? null : RegionManager.known(r.x + x, r.y + y);
++					if (beside != null) beside.giveEdges(r);
++				}
++			}
++			r.changed = false;
++			for (RegionChunk[][] column : chunks) for (RegionChunk[] stack : column) for (RegionChunk chunk : stack) chunk.trim();
++			if (!dynamic && !build && !r.isViewed()) r.dropBlankChunks();
+ 		} catch (Throwable e) {
+ 			e.printStackTrace();
+ 		}
+@@ -371,7 +487,7 @@ public class Region {
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
+ 				for (int z = 0; z < PLANES; z++) {
+-					if (!force && !chunks[x][y][z].getPlayers().isEmpty()) {
++					if (!force && chunks != null && chunks[x][y][z] != null && !chunks[x][y][z].getPlayers().isEmpty()) {
+ 						log(CommunicationInfo.class, Log.ERR, "Players still in region! (region id " + getId() + "; " + chunks[x][y][z].getPlayers().size() + " players on a chunk)");
+ 						flagActive();
+ 						return false;
+@@ -382,18 +498,33 @@ public class Region {
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
+ 				for (int z = 0; z < PLANES; z++) {
++					if (chunks == null || chunks[x][y][z] == null) continue;
++					RegionChunk chunk = chunks[x][y][z]; // what follows may let go of it
+ 					if (!(this instanceof DynamicRegion)) {
+-						ArrayList<NPC> npcs = new ArrayList<>(chunks[x][y][z].getNpcs());
++						ArrayList<NPC> npcs = new ArrayList<>(chunk.getNpcs());
+ 						for (NPC npc : npcs) {
+ 							npc.onRegionInactivity();
++							core.game.system.config.NPCSpawner.leave(npc, this);
+ 						}
+ 					}
+-					chunks[x][y][z].clear();
++					chunk.clear();
+ 				}
+ 			}
+ 		}
+ 		loaded = false;
+ 		activityPulse.stop();
++		edges = null;
++		if (!(this instanceof DynamicRegion)) {
++			for (int x = 0; x < CHUNKS_SIZE && chunks != null; x++) {
++				for (int y = 0; y < CHUNKS_SIZE; y++) {
++					for (int z = 0; z < PLANES; z++) {
++						if (chunks[x][y][z] != null) chunks[x][y][z].getFlags().clearLand();
++					}
++				}
++			}
++			core.game.world.map.build.RegionFlags.forget(getId());
++			dropBlankChunks();
++		}
+ 		return true;
+ 	}
+ 
+@@ -580,6 +711,7 @@ public class Region {
+ 		ArrayList<Scenery> list = new ArrayList<>();
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
++				if (chunks == null || chunks[x][y][z] == null) continue;
+ 				RegionChunk chunk = chunks[x][y][z];
+ 				for (int offsetX = 0; offsetX < RegionChunk.SIZE; offsetX++) {
+ 					for (int offsetY = 0; offsetY < RegionChunk.SIZE; offsetY++) {
+@@ -600,6 +732,7 @@ public class Region {
+ 		ArrayList<NPC> list = new ArrayList<>();
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
++				if (chunks == null || chunks[x][y][z] == null) continue;
+ 				RegionChunk chunk = chunks[x][y][z];
+ 				list.addAll(chunk.getNpcs());
+ 			}
+@@ -611,6 +744,7 @@ public class Region {
+ 		ArrayList<Player> list = new ArrayList<>();
+ 		for (int x = 0; x < CHUNKS_SIZE; x++) {
+ 			for (int y = 0; y < CHUNKS_SIZE; y++) {
++				if (chunks == null || chunks[x][y][z] == null) continue;
+ 				RegionChunk chunk = chunks[x][y][z];
+ 				list.addAll(chunk.getPlayers());
+ 			}
+diff --git a/src/main/core/game/world/map/RegionChunk.java b/src/main/core/game/world/map/RegionChunk.java
+index 502edc6..35f7128 100644
+--- a/src/main/core/game/world/map/RegionChunk.java
++++ b/src/main/core/game/world/map/RegionChunk.java
+@@ -87,7 +87,7 @@ public class RegionChunk {
+ 	/**
+ 	 * The update flags.
+ 	 */
+-	private final List<UpdateFlag<?>> updateFlags = new ArrayList<>(20);
++	private final List<UpdateFlag<?>> updateFlags = new ArrayList<>(0);
+ 
+ 	/**
+ 	 * The region flags.
+@@ -102,24 +102,108 @@ public class RegionChunk {
+ 	/**
+ 	 * The players on this chunk.
+ 	 */
+-	private final List<Player> players = new ArrayList<>();
++	private final List<Player> players = new ArrayList<>(0);
+ 
+ 	/**
+ 	 * The NPCs on this chunk.
+ 	 */
+-	private final List<NPC> npcs = new ArrayList<>();
++	private final List<NPC> npcs = new ArrayList<>(0);
+ 
+ 	/**
+ 	 * Constructs a new {@code RegionChunk} {@code Object}.
+ 	 * @param base The base location of the region chunk.
+ 	 * @param rotation The rotation.
+ 	 */
++	// Most tiles have nothing on them, so they share one empty list, which is replaced by a real one before writing.
++	private static final Scenery[] NOTHING = new Scenery[ARRAY_SIZE];
++	private static final Scenery[][] EMPTY_ROW = new Scenery[SIZE][];
++	private static final Scenery[][][] EMPTY_GRID = new Scenery[SIZE][][];
++	static {
++		java.util.Arrays.fill(EMPTY_ROW, NOTHING);
++		java.util.Arrays.fill(EMPTY_GRID, EMPTY_ROW);
++	}
++
++	private static Scenery[][][] emptyGrid() {
++		return EMPTY_GRID;
++	}
++
++	private Scenery[] own(boolean stat, int x, int y) {
++		Scenery[][][] grid = stat ? statObjects : objects;
++		if (grid == EMPTY_GRID) {
++			grid = EMPTY_GRID.clone();
++			if (stat) statObjects = grid; else objects = grid;
++		}
++		if (grid[x] == EMPTY_ROW) grid[x] = EMPTY_ROW.clone();
++		if (grid[x][y] == NOTHING) grid[x][y] = new Scenery[ARRAY_SIZE];
++		return grid[x][y];
++	}
++
++	/**
++	 * What the map has here, one number for each: the id, then 5 bits of type, 2 of rotation and 3 each of x and y. They are
++	 * turned into sceneries the first time something looks at one.
++	 */
++	private int[] packed;
++	private int packedCount;
++
++	/** Adds a scenery of the map. */
++	public void addPacked(int id, int type, int rotation, int x, int y) {
++		if (packed == null) {
++			packed = new int[8];
++		} else if (packedCount == packed.length) {
++			packed = java.util.Arrays.copyOf(packed, packedCount * 2);
++		}
++		packed[packedCount++] = id << 13 | type << 8 | rotation << 6 | x << 3 | y;
++	}
++
++	/** Gives back the room that was kept for more. */
++	void trim() {
++		if (packed != null && packed.length != packedCount) {
++			packed = java.util.Arrays.copyOf(packed, packedCount);
++		}
++	}
++
++	private void unpack() {
++		if (packed == null) {
++			return;
++		}
++		int[] all = packed;
++		packed = null;
++		for (int i = 0; i < packedCount; i++) {
++			int p = all[i], x = p >> 3 & 7, y = p & 7;
++			Scenery object = new Scenery(p >>> 13, currentBase.transform(x, y, 0), p >> 8 & 31, p >> 6 & 3);
++			object.setActive(true);
++			object.setRenderable(true);
++			addStatDyn(object, x, y);
++		}
++		packedCount = 0;
++	}
++
++	/** Whether the map has something on a tile, without making it. */
++	private boolean nothingAt(int x, int y) {
++		if (packed == null) {
++			return false;
++		}
++		int tile = x << 3 | y;
++		for (int i = 0; i < packedCount; i++) {
++			if ((packed[i] & 63) == tile) {
++				return false;
++			}
++		}
++		return true;
++	}
++
++	/** Whether there is nothing here that a new chunk would not have. */
++	boolean isBlank() {
++		return packed == null && players.isEmpty() && npcs.isEmpty() && (items == null || items.isEmpty()) && updateFlags.isEmpty()
++			&& statObjects == EMPTY_GRID && objects == EMPTY_GRID && !flags.hasLand() && !projectileFlags.hasLand();
++	}
++
+ 	public RegionChunk(Location base, int rotation) {
+ 		this.base = base;
+ 		this.currentBase = base;
+ 		this.rotation = rotation;
+-		this.statObjects = new Scenery[SIZE][SIZE][ARRAY_SIZE];
+-		this.objects = new Scenery[SIZE][SIZE][ARRAY_SIZE];
++		this.statObjects = emptyGrid();
++		this.objects = emptyGrid();
+ 		this.flags = new ChunkFlags(base.getX(), base.getY(), base.getZ());
+ 		this.projectileFlags = new ChunkFlags(base.getX(), base.getY(), base.getZ(), true);
+ 	}
+@@ -128,6 +212,7 @@ public class RegionChunk {
+ 	 * Corrects objects' Locations when copying them from a template region into an instance - public version.
+ 	 */
+ 	public void rebaseObjects() {
++		unpack();
+ 		rebaseObjects(statObjects);
+ 		rebaseObjects(objects);
+ 	}
+@@ -136,6 +221,7 @@ public class RegionChunk {
+ 	 * Corrects objects' Locations when copying them from a template region into an instance - private version.
+ 	 */
+ 	private void rebaseObjects(Scenery[][][] objects) {
++		if (objects == EMPTY_GRID) return;
+ 		for (int i = 0; i < ARRAY_SIZE; i++) {
+ 			for (int x = 0; x < SIZE; x++) {
+ 				for (int y = 0; y < SIZE; y++) {
+@@ -152,7 +238,8 @@ public class RegionChunk {
+ 	/**
+ 	 * Makes a deep copy of an object list - private version.
+ 	 */
+-	private void copyObjects(Scenery[][][] src, Scenery[][][] dest) {
++	private void copyObjects(Scenery[][][] src, RegionChunk to, boolean stat) {
++		if (src == EMPTY_GRID) return;
+ 		for (int x = 0; x < SIZE; x++) {
+ 			for (int y = 0; y < SIZE; y++) {
+ 				for (int i = 0; i < ARRAY_SIZE; i++) {
+@@ -162,12 +249,12 @@ public class RegionChunk {
+ 					}
+ 					Scenery copy = o.transform(o.getId());
+ 					if (o instanceof Constructed) {
+-						dest[x][y][i] = copy.asConstructed();
++						to.own(stat, x, y)[i] = copy.asConstructed();
+ 					} else {
+-						dest[x][y][i] = copy;
++						to.own(stat, x, y)[i] = copy;
+ 					}
+-					dest[x][y][i].setActive(o.isActive());
+-					dest[x][y][i].setRenderable(o.isRenderable());
++					to.own(stat, x, y)[i].setActive(o.isActive());
++					to.own(stat, x, y)[i].setRenderable(o.isRenderable());
+ 				}
+ 			}
+ 		}
+@@ -178,9 +265,10 @@ public class RegionChunk {
+ 	 * @return The destination chunk.
+ 	 */
+ 	public RegionChunk copy() {
++		unpack();
+ 		RegionChunk chunk = new RegionChunk(base, rotation);
+-		copyObjects(statObjects, chunk.statObjects); // note that the objects' locations have not been repointed to the new chunk yet, since we don't know _where_ the new chunk will be at this point
+-		copyObjects(objects, chunk.objects);
++		copyObjects(statObjects, chunk, true); // note that the objects' locations have not been repointed to the new chunk yet, since we don't know _where_ the new chunk will be at this point
++		copyObjects(objects, chunk, false);
+ 		return chunk;
+ 	}
+ 
+@@ -190,11 +278,12 @@ public class RegionChunk {
+ 	 * @param object The object to add.
+ 	 */
+ 	public void addStatDyn(Scenery object, int chunkOffsetX, int chunkOffsetY) {
++		unpack();
+ 		for (int i = 0; i < ARRAY_SIZE; i++) {
+ 			Scenery current = statObjects[chunkOffsetX][chunkOffsetY][i];
+ 			if (current == null) {
+-				statObjects[chunkOffsetX][chunkOffsetY][i] = object;
+-				objects[chunkOffsetX][chunkOffsetY][i] = object.transform(object.getId()); // deep copy so that active/renderable flags don't synchronize across multiple copies of e.g. a POH
++				own(true, chunkOffsetX, chunkOffsetY)[i] = object;
++				own(false, chunkOffsetX, chunkOffsetY)[i] = object.transform(object.getId()); // deep copy so that active/renderable flags don't synchronize across multiple copies of e.g. a POH
+ 				return;
+ 			}
+ 			if (current.getId() == object.getId()) {
+@@ -214,12 +303,13 @@ public class RegionChunk {
+ 	 * @return The slot it was added into.
+ 	 */
+ 	public int add(Scenery object) {
++		unpack();
+ 		int chunkOffsetX = object.getLocation().getChunkOffsetX();
+ 		int chunkOffsetY = object.getLocation().getChunkOffsetY();
+ 		for (int i = 0; i < ARRAY_SIZE; i++) {
+ 			Scenery current = objects[chunkOffsetX][chunkOffsetY][i];
+ 			if (current == null) {
+-				objects[chunkOffsetX][chunkOffsetY][i] = object.asConstructed();
++				own(false, chunkOffsetX, chunkOffsetY)[i] = object.asConstructed();
+ 				object.setRenderable(true);
+ 				object.setActive(true);
+ 				return i;
+@@ -319,6 +409,7 @@ public class RegionChunk {
+ 			log(this.getClass(), Log.ERR, "Region chunk was already rotated!");
+ 			return;
+ 		}
++		unpack();
+ 		Scenery[][][] oldStat = new Scenery[SIZE][SIZE][ARRAY_SIZE];
+ 		Scenery[][][] oldDyn = new Scenery[SIZE][SIZE][ARRAY_SIZE];
+ 		for (int x = 0; x < SIZE; x++) {
+@@ -333,8 +424,8 @@ public class RegionChunk {
+ 				}
+ 			}
+ 		}
+-		statObjects = new Scenery[SIZE][SIZE][ARRAY_SIZE];
+-		objects = new Scenery[SIZE][SIZE][ARRAY_SIZE];
++		statObjects = emptyGrid();
++		objects = emptyGrid();
+ 		switch (direction) {
+ 			case NORTH: rotation = NORTH_ROTATION; break;
+ 			case EAST:  rotation = EAST_ROTATION; break;
+@@ -355,7 +446,7 @@ public class RegionChunk {
+ 						Scenery obj = stat.transform(stat.getId(), (stat.getRotation() + rotation) % NUMBER_OF_CARDINAL_ROTATIONS, stat.getLocation().transform(newX - x, newY - y, 0));
+ 						for (int j = 0; j < ARRAY_SIZE; j++) {
+ 							if (statObjects[newX][newY][j] == null) {
+-								statObjects[newX][newY][j] = obj;
++								own(true, newX, newY)[j] = obj;
+ 								break;
+ 							}
+ 						}
+@@ -431,18 +522,15 @@ public class RegionChunk {
+ 	 */
+ 	public void clear() {
+ 		updateFlags.clear();
++		packed = null;
++		packedCount = 0;
+ 		Region region = RegionManager.forId(currentBase.getRegionId());
+ 		if (items != null && region instanceof DynamicRegion) {
+ 			items.clear();
+ 			items = null;
+ 		}
+-		for (int x = 0; x < SIZE; x++) {
+-			for (int y = 0; y < SIZE; y++) {
+-				for (int i = 0; i < ARRAY_SIZE; i++) {
+-					statObjects[x][y][i] = objects[x][y][i] = null;
+-				}
+-			}
+-		}
++		statObjects = emptyGrid();
++		objects = emptyGrid();
+ 	}
+ 
+ 	/**
+@@ -464,9 +552,10 @@ public class RegionChunk {
+ 	 */
+ 	protected boolean appendUpdate(Player player, IoBuffer buffer) {
+ 		boolean updated = false;
+-		for (int x = 0; x < SIZE; x++) {
++		if (objects != EMPTY_GRID || statObjects != EMPTY_GRID) for (int x = 0; x < SIZE; x++) {
+ 			for (int y = 0; y < SIZE; y++) {
+ 				for (int i = 0; i < ARRAY_SIZE; i++) {
++					if (objects[x] == EMPTY_ROW && statObjects[x] == EMPTY_ROW) break;
+ 					Scenery dyn = objects[x][y][i];
+ 					Scenery stat = statObjects[x][y][i];
+ 					if (stat == null && dyn == null) {
+@@ -613,6 +702,8 @@ public class RegionChunk {
+ 	 * @return The objects.
+ 	 */
+ 	public Scenery[] getObjects(int chunkOffsetX, int chunkOffsetY) {
++		if (nothingAt(chunkOffsetX, chunkOffsetY)) return NOTHING;
++		unpack();
+ 		return objects[chunkOffsetX][chunkOffsetY];
+ 	}
+ 
+@@ -623,6 +714,8 @@ public class RegionChunk {
+ 	 * @return The objects.
+ 	 */
+ 	public Scenery[] getStatObjects(int chunkOffsetX, int chunkOffsetY) {
++		if (nothingAt(chunkOffsetX, chunkOffsetY)) return NOTHING;
++		unpack();
+ 		return statObjects[chunkOffsetX][chunkOffsetY];
+ 	}
+ 
+@@ -631,6 +724,7 @@ public class RegionChunk {
+ 	 * @return The static objects.
+ 	 */
+ 	public Scenery[][][] getStatObjects() {
++		unpack();
+ 		return statObjects;
+ 	}
+ 
+@@ -639,6 +733,7 @@ public class RegionChunk {
+ 	 * @return The objects.
+ 	 */
+ 	public Scenery[][][] getObjects() {
++		unpack();
+ 		return objects;
+ 	}
+ 
+@@ -650,6 +745,8 @@ public class RegionChunk {
+ 	 * @param type The scenery type. Ignored if objectId is set to >= -1.
+ 	 */
+ 	public int getIndex(int x, int y, int objectId, int type) {
++		if (nothingAt(x, y)) return -1;
++		unpack();
+ 		for (int i = 0; i < ARRAY_SIZE; i++) {
+ 			Scenery o = objects[x][y][i];
+ 			if (o != null) {
+@@ -747,8 +844,8 @@ public class RegionChunk {
+ 		for (int x = 0; x < SIZE; x++) {
+ 			for (int y = 0; y < SIZE; y++) {
+ 				// Import the landscape flags from the template chunk to the new chunk
+-				flags.getLandscape()[x][y] = from.getFlags().getLandscape()[x][y];
+-				projectileFlags.getLandscape()[x][y] = from.getProjectileFlags().getLandscape()[x][y];
++				flags.setLand(x, y, from.getFlags().isLand(x, y));
++				projectileFlags.setLand(x, y, from.getProjectileFlags().isLand(x, y));
+ 				// Reflag any objects
+ 				for (int i = 0; i < ARRAY_SIZE; i++) {
+ 					Scenery obj = objects[x][y][i];
+diff --git a/src/main/core/game/world/map/RegionManager.kt b/src/main/core/game/world/map/RegionManager.kt
+index b049f91..7f7423e 100644
+--- a/src/main/core/game/world/map/RegionManager.kt
++++ b/src/main/core/game/world/map/RegionManager.kt
+@@ -7,6 +7,8 @@ import core.game.node.entity.npc.NPC
+ import core.game.node.entity.player.Player
+ import core.game.node.scenery.Scenery
+ import core.game.world.map.zone.ZoneBorders
++import core.game.world.map.build.DynamicRegion
++import core.game.world.map.build.RegionFlags
+ import core.tools.Log
+ import core.tools.RandomFunction
+ import java.util.*
+@@ -21,9 +23,10 @@ object RegionManager {
+     /**
+      * The region cache mapping.
+      */
+-    private val REGION_CACHE: MutableMap<Int, Region> = HashMap()
+-    @JvmStatic val CLIPPING_FLAGS = HashMap<Int, Array<Int>>()
+-    @JvmStatic val PROJECTILE_FLAGS = HashMap<Int, Array<Int>>()
++    private val REGIONS = arrayOfNulls<Array<Region?>>(256)
++
++    /** How many times land was read from the cache. */
++    @JvmField var loads = 0
+ 
+     private val LOCK = ReentrantLock()
+ 
+@@ -34,17 +37,59 @@ object RegionManager {
+      */
+     @JvmStatic
+     fun forId(regionId: Int): Region {
+-        if (LOCK.tryLock() || LOCK.tryLock(10000, TimeUnit.MILLISECONDS)) {
+-            var region = REGION_CACHE[regionId]
+-            if (region == null) {
+-                region = Region((regionId shr 8) and 0xFF, regionId and 0xFF)
+-                REGION_CACHE[regionId] = region
+-            }
+-            LOCK.unlock()
+-            return REGION_CACHE[regionId]!!
++        val row = REGIONS[(regionId shr 8) and 0xFF]
++        val region = if (row == null) null else row[regionId and 0xFF]
++        return region ?: make(regionId)
++    }
++
++    @Synchronized
++    private fun make(regionId: Int): Region {
++        known((regionId shr 8) and 0xFF, regionId and 0xFF)?.let { return it }
++        val region = Region((regionId shr 8) and 0xFF, regionId and 0xFF)
++        put(regionId, region)
++        return region
++    }
++
++    private fun put(regionId: Int, region: Region?) {
++        val x = (regionId shr 8) and 0xFF
++        val row = REGIONS[x] ?: arrayOfNulls<Region>(256).also { REGIONS[x] = it }
++        row[regionId and 0xFF] = region
++    }
++
++    /** The region if there is one already. */
++    @JvmStatic
++    fun known(x: Int, y: Int): Region? {
++        if (x < 0 || y < 0 || x > 255 || y > 255) return null
++        val row = REGIONS[x] ?: return null
++        return row[y]
++    }
++
++    private const val IDLE_TICKS = 50
++
++    /** Lets go of land that was only looked at in passing. Regions players see go through their own timer. */
++    @JvmStatic
++    fun dropIdle(now: Int) {
++        for (row in REGIONS) for (region in row ?: continue) {
++            if (region == null || region is DynamicRegion || region.changed || !region.isLoaded || region.isActive || region.isViewed || now - region.lastUse < IDLE_TICKS) continue
++            region.unload(true)
+         }
+-        log(this::class.java, Log.ERR, "UNABLE TO OBTAIN LOCK WHEN GETTING REGION BY ID. RETURNING BLANK REGION.")
+-        return Region(0, 0)
++        core.game.system.config.NPCSpawner.dropLoose(now)
++    }
++
++    /**
++     * A wall at the edge of a chunk also blocks the tile beyond it. If that is in a region that is not loaded, the wall is
++     * remembered until it is, because loading it now would go on to the next region, and the next.
++     */
++    @JvmStatic
++    fun crossFlag(fromX: Int, fromY: Int, z: Int, x: Int, y: Int, projectile: Boolean, flag: Int, add: Boolean) {
++        val to = forId((x shr 6 shl 8) or (y shr 6))
++        val from = forId((fromX shr 6 shl 8) or (fromY shr 6))
++        if (to !== from && !to.isLoaded && to !is DynamicRegion && to.hasMap()) {
++            from.keepEdge(x, y, z, projectile, flag, add)
++            return
++        }
++        if (to !== from && to !is DynamicRegion) from.keepEdge(x, y, z, projectile, flag, add) // for when it is loaded again
++        if (add) addClippingFlag(z, x, y, projectile, flag) else removeClippingFlag(z, x, y, projectile, flag)
+     }
+ 
+     /**
+@@ -53,8 +98,8 @@ object RegionManager {
+     @JvmStatic
+     fun apply(callback: (r: Region) -> Unit) {
+         if (LOCK.tryLock() || LOCK.tryLock(10000,TimeUnit.MILLISECONDS)) {
+-            for (r in REGION_CACHE.values) {
+-                if (r.isActive) {
++            for (row in REGIONS) for (r in row ?: continue) {
++                if (r != null && r.isActive) {
+                     callback(r)
+                 }
+             }
+@@ -71,7 +116,7 @@ object RegionManager {
+      */
+     @JvmStatic
+     fun getClippingFlag(z: Int, x: Int, y: Int): Int {
+-        return getClippingFlag(Location(x, y, z))
++        return flagAt(z and 3, x, y, false)
+     }
+ 
+     /**
+@@ -81,26 +126,17 @@ object RegionManager {
+      */
+     @JvmStatic
+     fun getClippingFlag(loc: Location, projectile: Boolean = false) : Int {
+-        val region = forId(loc.regionId)
+-        Region.load(region)
++        return flagAt(loc.z, loc.x, loc.y, projectile)
++    }
++
++    private fun flagAt(z: Int, x: Int, y: Int, projectile: Boolean): Int {
++        val id = (x shr 6 shl 8) or (y shr 6)
++        val region = forId(id)
++        if (region.isLoaded) region.lastUse = core.game.world.GameWorld.ticks else Region.load(region)
+         if (!region.isHasFlags) {
+             return -1
+         }
+-        // Index by absChunkX and absChunkY coordinates; these give the position of the chunk on the world map. Together with chunkOffsetX and chunkOffsetY, they identify individual tiles.
+-        val (key, index) = getFlagIndex(loc.absChunkX, loc.absChunkY, loc.z, loc.chunkOffsetX, loc.chunkOffsetY)
+-        return getFlags(key, projectile)[index]
+-    }
+-
+-    private fun getFlagIndex(absChunkX: Int, absChunkY: Int, z: Int, chunkOffsetX: Int, chunkOffsetY: Int) : Pair<Int, Int> {
+-        return Pair((z shl 22) or (absChunkX shl 11) or absChunkY, (chunkOffsetX * 8) + chunkOffsetY)
+-    }
+-
+-    @JvmStatic
+-    fun getFlags(chunkId: Int, projectile: Boolean) : Array<Int> {
+-        return if (projectile)
+-            PROJECTILE_FLAGS.getOrPut(chunkId) { Array(64){0} }
+-        else
+-            CLIPPING_FLAGS.getOrPut(chunkId) { Array(64){-1} }
++        return RegionFlags.of(id).get(RegionFlags.slot(x, y, z), ((x and 7) shl 3) or (y and 7), projectile)
+     }
+ 
+     /**
+@@ -137,10 +173,8 @@ object RegionManager {
+         if (!region.isHasFlags) {
+             return false
+         }
+-        if (loc.chunk.flags.landscape == null) {
+-            return false
+-        }
+-        return loc.chunk.flags.landscape[loc.chunkOffsetX][loc.chunkOffsetY]
++        val chunk = region.chunkIfAny(loc.chunkX, loc.chunkY, loc.z) ?: return false
++        return chunk.flags.isLand(loc.chunkOffsetX, loc.chunkOffsetY)
+     }
+ 
+     /**
+@@ -218,7 +252,7 @@ object RegionManager {
+      */
+     @JvmStatic
+     fun getProjectileFlag(z: Int, x: Int, y: Int): Int {
+-        return getClippingFlag(Location(x, y, z), true)
++        return flagAt(z and 3, x, y, true)
+     }
+ 
+     /**
+@@ -329,7 +363,7 @@ object RegionManager {
+         val loc = Location(x, y, z)
+         val region = forId(loc.regionId)
+         Region.load(region)
+-        val chunk = region.chunks[loc.chunkX][loc.chunkY][loc.z]
++        val chunk = region.chunkIfAny(loc.chunkX, loc.chunkY, loc.z) ?: return null
+         val index = chunk.getIndex(loc.chunkOffsetX, loc.chunkOffsetY, objectId, type)
+         if (index == -1) {
+             return null
+@@ -349,7 +383,7 @@ object RegionManager {
+     @JvmStatic
+     fun getRegionChunk(l: Location): RegionChunk {
+         val regionId = ((l.x shr 6) shl 8) or (l.y shr 6)
+-        return forId(regionId).chunks[l.chunkX][l.chunkY][l.z]
++        return forId(regionId).chunkAt(l.chunkX, l.chunkY, l.z)
+     }
+ 
+     /**
+@@ -396,7 +430,7 @@ object RegionManager {
+         val radius = (distance / 8) + 1
+         for (cx in (location.absChunkX - radius)..(location.absChunkX + radius)) {
+             for (cy in (location.absChunkY - radius)..(location.absChunkY + radius)) {
+-                val chunk = Location(cx shl 3, cy shl 3, location.z).chunk
++                val chunk = known(cx shr 3, cy shr 3)?.chunkIfAny(cx and 7, cy and 7, location.z) ?: continue
+                 if (T::class.java.isAssignableFrom(Player::class.java)) {
+                     entities.addAll(chunk.players.filterIsInstance<T>())
+                 }
+@@ -409,7 +443,22 @@ object RegionManager {
+         return entities.filter { b.insideBorder(it.location.x, it.location.y) }
+     }
+     @JvmStatic fun getLocalEntities(location: Location, distance: Int) = getLocalEntitiesOfType<Entity>(location, distance)
+-    @JvmStatic fun getLocalPlayers(location: Location, distance: Int) = getLocalEntitiesOfType<Player>(location, distance)
++    @JvmStatic fun getLocalPlayers(location: Location, distance: Int): List<Player> {
++        val all = core.game.world.update.UpdateSequence.renderablePlayers
++        if (all.isWaiting || all.size > 16) return getLocalEntitiesOfType<Player>(location, distance)
++        var found: ArrayList<Player>? = null
++        val x = location.x
++        val y = location.y
++        for (i in 0 until all.size) {
++            val player = all[i]
++            val at = player.location
++            if (at.x < x - distance || at.x > x + distance || at.y < y - distance || at.y > y + distance || at.z != location.z) continue
++            if (known(at.x shr 6, at.y shr 6)?.chunkIfAny(at.chunkX, at.chunkY, at.z)?.players?.contains(player) != true) continue
++            if (found == null) found = ArrayList(4)
++            found.add(player)
++        }
++        return found ?: emptyList()
++    }
+     @JvmStatic fun getLocalNPCs(location: Location, distance: Int) = getLocalEntitiesOfType<NPC>(location, distance)
+     @JvmStatic fun getLocalPlayers(location: Location): List<Player> = getLocalPlayers(location, MapDistance.RENDERING.distance)
+     @JvmStatic fun getLocalNPCs(location: Location): List<NPC> = getLocalNPCs(location, MapDistance.RENDERING.distance)
+@@ -484,7 +533,7 @@ object RegionManager {
+     @JvmStatic
+     fun addRegion(id: Int, region: Region){
+         if(lock.tryLock() || LOCK.tryLock(10000, TimeUnit.MILLISECONDS)) {
+-            REGION_CACHE[id] = region
++            put(id, region)
+             LOCK.unlock()
+         }
+     }
+@@ -492,21 +541,13 @@ object RegionManager {
+     @JvmStatic
+     fun removeRegion(id: Int) {
+         if (lock.tryLock() || LOCK.tryLock(10000, TimeUnit.MILLISECONDS)) {
+-            val r = REGION_CACHE.remove(id)
++            val r = known((id shr 8) and 0xFF, id and 0xFF)
++            put(id, null)
+             r?.flagInactive(true)
+             LOCK.unlock()
+         }
+     }
+ 
+-    /**
+-     * Gets the regionCache.
+-     * @return The regionCache.
+-     */
+-    val regionCache: Map<Int, Region>
+-       @JvmStatic get(){
+-            return REGION_CACHE
+-       }
+-
+     val lock: ReentrantLock
+         @JvmStatic get() = LOCK
+ }
+diff --git a/src/main/core/game/world/map/build/ChunkFlags.java b/src/main/core/game/world/map/build/ChunkFlags.java
+index eb98996..8d5d952 100644
+--- a/src/main/core/game/world/map/build/ChunkFlags.java
++++ b/src/main/core/game/world/map/build/ChunkFlags.java
+@@ -2,8 +2,6 @@ package core.game.world.map.build;
+ 
+ import core.game.world.map.RegionChunk;
+ import core.game.world.map.RegionManager;
+-import kotlin.Pair;
+-
+ import static java.lang.Math.max;
+ 
+ /**
+@@ -41,7 +39,11 @@ public final class ChunkFlags {
+ 	/**
+ 	 * The landscape data.
+ 	 */
+-	private boolean[][] landscape;
++	private long landscape;
++
++	private final int slot;
++	private RegionFlags home;
++	private int homeAge;
+ 	
+ 	/**
+ 	 * If the flags are set for projectile clipping
+@@ -68,7 +70,7 @@ public final class ChunkFlags {
+ 		this.baseY = y;
+ 		this.baseZ = z;
+ 		this.projectile = projectile;
+-		this.landscape = new boolean[RegionChunk.SIZE][RegionChunk.SIZE]; // all false by default, thanks Java
++		this.slot = RegionFlags.slot(x, y, z);
+ 	}
+ 
+ 	/**
+@@ -132,7 +134,7 @@ public final class ChunkFlags {
+ 		if (x > -1 && x < 8 && y > -1 && y < 8) {
+ 			addFlag(x, y, clipdata);
+ 		} else {
+-			RegionManager.addClippingFlag(baseZ, baseX + x, baseY + y, projectile, clipdata);
++			RegionManager.crossFlag(baseX, baseY, baseZ, baseX + x, baseY + y, projectile, clipdata, true);
+ 		}
+ 	}
+ 
+@@ -166,42 +168,45 @@ public final class ChunkFlags {
+ 		if (x >= 0 && x < RegionChunk.SIZE && y >= 0 && y < RegionChunk.SIZE) {
+ 			removeFlag(x, y, clipdata);
+ 		} else {
+-			RegionManager.removeClippingFlag(baseZ, baseX + x, baseY + y, projectile, clipdata);
++			RegionManager.crossFlag(baseX, baseY, baseZ, baseX + x, baseY + y, projectile, clipdata, false);
+ 		}
+ 	}
+ 
+-	private Pair<Integer, Integer> getFlagIndex(int x, int y) {
+-		return new Pair<>((baseZ << 22) | ((baseX >> 3) << 11) | (baseY >> 3), (x * 8) + y);
++	private RegionFlags home() {
++		if (home == null || homeAge != RegionFlags.age) {
++			home = RegionFlags.of(baseX >> 6 << 8 | baseY >> 6);
++			homeAge = RegionFlags.age;
++		}
++		return home;
+ 	}
+ 
+ 	public int getFlag(int x, int y) {
+-		Pair<Integer, Integer> indices = getFlagIndex(x, y);
+-		return RegionManager.getFlags(indices.getFirst(), projectile)[indices.getSecond()];
++		return home().get(slot, x << 3 | y, projectile);
+ 	}
+ 
+ 	public void addFlag(int x, int y, int clipdata) {
+-		int current = getFlag(x, y);
+-		Pair<Integer, Integer> indices = getFlagIndex(x, y);
+-		RegionManager.getFlags(indices.getFirst(), projectile)[indices.getSecond()] = max(0, current) | clipdata;
++		int[] own = home().own(slot, projectile);
++		int i = x << 3 | y;
++		own[i] = max(0, own[i]) | clipdata;
+ 	}
+ 
+ 	public void removeFlag(int x, int y, int clipdata) {
+ 		int current = getFlag(x, y);
+-		Pair<Integer, Integer> indices = getFlagIndex(x, y);
+ 		if ((current & clipdata) == 0) return;
+-		current = max(0, current) & ~clipdata;
+-
+-		RegionManager.getFlags(indices.getFirst(), projectile)[indices.getSecond()] = current;
++		home().own(slot, projectile)[x << 3 | y] = max(0, current) & ~clipdata;
+ 	}
+ 
+ 	public void clearFlag(int x, int y) {
+-		Pair<Integer, Integer> indices = getFlagIndex(x, y);
+-		RegionManager.getFlags(indices.getFirst(), projectile)[indices.getSecond()] = 0;
++		home().own(slot, projectile)[x << 3 | y] = 0;
+ 	}
+ 
+ 	public void invalidateFlag(int x, int y) {
+-		Pair<Integer, Integer> indices = getFlagIndex(x, y);
+-		RegionManager.getFlags(indices.getFirst(), projectile)[indices.getSecond()] = -1;
++		home().own(slot, projectile)[x << 3 | y] = -1;
++	}
++
++	/** Marks every tile that has no flags yet as walkable. */
++	public void flagEmptyChunk() {
++		home().open(slot);
+ 	}
+ 
+ 	/**
+@@ -522,19 +527,20 @@ public final class ChunkFlags {
+ 		return baseZ;
+ 	}
+ 
+-	/**
+-	 * Gets the landscape.
+-	 * @return The landscape.
+-	 */
+-	public boolean[][] getLandscape() {
+-		return landscape;
++	public boolean isLand(int x, int y) {
++		return (landscape >>> (x << 3 | y) & 1) != 0;
+ 	}
+-	
+-	/**
+-	 * Sets the landscape.
+-	 * @param landscape The landscape to set.
+-	 */
+-	public void setLandscape(boolean[][] landscape) {
+-		this.landscape = landscape;
++
++	public void setLand(int x, int y, boolean land) {
++		long bit = 1L << (x << 3 | y);
++		landscape = land ? landscape | bit : landscape & ~bit;
++	}
++
++	public void clearLand() {
++		landscape = 0;
++	}
++
++	public boolean hasLand() {
++		return landscape != 0;
+ 	}
+ }
+diff --git a/src/main/core/game/world/map/build/DynamicRegion.java b/src/main/core/game/world/map/build/DynamicRegion.java
+index e224544..757095b 100644
+--- a/src/main/core/game/world/map/build/DynamicRegion.java
++++ b/src/main/core/game/world/map/build/DynamicRegion.java
+@@ -74,19 +74,8 @@ public final class DynamicRegion extends Region {
+ 		super(x, y);
+ 		this.regionId = regionId;
+ 		// Reset any stale flags at this region's chunk coordinates
+-		for (int chunkX = 0; chunkX < CHUNKS_SIZE; chunkX++) {
+-			for (int chunkY = 0; chunkY < CHUNKS_SIZE; chunkY++) {
+-				for (int cz = 0; cz < Region.PLANES; cz++) {
+-					RegionChunk chunk = chunks[chunkX][chunkY][cz];
+-					for (int chunkOffsetX = 0; chunkOffsetX < 8; chunkOffsetX++) {
+-						for (int chunkOffsetY = 0; chunkOffsetY < 8; chunkOffsetY++) {
+-							chunk.getFlags().invalidateFlag(chunkOffsetX, chunkOffsetY); // the 'invalid' value of -1 triggers reloading
+-							chunk.getProjectileFlags().clearFlag(chunkOffsetX, chunkOffsetY); // the 'clear' value of 0 is the default state
+-						}
+-					}
+-				}
+-			}
+-		}
++		RegionFlags.forget(x << 8 | y);
++		getChunks();
+ 	}
+ 
+ 	public DynamicRegion(@NotNull ZoneBorders borders) {
+@@ -290,6 +279,7 @@ public final class DynamicRegion extends Region {
+ 		Region.load(DynamicRegion.this);
+ 		chunks[x][y][z] = replacement;
+ 		Region.load(fromRegion);
++		if (!(fromRegion instanceof DynamicRegion)) core.game.system.config.NPCSpawner.lend(fromRegion);
+ 		RegionChunk orig = fromRegion.getChunks()[x][y][z];
+ 		Location currentBase = getBaseLocation().transform(x << 3, y << 3, z);
+ 		replacement.setCurrentBase(currentBase);
+diff --git a/src/main/core/game/world/map/build/LandscapeParser.java b/src/main/core/game/world/map/build/LandscapeParser.java
+index 618e363..502c24e 100644
+--- a/src/main/core/game/world/map/build/LandscapeParser.java
++++ b/src/main/core/game/world/map/build/LandscapeParser.java
+@@ -27,6 +27,8 @@ public final class LandscapeParser {
+ 				break;
+ 			}
+ 			objectId += offset;
++			SceneryDefinition def = SceneryDefinition.forId(objectId);
++			boolean add = storeObjects || def.getChildObject(null).hasActions();
+ 			int location = 0;
+ 			for (;;) {
+ 				offset = ByteBufferUtils.getSmart(buffer);
+@@ -45,14 +47,14 @@ public final class LandscapeParser {
+ 					z--;
+ 				}
+ 				if (z >= 0 && z <= 3) {
+-					Location loc = Location.create((r.getX() << 6) + localX, (r.getY() << 6) + localY, z);
+-					Scenery object = new Scenery(objectId, loc, type, rotation);
+-					int chunkX = loc.getChunkX();
+-					int chunkY = loc.getChunkY();
+-					int chunkOffsetX = loc.getChunkOffsetX();
+-					int chunkOffsetY = loc.getChunkOffsetY();
+-					RegionChunk chunk = chunks[chunkX][chunkY][z];
+-					flagScenery(chunk, chunkOffsetX, chunkOffsetY, object, true, storeObjects);
++					RegionChunk chunk = chunks[localX >> 3][localY >> 3][z];
++					if (objectId < 1) {
++						type = 22;
++					}
++					if (add) {
++						chunk.addPacked(objectId, type, rotation, localX & 7, localY & 7);
++					}
++					applyClippingFlagsFor(chunk, localX & 7, localY & 7, def, type, rotation);
+ 				}
+ 			}
+ 		}
+@@ -73,6 +75,7 @@ public final class LandscapeParser {
+ 	 */
+ 	public static void addScenery(Scenery object, boolean landscape) {
+ 		Location l = object.getLocation();
++		l.getRegion().changed = true;
+ 		flagScenery(RegionManager.getRegionChunk(l), l.getChunkOffsetX(), l.getChunkOffsetY(), object, landscape, false);
+ 	}
+ 
+@@ -101,19 +104,21 @@ public final class LandscapeParser {
+ 	}
+ 
+ 	public static boolean applyClippingFlagsFor(RegionChunk chunk, int chunkOffsetX, int chunkOffsetY, Scenery object) {
+-		SceneryDefinition def = object.getDefinition();
++		return applyClippingFlagsFor(chunk, chunkOffsetX, chunkOffsetY, object.getDefinition(), object.getType(), object.getRotation());
++	}
++
++	private static boolean applyClippingFlagsFor(RegionChunk chunk, int chunkOffsetX, int chunkOffsetY, SceneryDefinition def, int type, int rotation) {
+ 		int sizeX;
+ 		int sizeY;
+-		if (object.getRotation() % 2 == 0) {
++		if (rotation % 2 == 0) {
+ 			sizeX = def.sizeX;
+ 			sizeY = def.sizeY;
+ 		} else {
+ 			sizeX = def.sizeY;
+ 			sizeY = def.sizeX;
+ 		}
+-		int type = object.getType();
+ 		if (type == 22) { //Tile
+-			chunk.getFlags().getLandscape()[chunkOffsetX][chunkOffsetY] = true;
++			chunk.getFlags().setLand(chunkOffsetX, chunkOffsetY, true);
+ 			if (def.interactable != 0 || def.clipType == 1 || def.secondBool) {
+ 				if (def.clipType == 1) {
+ 					chunk.getFlags().flagTileObject(chunkOffsetX, chunkOffsetY);
+@@ -131,9 +136,9 @@ public final class LandscapeParser {
+ 			}
+ 		} else if (type >= 0 && type <= 3) { //Doors/walls
+ 			if (def.clipType != 0) {
+-				chunk.getFlags().flagDoorObject(chunkOffsetX, chunkOffsetY, object.getRotation(), type, def.projectileClipped);
++				chunk.getFlags().flagDoorObject(chunkOffsetX, chunkOffsetY, rotation, type, def.projectileClipped);
+ 				if (def.isProjectileClipped()) {
+-					chunk.getProjectileFlags().flagDoorObject(chunkOffsetX, chunkOffsetY, object.getRotation(), type, def.projectileClipped);
++					chunk.getProjectileFlags().flagDoorObject(chunkOffsetX, chunkOffsetY, rotation, type, def.projectileClipped);
+ 				}
+ 			}
+ 		} else {
+@@ -156,11 +161,12 @@ public final class LandscapeParser {
+ 		Location loc = object.getLocation();
+ 		Region region = RegionManager.forId(loc.getRegionId());
+ 		Region.load(region);
+-		RegionChunk chunk = region.getChunks()[loc.getChunkX()][loc.getChunkY()][loc.getZ()];
++		RegionChunk chunk = region.chunkAt(loc.getChunkX(), loc.getChunkY(), loc.getZ());
+ 		int index = chunk.getIndex(loc.getChunkOffsetX(), loc.getChunkOffsetY(), object.getId(), object.getType());
+ 		if (index == -1) {
+ 			return null;
+ 		}
++		region.changed = true;
+ 		Scenery current = chunk.getObjects()[loc.getChunkOffsetX()][loc.getChunkOffsetY()][index];
+ 		current.setActive(false);
+ 		object.setActive(false);
+diff --git a/src/main/core/game/world/map/build/MapscapeParser.java b/src/main/core/game/world/map/build/MapscapeParser.java
+index d881182..673e9c0 100644
+--- a/src/main/core/game/world/map/build/MapscapeParser.java
++++ b/src/main/core/game/world/map/build/MapscapeParser.java
+@@ -18,9 +18,7 @@ public final class MapscapeParser {
+ 	 * @param buffer The buffer.
+ 	 */
+ 	public static void parse(Region r, byte[][][] mapscape, ByteBuffer buffer) {
+-		if (r.getChunks() == null) {
+-			return; // this is a DynamicRegion that has been cleared
+-		}
++		RegionChunk[][][] chunks = r.getChunks();
+ 		// The cache is packed by region, so we need to parse it along the local-x/y coordinates
+ 		for (int z = 0; z < 4; z++) {
+ 			for (int localX = 0; localX < Region.SIZE; localX++) {
+@@ -29,14 +27,7 @@ public final class MapscapeParser {
+ 					int chunkY = localY >> 3;
+ 					int chunkOffsetX = localX & 7;
+ 					int chunkOffsetY = localY & 7;
+-					RegionChunk chunk = r.getChunks()[chunkX][chunkY][z];
+-					boolean[][] landscape;
+-					if (chunk == null) {
+-						// Still need to consume the buffer data even for null chunks
+-						landscape = new boolean[RegionChunk.SIZE][RegionChunk.SIZE];
+-					} else {
+-						landscape = chunk.getFlags().getLandscape();
+-					}
++					RegionChunk chunk = chunks[chunkX][chunkY][z];
+ 					while (true) {
+ 						int value = buffer.get() & 0xFF;
+ 						if (value == 0) {
+@@ -49,14 +40,14 @@ public final class MapscapeParser {
+ 						if (value <= 49) { //Overlay data
+ 							int val = buffer.get() & 0xFF;
+ 							if (val > 0) {
+-								landscape[chunkOffsetX][chunkOffsetY] = true;
++								if (chunk != null) chunk.getFlags().setLand(chunkOffsetX, chunkOffsetY, true);
+ 							}
+ 						} else if (value <= 81) {
+ 							mapscape[z][localX][localY] = (byte) (value - 49);
+ 						} else {
+ 							int val = (byte) (value - 81) & 0xFF; //Underlay data
+ 							if (val > 0) {
+-								landscape[chunkOffsetX][chunkOffsetY] = true;
++								if (chunk != null) chunk.getFlags().setLand(chunkOffsetX, chunkOffsetY, true);
+ 							}
+ 						}
+ 					}
+@@ -74,10 +65,9 @@ public final class MapscapeParser {
+ 		for (int z = 0; z < Region.PLANES; z++) {
+ 			for (int chunkX = 0; chunkX < RegionChunk.SIZE; chunkX++) {
+ 				for (int chunkY = 0; chunkY < RegionChunk.SIZE; chunkY++) {
+-					RegionChunk chunk = chunks[chunkX][chunkY][z];
++					chunks[chunkX][chunkY][z].getFlags().flagEmptyChunk();
+ 					for (int x = 0; x < RegionChunk.SIZE; x++) {
+ 						for (int y = 0; y < RegionChunk.SIZE; y++) {
+-							chunk.getFlags().flagEmptyTile(x, y);
+ 							int chunkOffsetX = chunkX * RegionChunk.SIZE + x;
+ 							int chunkOffsetY = chunkY * RegionChunk.SIZE + y;
+ 							if ((mapscape[z][chunkOffsetX][chunkOffsetY] & 0x1) == 1) {
+@@ -86,7 +76,7 @@ public final class MapscapeParser {
+ 									plane--;
+ 								}
+ 								if (plane > -1) {
+-									RegionChunk chunkToFlag = r.getChunks()[chunkX][chunkY][plane];
++									RegionChunk chunkToFlag = chunks[chunkX][chunkY][plane];
+ 									chunkToFlag.getFlags().flagSolidTile(x, y);
+ 								}
+ 							}
+diff --git a/src/main/core/game/world/map/build/RegionFlags.java b/src/main/core/game/world/map/build/RegionFlags.java
+new file mode 100644
+index 0000000..59a3e61
+--- /dev/null
++++ b/src/main/core/game/world/map/build/RegionFlags.java
+@@ -0,0 +1,67 @@
++package core.game.world.map.build;
++
++import java.util.Arrays;
++import java.util.HashMap;
++
++/**
++ * The collision flags of one region, by zone and level. A zone without a table of its own has the default everywhere:
++ * -1 for movement that was never worked out, and 0 for projectiles.
++ */
++public final class RegionFlags {
++	private static final HashMap<Integer, RegionFlags> ALL = new HashMap<>();
++	private static final int[] OPEN = new int[64]; // shared by zones where every tile is free. Never written to.
++	private static int lastId = -1;
++	private static RegionFlags last;
++
++	/** Goes up when flags are thrown away, so that nobody keeps using the old ones. */
++	public static int age = 0;
++
++	private final int[][] clip = new int[256][];
++	private int[][] projectile;
++
++	public static int slot(int x, int y, int z) {
++		return z << 6 | (x >> 3 & 7) << 3 | y >> 3 & 7;
++	}
++
++	public static synchronized RegionFlags of(int regionId) {
++		if (regionId == lastId) return last;
++		RegionFlags f = ALL.get(regionId);
++		if (f == null) ALL.put(regionId, f = new RegionFlags());
++		lastId = regionId;
++		return last = f;
++	}
++
++	public static synchronized void forget(int regionId) {
++		if (ALL.remove(regionId) == null) return;
++		lastId = -1;
++		last = null;
++		age++;
++	}
++
++	public int get(int slot, int tile, boolean shots) {
++		if (shots) {
++			int[] t = projectile == null ? null : projectile[slot];
++			return t == null ? 0 : t[tile];
++		}
++		int[] t = clip[slot];
++		return t == null ? -1 : t[tile];
++	}
++
++	int[] own(int slot, boolean shots) {
++		if (shots && projectile == null) projectile = new int[256][];
++		int[][] all = shots ? projectile : clip;
++		int[] t = all[slot];
++		if (t == null || t == OPEN) {
++			int[] own = new int[64];
++			if (t == null && !shots) Arrays.fill(own, -1);
++			all[slot] = t = own;
++		}
++		return t;
++	}
++
++	void open(int slot) {
++		int[] t = clip[slot];
++		if (t == null) clip[slot] = OPEN;
++		else if (t != OPEN) for (int i = 0; i < 64; i++) if (t[i] < 0) t[i] = 0;
++	}
++}
+diff --git a/src/main/core/game/world/map/path/SmartPathfinder.kt b/src/main/core/game/world/map/path/SmartPathfinder.kt
+index 2dcae4a..86ec7fc 100644
+--- a/src/main/core/game/world/map/path/SmartPathfinder.kt
++++ b/src/main/core/game/world/map/path/SmartPathfinder.kt
+@@ -75,10 +75,10 @@ internal constructor() : Pathfinder() {
+      * Resets the pathfinder.
+      */
+     fun reset() {
+-        queueX = IntArray(4096)
+-        queueY = IntArray(4096)
+-        via = Array(104) { IntArray(104) }
+-        cost = Array(104) { IntArray(104) }
++        if (queueX.size < 4096) {
++            queueX = IntArray(4096)
++            queueY = IntArray(4096)
++        }
+         writePathPosition = 0
+     }
+ 
+@@ -124,10 +124,8 @@ internal constructor() : Pathfinder() {
+         val path = Path()
+         foundPath = false
+         for (x in 0..103) {
+-            for (y in 0..103) {
+-                via[x][y] = 0
+-                cost[x][y] = 99999999
+-            }
++            via[x].fill(0)
++            cost[x].fill(99999999)
+         }
+         val z = start!!.z
+         val location = Location.create(start.regionX - 6 shl 3, start.regionY - 6 shl 3, z)
+@@ -252,47 +250,77 @@ internal constructor() : Pathfinder() {
+         return path
+     }
+ 
+-    class UIntAsPointComparator(val end: Location) : Comparator<UInt> {
+-        override fun compare(p: UInt, q: UInt): Int {
+-            val pc: UInt = (p and 0x00ff0000u) shr 16
+-            val px: UInt = (p and 0x0000ff00u) shr 8
+-            val py: UInt = (p and 0x000000ffu)
+-            val qc: UInt = (q and 0x00ff0000u) shr 16
+-            val qx: UInt = (q and 0x0000ff00u) shr 8
+-            val qy: UInt = (q and 0x000000ffu)
+-            //val dp = pc.toInt() + Math.abs(end.sceneX - (px.toInt())) + Math.abs(end.sceneY - (py.toInt()))
+-            //val dq = qc.toInt() + Math.abs(end.sceneX - (qx.toInt())) + Math.abs(end.sceneY - (qy.toInt()))
+-            val dp = pc.toDouble() + Math.max(Math.abs(end.sceneX - px.toInt()), Math.abs(end.sceneY - py.toInt())).toDouble()
+-            val dq = qc.toDouble() + Math.max(Math.abs(end.sceneX - qx.toInt()), Math.abs(end.sceneY - qy.toInt())).toDouble()
+-            if(dp < dq) {
+-                return -1
+-            } else if(dq < dp) {
+-                return 1
+-            } else {
+-                return 0
+-            }
++    // The open tiles as cost << 16 | x << 8 | y, in a heap that keeps the same order as java.util.PriorityQueue does.
++    private var heap = IntArray(512)
++    private var heapSize = 0
++
++    private fun weight(p: Int): Int {
++        val dx = Math.abs(goalX - (p shr 8 and 0xff))
++        val dy = Math.abs(goalY - (p and 0xff))
++        return (p shr 16 and 0xff) + if (dx > dy) dx else dy
++    }
++
++    private var goalX = 0
++    private var goalY = 0
++
++    private fun push(p: Int) {
++        if (heapSize == heap.size) heap = heap.copyOf(heapSize * 2)
++        val w = weight(p)
++        var k = heapSize++
++        while (k > 0) {
++            val parent = (k - 1) ushr 1
++            val e = heap[parent]
++            if (w >= weight(e)) break
++            heap[k] = e
++            k = parent
+         }
+-        override fun equals(other: Any?): Boolean {
+-            if(other is UIntAsPointComparator) {
+-                return end == other.end
+-            } else {
+-                return false
++        heap[k] = p
++    }
++
++    private fun pop(): Int {
++        val first = heap[0]
++        val n = --heapSize
++        val x = heap[n]
++        if (n > 0) {
++            val w = weight(x)
++            var k = 0
++            val half = n ushr 1
++            while (k < half) {
++                var child = 2 * k + 1
++                var c = heap[child]
++                var cw = weight(c)
++                if (child + 1 < n) {
++                    val right = weight(heap[child + 1])
++                    if (cw > right) {
++                        child++
++                        c = heap[child]
++                        cw = right
++                    }
++                }
++                if (w <= cw) break
++                heap[k] = c
++                k = child
+             }
++            heap[k] = x
+         }
+-        override fun hashCode(): Int {
+-            return end.hashCode()
+-        }
++        return first
+     }
+ 
++    private val orthogonalsFirst = arrayOf(Direction.SOUTH, Direction.WEST, Direction.NORTH, Direction.EAST, Direction.SOUTH_WEST, Direction.NORTH_WEST, Direction.SOUTH_EAST, Direction.NORTH_EAST)
++    private val directionFlags = IntArray(8) { flagForDirection(orthogonalsFirst[it]) }
++
+     private fun checkSingleTraversalAstar(end: Location, sizeX: Int, sizeY: Int, type: Int, rotation: Int, walkingFlag: Int, location: Location, clipMaskSupplier: ClipMaskSupplier) {
+         val z = location.z
+-        var queue = PriorityQueue(4096, UIntAsPointComparator(end))
+-        queue.add(((curX.toUInt()) shl 8) or (curY.toUInt()))
+-        while(!foundPath && !queue.isEmpty()) {
+-            val point = queue.poll()
+-            val curCost = ((point and 0xff0000u) shr 16).toInt()
+-            curX = ((point and 0x0000ff00u) shr 8).toInt()
+-            curY = (point and 0x000000ffu).toInt()
++        // sceneX counts from the start's own land, as it did when this compared places
++        goalX = end.sceneX
++        goalY = end.sceneY
++        heapSize = 0
++        push(curX shl 8 or curY)
++        while(!foundPath && heapSize > 0) {
++            val point = pop()
++            val curCost = point shr 16 and 0xff
++            curX = point shr 8 and 0xff
++            curY = point and 0xff
+             val absX = location.x + curX
+             val absY = location.y + curY
+             if (curX == dstX && curY == dstY) {
+@@ -314,20 +342,18 @@ internal constructor() : Pathfinder() {
+                 break
+             }
+             val newCost = curCost + 1
+-            //val orthogonalsFirst = arrayOf(Direction.EAST, Direction.NORTH, Direction.WEST, Direction.SOUTH, Direction.NORTH_EAST, Direction.NORTH_WEST, Direction.SOUTH_WEST, Direction.SOUTH_EAST)
+-            val orthogonalsFirst = arrayOf(Direction.SOUTH, Direction.WEST, Direction.NORTH, Direction.EAST, Direction.SOUTH_WEST, Direction.NORTH_WEST, Direction.SOUTH_EAST, Direction.NORTH_EAST)
+-            //val orthogonalsFirst = arrayOf(Direction.SOUTH, Direction.WEST, Direction.NORTH, Direction.EAST)
+             //for(dir in Direction.values()) {
+-            for(dir in orthogonalsFirst) {
++            for(d in 0 until 8) {
++                val dir = orthogonalsFirst[d]
+                 val newSceneX: Int = curX + dir.stepX
+                 val newSceneY: Int = curY + dir.stepY
+                 if(0 <= newSceneX && newSceneX < 104 && 0 <= newSceneY && newSceneY < 104 && via[newSceneX][newSceneY] == 0) {
+                     if(dir.canMoveFrom(z, absX, absY, clipMaskSupplier)) {
+                         val diagonalPenalty = Math.abs(dir.stepX) + Math.abs(dir.stepY) - 1
+-                        val flag = flagForDirection(dir)
++                        val flag = directionFlags[d]
+                         check(newSceneX, newSceneY, flag, newCost, diagonalPenalty)
+                         if(via[newSceneX][newSceneY] == flag) {
+-                            queue.add(((newCost + diagonalPenalty).toUInt() shl 16) or (newSceneX.toUInt() shl 8) or newSceneY.toUInt())
++                            push((newCost + diagonalPenalty shl 16) or (newSceneX shl 8) or newSceneY)
+                         }
+                     }
+                 }
+diff --git a/src/main/core/game/world/repository/InitializingNodeList.java b/src/main/core/game/world/repository/InitializingNodeList.java
+index 1d227ec..b46223f 100644
+--- a/src/main/core/game/world/repository/InitializingNodeList.java
++++ b/src/main/core/game/world/repository/InitializingNodeList.java
+@@ -61,4 +61,9 @@ public final class InitializingNodeList<T extends Node> extends ArrayList<T> {
+ 		}
+ 		return queue.add(new InitializationEntry((Node) node, true));
+ 	}
+-}
+\ No newline at end of file
++
++	/** Whether some have yet to be put on the list or taken off it. */
++	public boolean isWaiting() {
++		return !queue.isEmpty();
++	}
++}
+diff --git a/src/main/core/game/world/repository/NodeList.java b/src/main/core/game/world/repository/NodeList.java
+index c55f249..9fe352a 100644
+--- a/src/main/core/game/world/repository/NodeList.java
++++ b/src/main/core/game/world/repository/NodeList.java
+@@ -24,6 +24,8 @@ public class NodeList<E extends Node> implements Collection<E>, Iterable<E> {
+ 	 */
+ 	private int size = 0;
+ 
++	private int last = 0;
++
+ 	/**
+ 	 * Creates a Node list with the specified capacity.
+ 	 * @param capacity The capacity.
+@@ -61,9 +63,10 @@ public class NodeList<E extends Node> implements Collection<E>, Iterable<E> {
+ 	 * @return The next free id.
+ 	 */
+ 	private int getNextId() {
+-		for (int i = 1; i < nodes.length; i++) {
+-			if (nodes[i] == null) {
+-				return i;
++		for (int n = 1; n < nodes.length; n++) {
++			if (++last >= nodes.length) last = 1;
++			if (nodes[last] == null) {
++				return last;
+ 			}
+ 		}
+ 		return -1;
+@@ -158,6 +161,12 @@ public class NodeList<E extends Node> implements Collection<E>, Iterable<E> {
+ 	@Override
+ 	public boolean remove(Object arg0) {
+ 		synchronized (this) {
++			int at = arg0 instanceof Node ? ((Node) arg0).getIndex() : 0;
++			if (at > 0 && at < nodes.length && nodes[at] == arg0) {
++				nodes[at] = null;
++				size--;
++				return true;
++			}
+ 			for (int i = 1; i < nodes.length; i++) {
+ 				if (nodes[i] == arg0) {
+ 					nodes[i] = null;
+diff --git a/src/main/core/game/world/repository/Repository.kt b/src/main/core/game/world/repository/Repository.kt
+index d2b09a4..97a2e3b 100644
+--- a/src/main/core/game/world/repository/Repository.kt
++++ b/src/main/core/game/world/repository/Repository.kt
+@@ -103,7 +103,8 @@ object Repository {
+     @JvmStatic
+     fun addRenderableNPC(npc: NPC) {
+         if (npc is RevenantNPC) return // hack to make sure we can update revenants every tick.
+-        if (!RENDERABLE_NPCS.contains(npc)) {
++        if (!npc.listed) {
++            npc.listed = true
+             RENDERABLE_NPCS.add(npc)
+             npc.isRenderable = true
+         }
+@@ -116,7 +117,8 @@ object Repository {
+     @JvmStatic
+     fun removeRenderableNPC(npc: NPC) {
+         if (npc is RevenantNPC) return // hack to make sure we can update revenants every tick.
+-        RENDERABLE_NPCS.remove(npc)
++        if (npc.listed) RENDERABLE_NPCS.remove(npc)
++        npc.listed = false
+         npc.isRenderable = false
+     }
+ 
+@@ -177,7 +179,7 @@ object Repository {
+                 return npc
+             }
+         }
+-        return null
++        return core.game.system.config.NPCSpawner.find(npcId, null)
+     }
+ 
+     /**
+diff --git a/src/main/core/game/world/update/MapChunkRenderer.kt b/src/main/core/game/world/update/MapChunkRenderer.kt
+index 05c7e8c..7470fe0 100644
+--- a/src/main/core/game/world/update/MapChunkRenderer.kt
++++ b/src/main/core/game/world/update/MapChunkRenderer.kt
+@@ -4,6 +4,7 @@ import core.game.node.entity.player.Player
+ import core.game.world.map.Location
+ import core.game.world.map.Region
+ import core.game.world.map.RegionChunk
++import core.game.world.map.RegionManager
+ import core.net.packet.PacketRepository
+ import core.net.packet.context.ClearChunkContext
+ import core.net.packet.out.ClearRegionChunk
+@@ -24,7 +25,8 @@ object MapChunkRenderer {
+     @JvmStatic
+     fun render(player: Player) {
+         val last = player.playerFlags.lastViewport
+-        val updated: ArrayList<RegionChunk> = ArrayList()
++        if (renderSame(player, last)) return
++        val updated: MutableSet<RegionChunk> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+         val anchor = player.playerFlags.lastSceneGraph ?: player.location
+         val center = Location.create(anchor.x, anchor.y, player.location.z) // z is correct, the client does not tear down the build area on z scene transitions (and WalkingQueue.java similarly does not invalidate the scene graph on z transitions, only on x/y transitions)
+         val current = List(BUILD_AREA_SIZE) { x ->
+@@ -34,6 +36,8 @@ object MapChunkRenderer {
+                 center.transform(dcx * RegionChunk.SIZE, dcy * RegionChunk.SIZE, 0).chunk
+             }
+         }
++        val now: MutableSet<RegionChunk> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
++        for (column in current) now.addAll(column)
+         val previousRegions = mutableSetOf<Region>()
+         val currentRegions = mutableSetOf<Region>()
+         var sizeX = last.size
+@@ -42,7 +46,7 @@ object MapChunkRenderer {
+             for (y in 0 until sizeY) {
+                 val previous = last[x][y] ?: continue
+                 previousRegions.add(previous.currentBase.region)
+-                if (containsChunk(current, previous)) {
++                if (now.contains(previous)) {
+                     updated.add(previous)
+                 } else {
+                     PacketRepository.send(ClearRegionChunk::class.java, ClearChunkContext(player, previous))
+@@ -81,22 +85,25 @@ object MapChunkRenderer {
+         }
+     }
+ 
+-    /**
+-     * Checks if the chunks list contains the specified region chunk.
+-     * @param list The list to search.
+-     * @param c The region chunk.
+-     * @return `True` if so.
+-     */
+-    private fun containsChunk(list: List<List<RegionChunk>>, c: RegionChunk): Boolean {
+-        val sizeList = list.size
+-        for (x in 0 until sizeList) {
+-            val chunkSize: Int = list[x].size
+-            for (y in 0 until chunkSize) {
+-                if (list[x][y] === c) {
+-                    return true
++    /** The usual case: the player sees the same land as the last time, so only what happened on it is sent. */
++    private fun renderSame(player: Player, last: Array<Array<RegionChunk?>>): Boolean {
++        val anchor = player.playerFlags.lastSceneGraph ?: player.location
++        val cx = (anchor.x shr 3) - BUILD_AREA_DEPTH
++        val cy = (anchor.y shr 3) - BUILD_AREA_DEPTH
++        val z = player.location.z
++        for (x in 0 until BUILD_AREA_SIZE) {
++            val column = last[x]
++            var region: Region? = null
++            for (y in 0 until BUILD_AREA_SIZE) {
++                if (y == 0 || (cy + y) and 7 == 0) {
++                    region = RegionManager.known((cx + x) shr 3, (cy + y) shr 3) ?: return false
++                    if (!region.isActive) return false
+                 }
++                val chunk = column[y] ?: return false
++                if (region!!.chunkIfAny((cx + x) and 7, (cy + y) and 7, z) !== chunk) return false
+             }
+         }
+-        return false
++        for (column in last) for (chunk in column) if (chunk!!.isUpdated) chunk.update(player)
++        return true
+     }
+ }
+diff --git a/src/main/core/game/world/update/NPCRenderer.kt b/src/main/core/game/world/update/NPCRenderer.kt
+index c73ac39..29211f5 100644
+--- a/src/main/core/game/world/update/NPCRenderer.kt
++++ b/src/main/core/game/world/update/NPCRenderer.kt
+@@ -35,9 +35,6 @@ object NPCRenderer {
+             if (npc.isHidden(player) || !withinDistance || npc.properties.isTeleporting) {
+                 buffer.putBits(1, 1).putBits(2, 3)
+                 toRemove.add(npc)
+-                if (!withinDistance && npc.aggressiveHandler != null) {
+-                    npc.aggressiveHandler.removeTolerance(player.index)
+-                }
+             } else if (npc.walkingQueue.runDir != -1) {
+                 buffer.putBits(1, 1).putBits(2, 2).putBits(3, npc.walkingQueue.walkDir).putBits(3, npc.walkingQueue.runDir)
+                 flagMaskUpdate(player, buffer, maskBuffer, npc, false)
+@@ -72,9 +69,6 @@ object NPCRenderer {
+             buffer.putBits(5, offsetY)
+             buffer.putBits(14, npc.id)
+             buffer.putBits(5, offsetX)
+-            if (npc.aggressiveHandler != null) {
+-                npc.aggressiveHandler.playerTolerance[player.index] = GameWorld.ticks
+-            }
+             localNPCs.add(npc)
+         }
+         val masks = maskBuffer.toByteBuffer()
+diff --git a/src/main/core/game/world/update/Near.java b/src/main/core/game/world/update/Near.java
+new file mode 100644
+index 0000000..d51c525
+--- /dev/null
++++ b/src/main/core/game/world/update/Near.java
+@@ -0,0 +1,43 @@
++package core.game.world.update;
++
++import core.game.node.entity.player.Player;
++import core.game.world.map.Location;
++
++import java.util.List;
++
++/** Where the players stand this tick. Tells characters whether anyone is around to see them. */
++public final class Near {
++	/** Further than anyone sees (15) and than a character notices or walks to anything. */
++	public static final int SLEEP = 40;
++	private static int[] spots = new int[16];
++	private static int count;
++
++	private Near() {}
++
++	public static void refresh(List<Player> players) {
++		count = 0;
++		if (spots.length < players.size() * 2) spots = new int[players.size() * 4];
++		for (int i = 0; i < players.size(); i++) {
++			Location l = players.get(i).getLocation();
++			spots[count++] = l.getX();
++			spots[count++] = l.getY();
++		}
++	}
++
++	public static boolean any(Location l, int distance) {
++		int x = l.getX(), y = l.getY();
++		for (int i = 0; i < count; i += 2) {
++			int dx = spots[i] - x, dy = spots[i + 1] - y;
++			if (dx <= distance && dx >= -distance && dy <= distance && dy >= -distance) return true;
++		}
++		return false;
++	}
++
++	/** Whether a player is in or close to the wilderness. */
++	public static boolean wilderness() {
++		for (int i = 0; i < count; i += 2) {
++			if (spots[i] >= 2880 && spots[i] < 3456 && spots[i + 1] >= 3392 && spots[i + 1] < 4032) return true;
++		}
++		return false;
++	}
++}
+diff --git a/src/main/core/game/world/update/UpdateMasks.kt b/src/main/core/game/world/update/UpdateMasks.kt
+index 072148a..51446ba 100644
+--- a/src/main/core/game/world/update/UpdateMasks.kt
++++ b/src/main/core/game/world/update/UpdateMasks.kt
+@@ -143,7 +143,7 @@ class UpdateMasks (val owner: Entity) {
+      * Resets the update masks.
+      */
+     fun reset() {
+-        for (i in elements.indices) {
++        if (presenceFlags != 0) for (i in elements.indices) {
+             elements[i] = null
+         }
+         presenceFlags = 0
+diff --git a/src/main/core/game/world/update/UpdateSequence.kt b/src/main/core/game/world/update/UpdateSequence.kt
+index 7759006..a9ce45c 100644
+--- a/src/main/core/game/world/update/UpdateSequence.kt
++++ b/src/main/core/game/world/update/UpdateSequence.kt
+@@ -35,6 +35,7 @@ class UpdateSequence
+         lobbyList!!.map{ PacketRepository.send(ClearMinimapFlag::class.java, PlayerContext(it)) }
+ 
+         var npcTickStart = System.currentTimeMillis()
++        Near.refresh(renderablePlayers)
+         npcList!!.forEach(NPC::tick)
+         Grafana.npcTickTime = (System.currentTimeMillis() - npcTickStart).toInt()
+ 
+diff --git a/src/main/core/integrations/sqlite/SQLiteProvider.kt b/src/main/core/integrations/sqlite/SQLiteProvider.kt
+index 4155bf3..3a4c307 100644
+--- a/src/main/core/integrations/sqlite/SQLiteProvider.kt
++++ b/src/main/core/integrations/sqlite/SQLiteProvider.kt
+@@ -29,6 +29,7 @@ class SQLiteProvider (private val path: String, private val expectedTables: Hash
+             File(parentDir).mkdirs()
+         sqlitePath = parentDir + File.separator + file
+         if (expectedTables?.isEmpty() != false) return
++        if (core.sp.Sp.on) { core.sp.SpDb.open(sqlitePath, expectedTables); if (!File("$sqlitePath.txt").exists()) for (t in expectedTables.keys) tableCreatedCallback?.invoke(t); return }
+         run {
+             with(it.prepareStatement(TABLE_CHECK)) {
+                 for ((table, create) in expectedTables) {
+@@ -55,10 +56,12 @@ class SQLiteProvider (private val path: String, private val expectedTables: Hash
+     }
+ 
+     fun runAsync (closure: (conn: Connection) -> Unit) : Job {
++        if (core.sp.Sp.on) return Job() // these are logs, which singleplayer does not keep
+         return coroutineScope.launch { run (closure) }
+     }
+ 
+     fun run (closure: (conn: Connection) -> Unit) {
++        if (core.sp.Sp.on) { closure.invoke(core.sp.SpDb.open(sqlitePath, expectedTables)); return }
+         dbRunLock.tryLock(10000L, TimeUnit.MILLISECONDS)
+ 
+         connectionRefs++
+diff --git a/src/main/core/plugin/ClassScanner.kt b/src/main/core/plugin/ClassScanner.kt
+index 4808136..b36c29d 100644
+--- a/src/main/core/plugin/ClassScanner.kt
++++ b/src/main/core/plugin/ClassScanner.kt
+@@ -56,7 +56,13 @@ object ClassScanner {
+      */
+     private val lastLoaded: String? = null
+ 
+-    lateinit var scanResults: ScanResult
++    private var scanResults: ScanResult? = null
++
++    /** Lets go of what was found, which is only needed to start. */
++    fun release() {
++        scanResults?.close()
++        scanResults = null
++    }
+ 
+     @JvmStatic fun scanClasspath() {
+         scanResults = ClassGraph().enableClassInfo().enableAnnotationInfo().scan()
+@@ -68,7 +74,7 @@ object ClassScanner {
+ 	@JvmStatic
+ 	fun loadPureInterfaces() {
+         try {
+-            loadContentInterfacesFrom(scanResults)
++            loadContentInterfacesFrom(scanResults!!)
+             logStartup("Loaded $amountLoaded content interfaces.")
+         } catch (t: Throwable) {
+             log(this::class.java, Log.ERR,  "Error initializing Plugins -> " + t.localizedMessage + " for file -> " + lastLoaded)
+@@ -80,7 +86,7 @@ object ClassScanner {
+     }
+ 
+     fun loadTimers () {
+-        scanResults.getSubclasses ("core.game.system.timer.RSTimer").filter { !it.isAbstract }.forEach {
++        scanResults!!.getSubclasses ("core.game.system.timer.RSTimer").filter { !it.isAbstract }.forEach {
+             try {
+                 val clazz = it.loadClass().newInstance() as RSTimer
+                 TimerRegistry.registerTimer (clazz)
+@@ -167,7 +173,7 @@ object ClassScanner {
+     @JvmStatic
+     fun loadSideEffectfulPlugins() {
+         loadedPlugins!!.clear()
+-        loadPluginsFrom(scanResults)
++        loadPluginsFrom(scanResults!!)
+         logStartup("We still have $numPlugins legacy plugins being loaded.")
+     }
+ 
+diff --git a/src/main/core/sp/Sp.java b/src/main/core/sp/Sp.java
+new file mode 100644
+index 0000000..8366c05
+--- /dev/null
++++ b/src/main/core/sp/Sp.java
+@@ -0,0 +1,71 @@
++package core.sp;
++
++import java.util.*;
++import kotlin.Unit;
++import kotlin.coroutines.*;
++import kotlin.coroutines.intrinsics.IntrinsicsKt;
++import kotlin.jvm.functions.Function2;
++import kotlinx.coroutines.*;
++
++/** Singleplayer: everything runs on one thread. What the server would start on another one waits here until the tick is over. */
++public final class Sp {
++	public static final boolean on = Boolean.getBoolean("sp");
++	private static final ArrayDeque<Runnable> jobs = new ArrayDeque<>();
++	private static final PriorityQueue<Later> later = new PriorityQueue<>();
++	private static long order;
++
++	private static final class Later implements Comparable<Later> {
++		final long at, n = order++; final Runnable job;
++		Later(long at, Runnable job) { this.at = at; this.job = job; }
++		public int compareTo(Later o) { return at != o.at ? Long.compare(at, o.at) : Long.compare(n, o.n); }
++	}
++
++	private static final class Done implements Continuation<Object> {
++		public CoroutineContext getContext() { return EmptyCoroutineContext.INSTANCE; }
++		public void resumeWith(Object r) { fail(r); }
++	}
++
++	private static void fail(Object r) { if (r instanceof kotlin.Result.Failure) ((kotlin.Result.Failure) r).exception.printStackTrace(); }
++
++	public static void post(Runnable r) { jobs.add(r); }
++
++	/** Runs what is waiting; true when there was something. */
++	public static boolean pump() {
++		boolean any = false;
++		while (true) {
++			Runnable r = jobs.poll();
++			if (r == null) { Later l = later.peek(); if (l == null || l.at > System.currentTimeMillis()) return any; later.poll(); r = l.job; }
++			any = true;
++			try { r.run(); } catch (Throwable t) { t.printStackTrace(); }
++		}
++	}
++
++	// The rewriter (vm/java/Delam) points the server's coroutine calls here.
++	public static Job launch$default(CoroutineScope scope, CoroutineContext c, CoroutineStart s, Function2 block, int mask, Object o) {
++		post(() -> block.invoke(scope, new Done()));
++		return null;
++	}
++
++	public static Object runBlocking$default(CoroutineContext c, Function2 block, int mask, Object o) throws Throwable {
++		return block.invoke(GlobalScope.INSTANCE, new Done());
++	}
++
++	public static Object withContext(CoroutineContext c, Function2 block, Continuation done) {
++		return block.invoke(GlobalScope.INSTANCE, done);
++	}
++
++	public static Object delay(long ms, Continuation done) {
++		later.add(new Later(System.currentTimeMillis() + ms, () -> done.resumeWith(Unit.INSTANCE)));
++		return IntrinsicsKt.getCOROUTINE_SUSPENDED();
++	}
++
++	/** An executor that does the work at once. */
++	public static final class Now extends java.util.concurrent.AbstractExecutorService {
++		public void execute(Runnable r) { r.run(); }
++		public void shutdown() { }
++		public List<Runnable> shutdownNow() { return new ArrayList<>(); }
++		public boolean isShutdown() { return false; }
++		public boolean isTerminated() { return false; }
++		public boolean awaitTermination(long t, java.util.concurrent.TimeUnit u) { return true; }
++	}
++}
+diff --git a/src/main/core/sp/SpConnection.kt b/src/main/core/sp/SpConnection.kt
+new file mode 100644
+index 0000000..7d5fe47
+--- /dev/null
++++ b/src/main/core/sp/SpConnection.kt
+@@ -0,0 +1,44 @@
++package core.sp
++
++import java.sql.*
++
++/** The parts of the database interface that the server uses; anything else has nothing behind it and fails. */
++class SpConnection(private val db: SpDb) : Connection by SpDb.none<Connection>() {
++    private var closed = false
++    override fun close() { closed = true }
++    override fun isClosed() = closed
++    override fun createStatement(): Statement = SpStatement(db, null)
++    override fun prepareStatement(sql: String): PreparedStatement = SpStatement(db, sql)
++}
++
++class SpStatement(private val db: SpDb, private val sql: String?) : PreparedStatement by SpDb.none<PreparedStatement>() {
++    private val args = arrayOfNulls<Any>(16)
++    private var many: Array<Any?> = args
++    private fun put(i: Int, v: Any?) { if (i > many.size) many = many.copyOf(i * 2); many[i - 1] = v }
++    override fun setInt(i: Int, v: Int) = put(i, v.toLong())
++    override fun setLong(i: Int, v: Long) = put(i, v)
++    override fun setBoolean(i: Int, v: Boolean) = put(i, if (v) 1L else 0L)
++    override fun setString(i: Int, v: String?) = put(i, v)
++    override fun executeQuery(): ResultSet = SpResult(db.Run(sql!!, many))
++    override fun executeQuery(s: String): ResultSet = SpResult(db.Run(s, many))
++    override fun executeUpdate(): Int = db.Run(sql!!, many).count
++    override fun executeUpdate(s: String): Int = db.Run(s, many).count
++    override fun execute(): Boolean { db.Run(sql!!, many); return false }
++    override fun execute(s: String): Boolean { db.Run(s, many); return false }
++    override fun close() {}
++}
++
++class SpResult(private val r: SpDb.Run) : ResultSet by SpDb.none<ResultSet>() {
++    private var at = -1
++    private fun get(i: Int): Any? = r.result[if (at < 0) 0 else at][i - 1]
++    private fun find(n: String): Int { for (i in r.names.indices) if (r.names[i].equals(n, true)) return i + 1; throw SQLException("no column $n") }
++    private fun long(v: Any?): Long = if (v is Long) v else if (v == null) 0L else v.toString().toLongOrNull() ?: 0L
++    override fun next(): Boolean = ++at < r.result.size
++    override fun getInt(i: Int) = long(get(i)).toInt()
++    override fun getLong(i: Int) = long(get(i))
++    override fun getString(i: Int): String? = get(i)?.toString()
++    override fun getInt(n: String) = getInt(find(n))
++    override fun getLong(n: String) = getLong(find(n))
++    override fun getString(n: String): String? = getString(find(n))
++    override fun close() {}
++}
+diff --git a/src/main/core/sp/SpDb.java b/src/main/core/sp/SpDb.java
+new file mode 100644
+index 0000000..599bbd6
+--- /dev/null
++++ b/src/main/core/sp/SpDb.java
+@@ -0,0 +1,125 @@
++package core.sp;
++
++import java.io.*;
++import java.sql.*;
++import java.util.*;
++
++/** Stands in for SQLite: the few kinds of statement the server uses, on tables kept in memory and written out as text. */
++public final class SpDb {
++	static final class Table { String name; List<String> cols = new ArrayList<>(); List<Object[]> rows = new ArrayList<>(); boolean auto; long last; String[] key = {};
++		int col(String c) { for (int i = 0; i < cols.size(); i++) if (cols.get(i).equalsIgnoreCase(c)) return i; throw new IllegalArgumentException("no column " + c + " in " + name); } }
++	private static final Map<String, SpDb> all = new HashMap<>();
++	private final Map<String, Table> tables = new HashMap<>(); private final File file; private long lastRow; private boolean changed;
++
++	private SpDb(String path) { file = new File(path + ".txt"); }
++
++	@SuppressWarnings("unchecked") public static <T> T none() { return null; }
++
++	public static synchronized Connection open(String path, Map<String, String> want) { SpDb d = get(path); if (want != null) for (String s : want.values()) d.create(s); return new SpConnection(d); }
++
++	private static SpDb get(String path) {
++		SpDb d = all.get(path); if (d != null) return d;
++		all.put(path, d = new SpDb(path));
++		if (d.file.exists()) try (BufferedReader r = new BufferedReader(new FileReader(d.file))) {
++			Table t = null;
++			for (String l; (l = r.readLine()) != null; ) {
++				if (l.startsWith("CREATE")) { t = d.create(l); continue; }
++				String[] p = l.split("\t", -1); Object[] row = new Object[p.length];
++				for (int i = 0; i < p.length; i++) row[i] = p[i].equals("N") ? null : p[i].startsWith("#") ? (Object) Long.valueOf(p[i].substring(1)) : p[i].substring(1);
++				t.rows.add(row); if (t.auto) t.last = Math.max(t.last, (Long) row[0]);
++			}
++		} catch (IOException e) { e.printStackTrace(); }
++		return d;
++	}
++
++	/** Writes what changed; the server calls this when it saves players. */
++	public static void flush() { for (SpDb d : all.values()) if (d.changed) d.write(); }
++
++	private void write() {
++		changed = false; File p = file.getParentFile(); if (p != null) p.mkdirs();
++		StringBuilder b = new StringBuilder();
++		for (Table t : tables.values()) {
++			b.append("CREATE TABLE ").append(t.name).append('(');
++			for (int i = 0; i < t.cols.size(); i++) b.append(i == 0 ? "" : ",").append(t.cols.get(i)).append(i == 0 && t.auto ? " INTEGER PRIMARY KEY" : " INTEGER");
++			if (t.key.length > 0) b.append(",PRIMARY KEY(").append(String.join(",", t.key)).append(')');
++			b.append(")\n");
++			for (Object[] r : t.rows) { for (int i = 0; i < r.length; i++) { if (i > 0) b.append('\t'); Object v = r[i]; if (v == null) b.append('N'); else if (v instanceof Long) b.append('#').append(v); else b.append('\'').append(v); } b.append('\n'); }
++		}
++		try (FileWriter w = new FileWriter(file)) { w.write(b.toString()); } catch (IOException e) { e.printStackTrace(); }
++	}
++
++	private Table create(String sql) {
++		int a = sql.indexOf('('); String name = sql.substring(0, a).trim(); name = name.substring(name.lastIndexOf(' ') + 1).replace("\"", "");
++		Table t = tables.get(name); if (t != null) return t;
++		t = new Table(); t.name = name; String in = sql.substring(a + 1, sql.lastIndexOf(')')); int k = in.toUpperCase().indexOf("PRIMARY KEY(");
++		if (k < 0) k = in.toUpperCase().indexOf("PRIMARY KEY (");
++		if (k >= 0) { t.key = in.substring(in.indexOf('(', k) + 1, in.indexOf(')', k)).replace(" ", "").split(","); in = in.substring(0, k); }
++		for (String c : in.split(",")) { c = c.trim(); if (c.isEmpty()) continue; if (t.cols.isEmpty() && c.toUpperCase().contains("PRIMARY KEY")) t.auto = true; int e = c.indexOf(' '); t.cols.add((e < 0 ? c : c.substring(0, e)).replace("\"", "")); }
++		tables.put(name, t); changed = true; return t;
++	}
++
++	// ---- statements: split into words, then read from left to right
++	public final class Run {
++		final List<String> w = new ArrayList<>(); final Object[] args; private int p, q; private Table t; public int count;
++		public final List<Object[]> result = new ArrayList<>(); public List<String> names = new ArrayList<>();
++		public Run(String s, Object[] args) {
++			this.args = args; int i = 0, n = s.length();
++			while (i < n) { char c = s.charAt(i); int j = i;
++				if (c <= ' ' || c == ';') { i++; continue; }
++				if (c == '\'') { StringBuilder b = new StringBuilder("'"); j++; while (true) { char d = s.charAt(j++); if (d == '\'') { if (j < n && s.charAt(j) == '\'') { b.append('\''); j++; continue; } break; } b.append(d); } w.add(b.toString()); i = j; continue; }
++				if (Character.isLetterOrDigit(c) || c == '_' || c == '-' && i + 1 < n && Character.isDigit(s.charAt(i + 1))) { j++; while (j < n && (Character.isLetterOrDigit(s.charAt(j)) || s.charAt(j) == '_')) j++; }
++				else { j++; if ((c == '<' || c == '>' || c == '!') && j < n && s.charAt(j) == '=') j++; }
++				w.add(s.substring(i, j)); i = j; }
++			go();
++		}
++		boolean is(String x) { return p < w.size() && w.get(p).equalsIgnoreCase(x); }
++		boolean eat(String x) { if (is(x)) { p++; return true; } return false; }
++		void need(String x) { if (!eat(x)) throw new IllegalArgumentException("SQL: " + x + " expected in " + w + " at " + p); }
++		String word() { return w.get(p++); }
++		Table table() { String n = word(); Table t = tables.get(n); if (t == null) throw new IllegalArgumentException("no table " + n); return t; }
++		Object value(Object[] row) {
++			String s = word(); Object v;
++			if (s.equals("?")) v = args[q++]; else if (s.startsWith("'")) v = s.substring(1); else if (s.equalsIgnoreCase("null")) v = null;
++			else if (Character.isLetter(s.charAt(0))) v = row[t.col(s)]; else v = Long.valueOf(s);
++			if (eat("+")) v = (v == null ? 0 : (Long) v) + (Long) value(row);
++			return v;
++		}
++		boolean where(Object[] row) {
++			boolean ok = true;
++			do { boolean not = eat("NOT"); Object a = row[t.col(word())]; boolean r;
++				if (eat("IN")) { need("("); r = false; do r |= Objects.equals(a, value(row)); while (eat(",")); need(")"); }
++				else { String op = word(); Object b = value(row); int c = a == null || b == null ? 2 : a instanceof Long && b instanceof Long ? Long.compare((Long) a, (Long) b) : Integer.signum(a.toString().compareTo(b.toString()));
++					r = c != 2 && (op.equals("=") ? c == 0 : op.equals("<") ? c < 0 : op.equals(">") ? c > 0 : op.equals("<=") ? c <= 0 : op.equals(">=") ? c >= 0 : c != 0); }
++				ok &= r != not;
++			} while (eat("AND"));
++			return ok;
++		}
++		List<Object[]> pick() { List<Object[]> l = new ArrayList<>(); if (!eat("WHERE")) { l.addAll(t.rows); return l; } int a = p, b = q, e = p, f = q; for (Object[] r : t.rows) { p = a; q = b; if (where(r)) l.add(r); e = p; f = q; } p = e; q = f; return l; }
++		void go() {
++			if (eat("SELECT")) select();
++			else if (eat("INSERT")) insert();
++			else if (eat("UPDATE")) { t = table(); need("SET"); int a = p, b = q; while (p < w.size() && !is("WHERE")) if (word().equals("?")) q++; List<Object[]> l = pick(); for (Object[] r : l) { p = a; q = b; set(r); } count = l.size(); changed = true; }
++			else if (eat("DELETE")) { need("FROM"); t = table(); List<Object[]> l = pick(); count = l.size(); if (count > 0) { t.rows.removeAll(l); changed = true; } }
++			else throw new IllegalArgumentException("SQL: " + w);
++		}
++		void set(Object[] r) { Object[] n = r.clone(); do { int c = t.col(word()); need("="); n[c] = value(r); } while (eat(",")); System.arraycopy(n, 0, r, 0, r.length); }
++		void insert() {
++			need("INTO"); t = table(); need("("); List<String> c = new ArrayList<>(); do c.add(word()); while (eat(",")); need(")"); need("VALUES"); need("(");
++			Object[] r = new Object[t.cols.size()]; int i = 0; do r[t.col(c.get(i++))] = value(null); while (eat(",")); need(")");
++			if (eat("ON")) { while (!eat("SET")) p++; for (Object[] o : t.rows) { boolean same = true; for (String k : t.key) same &= Objects.equals(o[t.col(k)], r[t.col(k)]); if (same) { set(o); count = 1; changed = true; return; } } }
++			if (t.auto && r[0] == null) r[0] = ++t.last; if (t.auto) lastRow = t.last;
++			t.rows.add(r); count = 1; changed = true;
++		}
++		void select() {
++			if (eat("last_insert_rowid")) { names.add("id"); result.add(new Object[]{lastRow}); return; }
++			if (eat("EXISTS")) { need("("); need("SELECT"); word(); need("FROM"); t = table(); names.add("e"); result.add(new Object[]{pick().isEmpty() ? 0L : 1L}); return; }
++			List<String> c = new ArrayList<>(); String sum = null; boolean n = false;
++			if (eat("sum")) { need("("); sum = word(); need(")"); } else if (eat("count")) { need("("); word(); need(")"); n = true; } else do c.add(word()); while (eat(","));
++			need("FROM"); t = table(); List<Object[]> l = pick();
++			if (n) { names.add("n"); result.add(new Object[]{(long) l.size()}); return; }
++			if (sum != null) { long s = 0; int k = t.col(sum); for (Object[] r : l) if (r[k] != null) s += (Long) r[k]; names.add("s"); result.add(new Object[]{l.isEmpty() ? null : (Object) s}); return; }
++			if (c.get(0).equals("*")) { names = t.cols; for (Object[] r : l) result.add(r.clone()); return; }
++			names = c; for (Object[] r : l) { Object[] o = new Object[c.size()]; for (int i = 0; i < o.length; i++) o[i] = r[t.col(c.get(i))]; result.add(o); }
++		}
++	}
++}
+diff --git a/src/main/core/sp/SpLink.java b/src/main/core/sp/SpLink.java
+new file mode 100644
+index 0000000..567db69
+--- /dev/null
++++ b/src/main/core/sp/SpLink.java
+@@ -0,0 +1,22 @@
++package core.sp;
++
++/** The way to the client: numbered connections, never waiting. */
++public interface SpLink {
++	/** The number of a new connection, or -1. */
++	int accept();
++	/** Bytes read, 0 when there is nothing, -1 when it is closed. */
++	int read(int id, byte[] into);
++	void write(int id, byte[] data, int from, int length);
++	void close(int id);
++	/** Waits until something arrives, at most this long. */
++	void idle(int ms);
++
++	/** Built into the interpreter. */
++	final class Native implements SpLink {
++		public native int accept();
++		public native int read(int id, byte[] into);
++		public native void write(int id, byte[] data, int from, int length);
++		public native void close(int id);
++		public native void idle(int ms);
++	}
++}
+diff --git a/src/main/core/sp/SpMain.java b/src/main/core/sp/SpMain.java
+new file mode 100644
+index 0000000..f8dc38e
+--- /dev/null
++++ b/src/main/core/sp/SpMain.java
+@@ -0,0 +1,72 @@
++package core.sp;
++
++import core.game.system.config.ServerConfigParser;
++import core.game.world.GameWorld;
++import core.net.IoSession;
++import java.nio.ByteBuffer;
++import java.text.*;
++import java.util.*;
++
++/** Starts the world and runs it on one thread. The snapshot is taken between the two. */
++public final class SpMain {
++	private static final byte[] in = new byte[20000];
++	private static final List<SpSession> open = new ArrayList<>();
++	public static volatile boolean stop;
++
++	public static void main(String[] a) throws Throwable {
++		ServerConfigParser.INSTANCE.parse(a[0]);
++		core.Server.setRunning(true);
++		GameWorld.prompt(true);
++		for (int i = 0; i < 5; i++) { GameWorld.getMajorUpdateWorker().tick(); Sp.pump(); }
++		if (a.length > 1 && a[1].equals("snap")) { SpSeed.all(0); warm(); try { Class.forName("Snap").getMethod("take", String[].class).invoke(null, (Object) a); } catch (Throwable t) { t.printStackTrace(); } System.exit(0); }
++		run(new SpSocket(Integer.parseInt(a[1])));
++	}
++
++	/** Language and date tables are looked up through parts of Java that the interpreter leaves out, so that is done before. */
++	private static void warm() {
++		String.format("%.3f %,d %5s %x %e %b", 1.5, 12345, "a", 3, 2.5, true); new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss EEE MMM a u", Locale.ENGLISH).format(new Date()); new SimpleDateFormat("HHmmss").format(new Date()); new DecimalFormat("#,##0.00").format(1.5); NumberFormat.getInstance(Locale.US).format(98765); NumberFormat.getInstance().format(1); Calendar.getInstance(TimeZone.getTimeZone("UTC")).getTime(); Calendar.getInstance().get(Calendar.DAY_OF_WEEK); "a".toUpperCase();
++		for (String c : "Allotment,Uncommon,Rare".split(",")) start("content.data.tables." + c + "SeedDropTable");
++		for (String c : "CELEMinorTable,GemDropTable,HerbDropTable,RareDropTable".split(",")) start("content.data.tables." + c);
++		new java.awt.Point(1, 2).distance(3, 4); new java.awt.Rectangle(1, 2, 3, 4).contains(2, 3); new java.awt.Dimension(1, 2); new java.awt.Polygon();
++		try { java.net.InetAddress.getByName("127.0.0.1").getHostName(); } catch (java.io.IOException e) { }
++	}
++
++	private static void start(String name) { try { Class.forName(name); } catch (ClassNotFoundException e) { e.printStackTrace(); } }
++
++	/** Where the interpreter starts. */
++	public static void resume() {
++		long seed = System.nanoTime() ^ System.currentTimeMillis() * 0x5DEECE66DL;
++		SpSeed.all(seed);
++		run(new SpLink.Native());
++	}
++
++	static void run(SpLink link) {
++		long next = System.currentTimeMillis();
++		core.Server.heartbeat();
++		System.out.println("SP: running");
++		while (!stop) {
++			input(link);
++			long now = System.currentTimeMillis();
++			if (now >= next) {
++				next = Math.max(next + 600, now);
++				try { GameWorld.getMajorUpdateWorker().tick(); } catch (Throwable t) { t.printStackTrace(); }
++				Sp.pump();
++			}
++			else link.idle((int) (next - now));
++		}
++	}
++
++	private static void input(SpLink link) {
++		for (int id; (id = link.accept()) >= 0; ) open.add(new SpSession(link, id));
++		for (int i = open.size() - 1; i >= 0; i--) {
++			SpSession s = open.get(i); int n;
++			while (s.isActive() && (n = link.read(s.id, in)) != 0) {
++				if (n < 0) { s.disconnect(); break; }
++				ByteBuffer b = ByteBuffer.allocate(n); b.put(in, 0, n); b.flip();
++				try { s.getProducer().produceReader(s, b).run(); } catch (Throwable t) { t.printStackTrace(); }
++			}
++			if (!s.isActive()) open.remove(i);
++		}
++		Sp.pump();
++	}
++}
+diff --git a/src/main/core/sp/SpSeed.java b/src/main/core/sp/SpSeed.java
+new file mode 100644
+index 0000000..cd82c6d
+--- /dev/null
++++ b/src/main/core/sp/SpSeed.java
+@@ -0,0 +1,11 @@
++package core.sp;
++
++import java.lang.reflect.*;
++import java.util.Random;
++
++/** Every start from the same snapshot would roll the same dice, so the dice are found when it is made and set anew after. */
++public final class SpSeed {
++	/** Filled by the snapshot maker with every java.util.Random in the world. */
++	public static Random[] dice = {};
++	static void all(long seed) { for (Random r : dice) r.setSeed(seed = seed * 6364136223846793005L + 1442695040888963407L); }
++}
+diff --git a/src/main/core/sp/SpSession.java b/src/main/core/sp/SpSession.java
+new file mode 100644
+index 0000000..614003c
+--- /dev/null
++++ b/src/main/core/sp/SpSession.java
+@@ -0,0 +1,21 @@
++package core.sp;
++
++import core.net.IoSession;
++import java.nio.ByteBuffer;
++
++public final class SpSession extends IoSession {
++	private final SpLink link; final int id; private byte[] spare = new byte[8192];
++
++	SpSession(SpLink link, int id) { super(null, new Sp.Now(), "127.0.0.1"); this.link = link; this.id = id; }
++
++	@Override public void queue(ByteBuffer b) {
++		if (b == null || !isActive()) return;
++		int n = b.remaining();
++		if (b.hasArray()) { link.write(id, b.array(), b.arrayOffset() + b.position(), n); return; }
++		if (spare.length < n) spare = new byte[n];
++		b.duplicate().get(spare, 0, n); link.write(id, spare, 0, n);
++	}
++	@Override public void write() { }
++	@Override public String getRemoteAddress() { return "127.0.0.1"; }
++	@Override public void disconnect() { if (!isActive()) return; super.disconnect(); link.close(id); }
++}
+diff --git a/src/main/core/sp/SpSocket.java b/src/main/core/sp/SpSocket.java
+new file mode 100644
+index 0000000..722291e
+--- /dev/null
++++ b/src/main/core/sp/SpSocket.java
+@@ -0,0 +1,18 @@
++package core.sp;
++
++import java.io.IOException;
++import java.net.*;
++import java.nio.ByteBuffer;
++import java.nio.channels.*;
++import java.util.*;
++
++/** The same over sockets, to try singleplayer mode in ordinary Java. */
++final class SpSocket implements SpLink {
++	private final ServerSocketChannel server; private final Map<Integer, SocketChannel> open = new HashMap<>(); private int last;
++	SpSocket(int port) throws IOException { server = ServerSocketChannel.open(); server.bind(new InetSocketAddress("127.0.0.1", port)); server.configureBlocking(false); }
++	public int accept() { try { SocketChannel c = server.accept(); if (c == null) return -1; c.configureBlocking(false); c.socket().setTcpNoDelay(true); open.put(++last, c); return last; } catch (IOException e) { return -1; } }
++	public int read(int id, byte[] into) { try { SocketChannel c = open.get(id); return c == null ? -1 : c.read(ByteBuffer.wrap(into)); } catch (IOException e) { return -1; } }
++	public void write(int id, byte[] d, int f, int n) { try { SocketChannel c = open.get(id); ByteBuffer b = ByteBuffer.wrap(d, f, n); while (c != null && b.hasRemaining()) c.write(b); } catch (IOException e) { close(id); } }
++	public void close(int id) { try { SocketChannel c = open.remove(id); if (c != null) c.close(); } catch (IOException e) { } }
++	public void idle(int ms) { try { Thread.sleep(Math.min(ms, 5)); } catch (InterruptedException e) { } }
++}
+diff --git a/src/main/core/tools/SlimBench.kt b/src/main/core/tools/SlimBench.kt
+new file mode 100644
+index 0000000..7e64f92
+--- /dev/null
++++ b/src/main/core/tools/SlimBench.kt
+@@ -0,0 +1,33 @@
++package core.tools
++
++import core.game.world.repository.Repository
++import java.io.File
++import java.io.PrintWriter
++import java.lang.management.ManagementFactory
++
++/** Writes how long each tick took, without garbage collection, when started with -Dslim.bench=file. */
++object SlimBench {
++    private val out: PrintWriter? = System.getProperty("slim.bench")?.let { PrintWriter(File(it)) }
++    private val collectors = ManagementFactory.getGarbageCollectorMXBeans()
++    private val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
++    private var from = 0L
++    private var gcFrom = 0L
++    private var madeFrom = 0L
++
++    private fun gc(): Long { var all = 0L; for (c in collectors) all += c.collectionTime; return all }
++
++    @JvmStatic fun begin() {
++        if (out == null) return
++        gcFrom = gc()
++        madeFrom = threads.getThreadAllocatedBytes(Thread.currentThread().id)
++        from = System.nanoTime()
++    }
++
++    @JvmStatic fun end() {
++        if (out == null) return
++        val took = (System.nanoTime() - from) / 1000 - (gc() - gcFrom) * 1000
++        val made = threads.getThreadAllocatedBytes(Thread.currentThread().id) - madeFrom
++        out.println("${System.currentTimeMillis()},$took,$made,${Repository.npcs.size},${Repository.RENDERABLE_NPCS.size}")
++        out.flush()
++    }
++}
+diff --git a/src/main/core/tools/SystemLogger.kt b/src/main/core/tools/SystemLogger.kt
+index dc5b965..79d8a4d 100644
+--- a/src/main/core/tools/SystemLogger.kt
++++ b/src/main/core/tools/SystemLogger.kt
+@@ -27,6 +27,7 @@ object SystemLogger {
+ 
+     @JvmStatic
+     fun processLogEntry(clazz: Class<*>, log: Log, message: String) {
++        if (core.sp.Sp.on) { if (log == Log.ERR || log == Log.WARN || log == Log.INFO) println("$log [${clazz.name}] $message"); return }
+         when (log) {
+             Log.DEBUG -> {
+                 if (GameWorld.settings?.isDevMode != true)
+diff --git a/src/main/core/worker/MajorUpdateWorker.kt b/src/main/core/worker/MajorUpdateWorker.kt
+index 29d48fa..8d307a4 100644
+--- a/src/main/core/worker/MajorUpdateWorker.kt
++++ b/src/main/core/worker/MajorUpdateWorker.kt
+@@ -37,7 +37,9 @@ class MajorUpdateWorker {
+         while (running) {
+             Grafana.startTick()
+             val start = System.currentTimeMillis()
++            core.tools.SlimBench.begin()
+             Server.heartbeat()
++            if (GameWorld.ticks and 15 == 0) core.game.world.map.RegionManager.dropIdle(GameWorld.ticks)
+ 
+             if (Server.networkReachability == NetworkReachability.Reachable)
+                 handleTickActions()
+@@ -88,6 +90,7 @@ class MajorUpdateWorker {
+                 }
+             }
+ 
++            core.tools.SlimBench.end()
+             val end = System.currentTimeMillis()
+             Grafana.totalTickTime = (end - start).toInt()
+             Grafana.endTick()
+@@ -99,6 +102,20 @@ class MajorUpdateWorker {
+         log(this::class.java, Log.FINE,  "Update worker stopped.")
+     }
+ 
++    /** One tick of singleplayer, where there is no worker thread. */
++    fun tick() {
++        core.tools.SlimBench.begin()
++        Server.heartbeat()
++        val short = Runtime.getRuntime().freeMemory() < 10 shl 20
++        core.game.world.map.Region.letGo(short)
++        if (GameWorld.ticks and (if (short) 3 else 15) == 0) core.game.world.map.RegionManager.dropIdle(if (short) GameWorld.ticks + 1000 else GameWorld.ticks)
++        handleTickActions()
++        for (player in Repository.players.toList()) if (player != null && !player.isArtificial && !player.isActive && !Repository.disconnectionQueue.contains(player.name) && player.getAttribute("logged-in-fully", false)) player.session?.disconnect()
++        core.game.ge.GrandExchange.work()
++        ManagementEvents.pump()
++        core.tools.SlimBench.end()
++    }
++
+     fun tickOffline()
+     {
+         Repository.disconnectionQueue.update() //continue processing disconnection queue
+@@ -139,6 +156,7 @@ class MajorUpdateWorker {
+     }
+ 
+     fun start() {
++        if (core.sp.Sp.on) { started = true; running = true; return }
+         if (!started) {
+             running = true
+             worker.start()
+diff --git a/src/main/core/worker/ManagementEvents.kt b/src/main/core/worker/ManagementEvents.kt
+index 5207f07..8d0eced 100644
+--- a/src/main/core/worker/ManagementEvents.kt
++++ b/src/main/core/worker/ManagementEvents.kt
+@@ -48,7 +48,7 @@ object ManagementEvents {
+     private val waitingOnClanInfo = HashMap<String, Deque<Message>>()
+     private val hasRequestedClanInfo = HashMap<String, Boolean>()
+ 
+-    val job = GlobalScope.launch {
++    val job = if (core.sp.Sp.on) null else GlobalScope.launch {
+         while (isRunning) {
+             val event = withContext(Dispatchers.IO) { eventQueue.take() }
+             try {
+@@ -58,6 +58,13 @@ object ManagementEvents {
+         }
+     }
+ 
++    fun pump() {
++        while (true) {
++            val event = eventQueue.poll() ?: return
++            try { handleEvent(event) } catch (e: Exception) { e.printStackTrace() }
++        }
++    }
++
+     private fun handleLoggingFor(event: Message) {
+         when (event) {
+             is PlayerStatusUpdate -> SystemLogger.logMS("${event.username} -(WLD)> ${event.world}")

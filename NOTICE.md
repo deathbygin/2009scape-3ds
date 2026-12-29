@@ -9,7 +9,7 @@ Copyright (C) 2026 deathbygin, and the authors of the work it is based on, liste
 | Original | Licence | What is used here |
 | --- | --- | --- |
 | [rt4-client](https://gitlab.com/2009scape/rt4-client), the 2009scape client for PC | AGPL-3.0 | Much of `core/` and `app/source/` was translated from Java to C, and changed for the New Nintendo 3DS |
-| [2009scape](https://gitlab.com/2009scape/2009scape), the server | AGPL-3.0 | Some tables were copied, such as clue scroll levels, Slayer tasks and the keys of the map files |
+| [2009scape](https://gitlab.com/2009scape/2009scape), the server | AGPL-3.0 | Some tables were copied, such as clue scroll levels, Slayer tasks and the keys of the map files. `singleplayer/sp-server/server.patch` changes the server itself so that it can run on the 3DS |
 | [client-plugins](https://gitlab.com/2009scape/tools/client-plugins) | AGPL-3.0 | The plugins below were rewritten in C, and changed for small screens and touch |
 
 These changes were made between November and December 2026. The history of this repository shows each one.
