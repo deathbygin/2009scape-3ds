@@ -40,7 +40,7 @@ You need a New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The 
 1. Download the latest version from the [Releases page](https://github.com/deathbygin/2009scape-3ds/releases).
 2. Install the .cia with FBI, or skip the download and scan the QR code below. To use the Homebrew Launcher instead, copy the .3dsx and .smdh to the 3ds folder on your SD card.
 3. Restart the console once. Without this, the 3DS may not give the game enough memory the first time it opens.
-4. Open the app while connected to Wi-Fi and press Download. It fetches the game files that the 2009scape project publishes on GitLab, about 95 MB, and only has to do this once. You can stop at any time and continue later. Keep at least 100 MB free on the SD card.
+4. Open the app while connected to Wi-Fi and press Download. It fetches the game files that the 2009scape project publishes on GitLab, about 95 MB, and only has to do this once. You can stop at any time and continue later. Keep at least 120 MB free on the SD card.
 5. For sound, run the DSP1 homebrew once. It creates the dspfirm.cdc file that the 3DS needs to play audio.
 
 The first start takes longer than usual while the game prepares its textures.
