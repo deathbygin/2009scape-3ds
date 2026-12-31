@@ -18,7 +18,7 @@
 #define LIST_CARD_EDGE 9
 
 static const int16_t LIST_SCREENS[] = {700, 6, 11, 12, 14, 28, 125, 126, 134, 161, 163, 164, 301, 368, 375, 523, 540, 619, 643, 647, 648, 654, 655, 787, 837,
-	 74, 104, 140, 153, 197, 267, 326, 332, 382, 396, 397, 400, 402, 429, 433, 434, 435,
+	 74, 104, 140, 153, 197, 267, 326, 332, 382, 396, 400, 429, 433, 434, 435,
 	436, 437, 467, 468, 477, 478, 522, 560, 564, 565, 568, 574, 579, 580, 581, 583, 591, 592, 593, 594, 596, 205, 632, 640, 650, 652, 657, 668, 685, 686, 697, 723,
 	732, 735, 767, 779};
 
@@ -74,6 +74,7 @@ typedef struct {
 	int16_t group;        // -1 while it has none
 	int16_t slot;         // one more than which slot of an old container it is, or 0
 	uint8_t acts, words, inScroller, reflow, shown, align; // the last is one more than the way a table has it, or 0
+	uint16_t shrunk;      // how large a model is drawn, in 256ths, or 0 for as it is
 	int order;
 } ListPart;
 
@@ -81,10 +82,12 @@ typedef struct {
 	int16_t left, top, right, bottom; // what shows of it, on the original's screen
 	int16_t hitLeft, hitTop, hitRight, hitBottom; // the same for what can be pressed
 	int16_t x, y, w, h;   // where its card goes
-	uint8_t acts, pictures, words, foot, inScroller, used, cell;
+	uint8_t acts, pictures, words, foot, inScroller, used, cell, chosen;
 	int order;
 } ListGroup;
 
+typedef struct RowPage RowPage;
+static const RowPage* rowPage; // the one of screenrows.inc that is laid out, or NULL
 static ListPart* listParts;
 static ListGroup listGroups[LIST_GROUPS];
 static int listHeading; // whether the first group is the heading
@@ -756,40 +759,9 @@ static void list_lay(Screen* s, const ScreenHost* host) {
 	if (fit->scroll < 0) fit->scroll = 0;
 }
 
-static void list_layout(Screen* s, const ScreenHost* host) {
-	if (!listParts) listParts = malloc(sizeof(ListPart) * LIST_PARTS);
-	if (!listParts) return;
-	listWide = list_makeover(s->id) ? LIST_BESIDE : LIST_WIDE;
-	list_collect(s, host);
-	list_group(s->id);
-	ScreenFit* fit = &s->fit;
-	fit->kind = FIT_LIST;
-	fit->artCount = 0;
-	for (int g = 0; g < listGroupCount; g++) listNames[g][0] = 0;
-	for (int i = 0; i < listPartCount; i++) {
-		const ListPart* p = &listParts[i];
-		if (p->group < 0 || !p->acts || listNames[p->group][0]) continue;
-		ScreenItem at = p->item;
-		listName[0] = 0;
-		if (p->slot) {
-			const NetInv* inv = container(host, at.c->id);
-			if (inv) item_name(host, inv->items[p->slot - 1], inv->amounts[p->slot - 1], listName, sizeof(listName));
-		} else list_acts(host, &at);
-		static const char* const SAYS_NOTHING[] = {"Ok", "Select", "Continue", "Choose", "null", "Off/On", ""};
-		if (strncmp(listName, "Deposit beast", 13) == 0) snprintf(listName, sizeof(listName), "Familiar's items");
-		int useful = strlen(listName) < 24;
-		for (size_t k = 0; k < sizeof(SAYS_NOTHING) / sizeof(SAYS_NOTHING[0]); k++) if (strcmp(listName, SAYS_NOTHING[k]) == 0) useful = 0;
-		if (useful && strncmp(listName, "Select ", 7) == 0) memmove(listName, listName + 7, strlen(listName + 7) + 1);
-		if (useful) memcpy(listNames[p->group], listName, sizeof(listName));
-	}
-	list_lay(s, host);
-	if (listFigure) {
-		ListPart* p = &listParts[listFigure - 1];
-		int right = LIST_LEFT + LIST_W + 10;
-		p->item.x = (int16_t)(right + (FIT_W - right - p->item.w) / 2);
-		p->item.y = (int16_t)((FIT_H - p->item.h) / 2);
-	}
-	// All that can be pressed covers the whole of its card. The drawing is done from the parts instead.
+// All that can be pressed covers the whole of its card. The drawing is done from the parts instead.
+static void list_keep(Screen* s, const ScreenHost* host) {
+	const ScreenFit* fit = &s->fit;
 	int kept = 0;
 	for (int i = 0; i < listPartCount && kept < s->itemRoom; i++) {
 		const ListPart* p = &listParts[i];
@@ -830,6 +802,43 @@ static void list_layout(Screen* s, const ScreenHost* host) {
 	fit_bounds(s, FIT_W, FIT_H);
 }
 
+static void list_layout(Screen* s, const ScreenHost* host) {
+	if (!listParts) listParts = malloc(sizeof(ListPart) * LIST_PARTS);
+	if (!listParts) return;
+	listWide = list_makeover(s->id) ? LIST_BESIDE : LIST_WIDE;
+	rowPage = NULL;
+	list_collect(s, host);
+	list_group(s->id);
+	ScreenFit* fit = &s->fit;
+	fit->kind = FIT_LIST;
+	fit->artCount = 0;
+	for (int g = 0; g < listGroupCount; g++) listNames[g][0] = 0;
+	for (int i = 0; i < listPartCount; i++) {
+		const ListPart* p = &listParts[i];
+		if (p->group < 0 || !p->acts || listNames[p->group][0]) continue;
+		ScreenItem at = p->item;
+		listName[0] = 0;
+		if (p->slot) {
+			const NetInv* inv = container(host, at.c->id);
+			if (inv) item_name(host, inv->items[p->slot - 1], inv->amounts[p->slot - 1], listName, sizeof(listName));
+		} else list_acts(host, &at);
+		static const char* const SAYS_NOTHING[] = {"Ok", "Select", "Continue", "Choose", "null", "Off/On", ""};
+		if (strncmp(listName, "Deposit beast", 13) == 0) snprintf(listName, sizeof(listName), "Familiar's items");
+		int useful = strlen(listName) < 24;
+		for (size_t k = 0; k < sizeof(SAYS_NOTHING) / sizeof(SAYS_NOTHING[0]); k++) if (strcmp(listName, SAYS_NOTHING[k]) == 0) useful = 0;
+		if (useful && strncmp(listName, "Select ", 7) == 0) memmove(listName, listName + 7, strlen(listName + 7) + 1);
+		if (useful) memcpy(listNames[p->group], listName, sizeof(listName));
+	}
+	list_lay(s, host);
+	if (listFigure) {
+		ListPart* p = &listParts[listFigure - 1];
+		int right = LIST_LEFT + LIST_W + 10;
+		p->item.x = (int16_t)(right + (FIT_W - right - p->item.w) / 2);
+		p->item.y = (int16_t)((FIT_H - p->item.h) / 2);
+	}
+	list_keep(s, host);
+}
+
 static void list_card(const Target* t, const ScreenHost* host, int x, int y, int w, int h, int* later) {
 	const Sprite* s = host->sprite(LIST_CARD_ART, later);
 	if (!s || s->innerWidth < LIST_CARD_EDGE * 2 + 1 || s->innerHeight < LIST_CARD_EDGE * 2 + 1) {
@@ -851,6 +860,7 @@ static void list_card(const Target* t, const ScreenHost* host, int x, int y, int
 }
 
 static void list_beside(Screen* s, const ScreenHost* host);
+static void rows_foot(const Target* t, const ScreenHost* host);
 
 // Draws the rows from one to another. The list part of them can be all that is needed after moving the rest.
 static void list_rows(Screen* s, const ScreenHost* host, int from, int to) {
@@ -864,7 +874,9 @@ static void list_rows(Screen* s, const ScreenHost* host, int from, int to) {
 		for (int g = 0; g < listGroupCount; g++) {
 			const ListGroup* o = &listGroups[g];
 			if (o->used && (o->acts || o->cell) && o->foot == pass && o->w > 0 && o->y - up < t.bottom && o->y - up + o->h > t.top) list_card(&t, host, o->x, o->y - up, o->w, o->h, &s->later);
+			if (o->chosen) for (int e = 0; e < 2; e++) frame(&t, o->x + e, o->y - up + e, o->w - e * 2, o->h - e * 2, 0xFF981F, 256);
 		}
+		if (pass) rows_foot(&t, host);
 		for (int i = 0; i < listPartCount * 2; i++) { // the words last, over any picture
 			const ListPart* p = &listParts[i % listPartCount];
 			if (p->words != (i >= listPartCount)) continue;
@@ -881,7 +893,11 @@ static void list_rows(Screen* s, const ScreenHost* host, int from, int to) {
 				continue;
 			}
 			if (!p->words) {
+				int viewW = c->modelViewW, viewH = c->modelViewH;
+				if (p->shrunk) c->modelViewW = at.w * 256 / p->shrunk, c->modelViewH = at.h * 256 / p->shrunk;
 				draw_item(s, host, &at, &t, active);
+				c->modelViewW = viewW;
+				c->modelViewH = viewH;
 				continue;
 			}
 			int colour = c->colour, other = c->activeColour;

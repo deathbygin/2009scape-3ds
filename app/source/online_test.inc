@@ -4800,6 +4800,7 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "sea") == 0) ok = seaFocusTest();
 	if (strcmp(testFocus, "hover") == 0) ok = hoverFocusTest();
 	if (strcmp(testFocus, "native") == 0) ok = nativeFocusTest();
+	if (strcmp(testFocus, "rows") == 0) ok = rowsFocusTest();
 	if (strcmp(testFocus, "book") == 0) ok = screenBookTest();
 	if (strcmp(testFocus, "design") == 0) ok = screenDesignTest();
 	if (strcmp(testFocus, "top") == 0) ok = screenTopTest();
