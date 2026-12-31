@@ -781,18 +781,31 @@ static int cursorSpeed(void) {
 	return prefs[PREF_CURSOR] ? prefs[PREF_CURSOR] : CURSOR_USUAL;
 }
 
-// By time, so that it goes as fast at any frame rate. A longer wait than the slowest limit on frames is a hitch, which must
-// not throw it across the screen.
+// The cursor and the camera go by time, so that they are as fast at any frame rate.
 #define CURSOR_A_SECOND 200.0f // pixels, at the usual speed with the pad pushed all the way
-#define CURSOR_MOST_MS (1000.0 / FPS_LEAST)
+#define TURN_A_SECOND 1.8f     // radians
+#define TILT_A_SECOND 1.2f
+#define ZOOM_A_SECOND 12.0f    // tiles
+#define ZOOM_NEAR 5.0f
+#define ZOOM_FAR 30.0f
+#define INPUT_MOST_MS (1000.0 / FPS_LEAST)
 
 static double inputFrameMs = 16.7; // how long the last frame took
+
+// A longer wait than the slowest limit on frames is a hitch, which must not throw the cursor or the view far off.
+static float inputSeconds(void) {
+	return (float)(inputFrameMs < INPUT_MOST_MS ? inputFrameMs : INPUT_MOST_MS) / 1000.0f;
+}
+
+// How much of its usual turn or tilt the view makes in this frame. The speed of the cursor has no say in it.
+static float rotateSeconds(void) {
+	return inputSeconds() * (prefs[PREF_CAMERA] ? prefs[PREF_CAMERA] : CAMERA_SPEED_USUAL) / CAMERA_SPEED_USUAL;
+}
 
 static bool cursorMove(circlePosition pad) {
 	float mx = pad.dx / 156.0f, my = pad.dy / 156.0f;
 	if (mx == 0 && my == 0) return false;
-	const float seconds = (float)(inputFrameMs < CURSOR_MOST_MS ? inputFrameMs : CURSOR_MOST_MS) / 1000.0f;
-	const float step = CURSOR_A_SECOND * seconds * cursorSpeed() / CURSOR_USUAL;
+	const float step = CURSOR_A_SECOND * inputSeconds() * cursorSpeed() / CURSOR_USUAL;
 	cursorX += mx * step;
 	cursorY -= my * step;
 	cursorX = cursorX < 0 ? 0 : cursorX > 399 ? 399 : cursorX;
@@ -1189,11 +1202,11 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 	if (reading && (held & (KEY_DUP | KEY_DDOWN))) paperMove(held & KEY_DDOWN ? PAPER_STEP : -PAPER_STEP);
 	const u32 padTurns = online && !turning && !worldMapShows() ? KEY_DLEFT | KEY_DRIGHT : 0;
 	if (held & (KEY_CSTICK_LEFT | (padTurns & KEY_DLEFT))) {
-		yaw -= 0.03f;
+		yaw -= TURN_A_SECOND * rotateSeconds();
 		panelDirty = true;
 	}
 	if (held & (KEY_CSTICK_RIGHT | (padTurns & KEY_DRIGHT))) {
-		yaw += 0.03f;
+		yaw += TURN_A_SECOND * rotateSeconds();
 		panelDirty = true;
 	}
 
@@ -1202,10 +1215,10 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 		const bool scrolls = controlsScroll(held & KEY_DUP ? -PAPER_STEP : held & KEY_DDOWN ? PAPER_STEP : 0);
 		const u32 zoomKeys = worldMapShows() || reading || scrolls ? 0 : KEY_DUP | KEY_DDOWN;
 		if ((down & (KEY_L | KEY_R)) && !worldMapShows() && bagPressSlot < 0) tabStep(down & KEY_R ? 1 : -1);
-		if (held & zoomKeys & KEY_DUP && zoom > 5.0f) zoom -= 0.2f;
-		if (held & zoomKeys & KEY_DDOWN && zoom < 30.0f) zoom += 0.2f;
-		if (held & KEY_CSTICK_UP) cameraTiltBy(0.02f);
-		if (held & KEY_CSTICK_DOWN) cameraTiltBy(-0.02f);
+		if (held & zoomKeys & KEY_DUP && zoom > ZOOM_NEAR) zoom = fmaxf(zoom - ZOOM_A_SECOND * inputSeconds(), ZOOM_NEAR);
+		if (held & zoomKeys & KEY_DDOWN && zoom < ZOOM_FAR) zoom = fminf(zoom + ZOOM_A_SECOND * inputSeconds(), ZOOM_FAR);
+		if (held & KEY_CSTICK_UP) cameraTiltBy(TILT_A_SECOND * rotateSeconds());
+		if (held & KEY_CSTICK_DOWN) cameraTiltBy(-TILT_A_SECOND * rotateSeconds());
 		if (worldMapButtons(down, mx, my)) mx = my = 0;
 		if ((mx != 0 || my != 0) && cursorMove(pad) && gameOnBottom) screenCursorEdge(mx, my); // the cursor itself does not need the panel drawn again
 		if (bagPressSlot >= 0 && bagByCursor) bagCursorHold(held);

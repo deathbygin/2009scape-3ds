@@ -497,13 +497,45 @@ static float speedWent(void) {
 	return cursorX - 100;
 }
 
-static int speedRow(int width) {
+static int speedRow(int width, int which) {
 	for (int y = PAGE_TOP; y < PAGE_BOTTOM; y++) {
 		int hit = 0;
 		controlsLay(NULL, width, 60, y, &hit);
-		if (hit == CONTROL_SPEED) return y;
+		if (hit == CONTROL_SPEED + which) return y;
 	}
 	return 0;
+}
+
+// The slider for how fast the camera turns, on the open page: by stylus, kept in the file, and nothing to do with the other.
+static bool speedCameraTest(void) {
+	static const struct { int at, kept; } TRIES[] = {{100, 200}, {0, 10}, {25, 50}, {50, 100}};
+	const int was = prefs[PREF_CAMERA], cursor = prefs[PREF_CURSOR];
+	int x, w, wrong = 0;
+	pageScroll = 0;
+	prefs[PREF_CAMERA] = 0;
+	speedPlace(320, &x, &w);
+	const int y = speedRow(320, 1);
+	bool first = speedNow(1) == 100 && y > speedRow(320, 0);
+	for (int i = 0; i < 4; i++) {
+		tap(x + w * TRIES[i].at / 100, y + 8);
+		bool good = prefs[PREF_CAMERA] == TRIES[i].kept && prefs[PREF_CURSOR] == cursor && !speedHeld;
+		wrong += !good;
+		fprintf(testOut, "speed camera tap=%d kept=%d good=%d\n", TRIES[i].at, prefs[PREF_CAMERA], good);
+	}
+	touchPosition touch = {(u16)(x + w / 2), (u16)(y + 8)};
+	handleInput(KEY_TOUCH, KEY_TOUCH, touch, NO_PAD);
+	touch.px = (u16)(x + w * 75 / 100);
+	for (int i = 0; i < 2; i++) handleInput(0, KEY_TOUCH, touch, NO_PAD);
+	bool drag = speedHeld && prefs[PREF_CAMERA] == 150 && prefs[PREF_CURSOR] == cursor;
+	handleInput(0, 0, NO_TOUCH, NO_PAD);
+	gameFrames(500);
+	pageShot(AUTOTEST_DIR "autotest_speed_camera.bmp");
+	prefs[PREF_CAMERA] = 0;
+	prefsLoad();
+	bool saved = prefs[PREF_CAMERA] == 150;
+	prefs[PREF_CAMERA] = was;
+	fprintf(testOut, "speed camera first=%d wrong=%d drag=%d saved=%d\n", first, wrong, drag, saved);
+	return first && !wrong && drag && saved;
 }
 
 // The slider for the speed of the cursor, by stylus and by the cursor itself.
@@ -515,7 +547,7 @@ static bool speedTest(void) {
 	bool came = pageKind == PAGE_CONTROLS;
 	pageShot(AUTOTEST_DIR "autotest_speed_usual.bmp");
 	speedPlace(320, &x, &w);
-	y = speedRow(320);
+	y = speedRow(320, 0);
 	float usual = speedWent();
 	static const struct { int at, kept; } TRIES[] = {{100, 100}, {0, 10}, {30, 30}, {65, 65}};
 	// Half a push for ten frames. At 40 frames a second that is the 5 a frame of before there was a slider, and in the same
@@ -577,11 +609,12 @@ static bool speedTest(void) {
 	prefs[PREF_CURSOR] = 0;
 	prefsLoad();
 	bool saved = prefs[PREF_CURSOR] == 35;
+	const bool turns = speedCameraTest();
 	// With the page on the top screen.
 	swapScreens();
 	gameFrames(1200);
 	speedPlace(400, &x, &w);
-	y = speedRow(400);
+	y = speedRow(400, 0);
 	pageScroll = 0;
 	cursorX = (float)(x + w * 90 / 100);
 	cursorY = (float)(y + 8);
@@ -600,7 +633,7 @@ static bool speedTest(void) {
 	prefs[PREF_CURSOR] = was;
 	prefsSave();
 	fprintf(testOut, "speed came=%d same=%d wrong=%d drag=%d page=%d saved=%d above=%d went=%d\n", came, same, wrong, drag, page, saved, above, went);
-	return came && same && !wrong && drag && page && saved && above && went;
+	return came && same && !wrong && drag && page && saved && turns && above && went;
 }
 
 // The stylus dragged over the game. x and y are how far it goes, in steps of 10 frames.
@@ -618,7 +651,8 @@ static void viewDrag(int x, int y) {
 }
 
 static bool turnTest(void) {
-	const int was = prefs[PREF_DRAG_VIEW];
+	const int was = prefs[PREF_DRAG_VIEW], cameraWas = prefs[PREF_CAMERA];
+	prefs[PREF_CAMERA] = 200; // which is for the buttons, and not for the hand
 	const bool bottom = gameOnBottom;
 	prefs[PREF_DRAG_VIEW] = 0;
 	openControls();
@@ -661,6 +695,7 @@ static bool turnTest(void) {
 	handleInput(0, 0, NO_TOUCH, NO_PAD);
 	bool above = yaw == before && pitch == low;
 	if (gameOnBottom != bottom) swapScreens();
+	prefs[PREF_CAMERA] = cameraWas;
 	prefs[PREF_DRAG_VIEW] = was;
 	prefsSave();
 	fprintf(testOut, "drag page=%d turn=%d (%.2f) tilt=%d shaky=%d hold=%d off=%d above=%d\n", page, turn, turned, tilt, shaky, hold, off, above);

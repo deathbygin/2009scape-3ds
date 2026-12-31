@@ -4,14 +4,26 @@ This page lists the changes being prepared for the version after 1.4-beta. They 
 
 | Change | Kind | Status |
 | --- | --- | --- |
+| [Camera rotation speed](#camera-rotation-speed) | New setting | Finished and tried on a New 3DS XL |
 | [Symbols on the in-game keyboard](#symbols-on-the-in-game-keyboard) | Bug fix | Finished and tried on a New 3DS XL |
+| [Camera speed at a low frame rate](#camera-speed-at-a-low-frame-rate) | Bug fix | Finished and tried on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
+
+## New
+
+### Camera rotation speed
+
+A slider on the Controls page, under Cursor speed, sets how fast the buttons and the C-stick turn and tilt the camera, from 10% to 200%.
 
 ## Bug fixes
 
 ### Symbols on the in-game keyboard
 
 The keyboard for chat and other in-game typing locked its accents, Symbol and Mobile tabs. On some consoles its first tab has no colon, so those players could not type `::confirmrules` after Tutorial Island and could not go on. All the tabs now work, as they already did on the login page.
+
+### Camera speed at a low frame rate
+
+Turning, tilting and zooming the camera with the buttons or the C-stick went a fixed step each frame, so the camera was very slow with a low FPS limit. It now moves at the same speed at any frame rate.
 
 ## Planned
 
