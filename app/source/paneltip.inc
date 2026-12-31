@@ -1,5 +1,6 @@
-// What a prayer or an attack style does, in a box beside it: while the cursor rests on it, or while the stylus is held on it.
-// A press with the stylus counts when it lifts, unless the box came up, so that reading about a prayer never turns it on.
+// What a prayer or an attack style does, or the experience in a skill, in a box beside it: while the cursor rests on it, or
+// while the stylus is held on it. A press with the stylus counts when it lifts, unless the box came up, so that reading about
+// a prayer never turns it on.
 
 #define PANEL_TIP_HOLD_MS LONG_PRESS_MS
 #define PANEL_TIP_REST_MS 300
@@ -7,8 +8,9 @@
 #define PANEL_TIP_LINE_H 13
 
 static struct {
-	int component; // -1 for none
+	int component; // -1 for none; in the stats tab the place of the skill
 	int tab;
+	long stats; // the experience it was written from
 	int count;
 	char lines[PANEL_TIP_LINES][48]; // the first is its name
 } panelTip = {-1};
@@ -34,13 +36,14 @@ static const struct { u8 level; const char* does; } PRAYER_TIPS[] = {
 };
 #define PRAYER_TIP_COUNT ((int)(sizeof(PRAYER_TIPS) / sizeof(PRAYER_TIPS[0])))
 
-// The prayer or combat button at a point, by its component, or -1.
+// The prayer or combat button at a point, by its component, or the skill, by its place. -1 for none.
 static int panelTipAt(int x, int y, int width) {
 	if (!online || net.inLobby || !tabInFront() || tabEmpty(panelTab)) return -1;
 	if (panelTab == TAB_PRAYER && gridOwner == TAB_PRAYER) {
 		int cell = gridCellAt(x, y, width);
 		return cell < 0 ? -1 : gridCells[cell].component;
 	}
+	if (panelTab == TAB_STATS) return statsPlaceAt(x, y, width);
 	if (panelTab != TAB_COMBAT || !combatLoaded || combatChoosing) return -1;
 	int button = combatButtonAt(x, y, width);
 	return button < 0 ? -1 : combatButtons[button].component;
@@ -56,6 +59,11 @@ static bool panelTipPlace(int width, int* x, int* y, int* w, int* h) {
 			*w = *h = gridCellSize;
 			return true;
 		}
+	} else if (panelTab == TAB_STATS) {
+		statsCell(panelTip.component, width, x, y);
+		*w = STATS_CELL_W;
+		*h = STATS_CELL_H;
+		return true;
 	} else if (panelTab == TAB_COMBAT && !combatChoosing) {
 		for (int i = 0; i < combatButtonCount; i++) {
 			if (combatButtons[i].component != panelTip.component) continue;
@@ -97,13 +105,38 @@ static const char* combatTipText(const CombatButton* b) {
 	return NULL;
 }
 
+// Such as "Next level at: 13,034,431".
+static void panelTipNumber(const char* label, int number) {
+	char line[48];
+	if (number >= 1000000) snprintf(line, sizeof(line), "%s %d,%03d,%03d", label, number / 1000000, number / 1000 % 1000, number % 1000);
+	else if (number >= 1000) snprintf(line, sizeof(line), "%s %d,%03d", label, number / 1000, number % 1000);
+	else snprintf(line, sizeof(line), "%s %d", label, number);
+	panelTipLine(line, (int)strlen(line));
+}
+
+static void panelTipSkill(int place) {
+	int skill = SKILL_PLACES[place].skill, xp = net.skillXp[skill], level = baseLevel(skill);
+	panelTipLine(SKILL_PLACES[place].name, (int)strlen(SKILL_PLACES[place].name));
+	panelTipNumber("XP:", xp);
+	if (level >= 99) return;
+	panelTipNumber("Next level at:", skillXpTable[level - 1]);
+	panelTipNumber("XP to go:", skillXpTable[level - 1] - xp);
+}
+
 static void panelTipSet(int component) {
-	if (component == panelTip.component && panelTab == panelTip.tab) return;
+	// Experience goes on coming in while the box is up.
+	bool stale = component >= 0 && panelTab == TAB_STATS && panelTip.stats != net.statVersion;
+	if (component == panelTip.component && panelTab == panelTip.tab && !stale) return;
+	panelTip.stats = net.statVersion;
 	panelTip.component = component;
 	panelTip.tab = panelTab;
 	panelTip.count = 0;
 	panelDirty = true;
 	if (component < 0) return;
+	if (panelTab == TAB_STATS) {
+		panelTipSkill(component);
+		return;
+	}
 	if (panelTab == TAB_PRAYER) {
 		int which = (component - 5) / 2;
 		for (int i = 0; i < gridCount; i++) if (gridCells[i].component == component) panelTipLine(gridCells[i].name, (int)strlen(gridCells[i].name));

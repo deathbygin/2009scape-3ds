@@ -4685,6 +4685,7 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "paws") == 0) ok = pawsTest();
 	if (strcmp(testFocus, "cancel") == 0) ok = cancelTest();
 	if (strcmp(testFocus, "tips") == 0) ok = tipsTest();
+	if (strcmp(testFocus, "skilltip") == 0) ok = skillTipTest();
 	if (strcmp(testFocus, "acts") == 0) ok = actsTest();
 	if (strcmp(testFocus, "bars") == 0) ok = barsTest();
 	if (strcmp(testFocus, "mine") == 0) ok = mineTest();

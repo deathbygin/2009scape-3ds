@@ -831,6 +831,64 @@ static bool tipsTest(void) {
 	return prayer && styles && tapped && hover;
 }
 
+// The box with the experience in a skill. Reading it sends nothing, and a tap still opens the guide.
+static bool skillTipTest(void) {
+	int x, y;
+	overHome();
+	if (gameOnBottom) swapScreens();
+	net_command(&net, "setlevel woodcutting 20");
+	net_command(&net, "setlevel magic 99");
+	gameFrames(1500);
+	openTab(TAB_STATS);
+	gameFrames(900);
+	for (int i = 0; i < SKILL_COUNT; i++) tipsShow(i, "skill");
+	panelTipSet(-1);
+	long sent = actionsSent;
+	static const int PLACES[4] = {0, 5, 17, 23};
+	bool held = true;
+	for (int i = 0; i < 4; i++) {
+		char name[16];
+		snprintf(name, sizeof(name), "skill%d", i);
+		statsCell(PLACES[i], 320, &x, &y);
+		held = tipsHold(x + 26, y + 19, name) && panelTip.component == PLACES[i] && tipsHas(SKILL_PLACES[PLACES[i]].name) && held;
+		if (i == 2) held = held && tipsHas("XP: 4,470") && tipsHas("Next level at: 5,018") && tipsHas("XP to go: 548");
+		tipsLift();
+		held = held && panelTip.component < 0;
+	}
+	held = held && actionsSent == sent;
+	panelTipSet(15); // Magic
+	bool top = panelTip.count == 2 && tipsHas("XP: 13,034,431");
+	panelTipSet(-1);
+
+	// The cursor, with the panel above. The box follows experience that comes in.
+	swapScreens();
+	statsCell(17, 400, &x, &y);
+	cursorTo(x + 26, y + 19);
+	bool hover = panelTip.component < 0;
+	gameFrames(1300);
+	hover = hover && panelTip.component == 17 && tipsHas("XP: 4,470");
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_tips_skillhover.bmp");
+	net_command(&net, "setlevel woodcutting 21");
+	gameFrames(2500);
+	bool live = panelTip.component == 17 && tipsHas("XP: 5,018");
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_tips_skilllive.bmp");
+	hover = hover && actionsSent == sent;
+	cursorTo(2, 60);
+	gameFrames(300);
+	hover = hover && panelTip.component < 0;
+	swapScreens();
+
+	statsCell(17, 320, &x, &y);
+	holdFor(x + 26, y + 19, 60, 0);
+	bool tapped = actionsSent == sent + 1 && panelTip.component < 0;
+	for (int t = 0; t < 60 && !guideActive(); t++) gameFrames(100);
+	tapped = tapped && guideActive();
+	net_close_modal(&net);
+	gameFrames(1000);
+	fprintf(testOut, "skilltip held=%d top=%d hover=%d live=%d tapped=%d\n", held, top, hover, live, tapped);
+	return held && top && hover && live && tapped;
+}
+
 // Mining goes on while the tabs are gone through, and is seen to, and no tab holds a frame up for long. The time that goes by
 // is the true one here, since what is looked for is the game falling behind the server.
 static long mineFrame(u32 down) {
