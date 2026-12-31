@@ -12,9 +12,10 @@ static bool settingsAsWindows = false; // for the self-test, which tries the ori
 #define SETTING_ROW_H 39
 #define SETTING_LABEL_W 92
 #define SETTING_BUTTON_H 32
-#define GRAPHICS_ROW_H 20 // which has more of them
-#define GRAPHICS_BUTTON_H 18
+#define GRAPHICS_ROW_H 18 // which has more of them
+#define GRAPHICS_BUTTON_H 16
 #define GRAPHICS_FPS_ROW 9
+#define GRAPHICS_ACTION_ROW 10
 #define HOUSE_BUILDING_VARP 261
 #define HOUSE_ROOMS_VARP 262
 
@@ -34,6 +35,7 @@ static const SettingRow GRAPHICS_ROWS[] = {
 	{"Lamps", {"Off", "Steady", "Flicker"}},
 	{"Thick fog", {"Off", "On"}},
 	{"FPS limit", {"Off", "Custom"}}, // which says the number once there is one
+	{"Action text", {"Off", "On"}},
 };
 static const SettingRow AUDIO_ROWS[] = {
 	{"Music", {"Off", "1", "2", "3", "4"}},
@@ -48,7 +50,7 @@ static const SettingRow HOUSE_ROWS[] = {
 };
 
 static const SettingRow* settingRows(int* count) {
-	if (pageKind == PAGE_GRAPHICS) return *count = 10, GRAPHICS_ROWS;
+	if (pageKind == PAGE_GRAPHICS) return *count = 11, GRAPHICS_ROWS;
 	if (pageKind == PAGE_AUDIO) return *count = 4, AUDIO_ROWS;
 	return *count = 3, HOUSE_ROWS;
 }
@@ -72,6 +74,7 @@ static int settingValue(int row) {
 		if (row == 7) return !prefs[PREF_LAMPS] ? 0 : prefs[PREF_FLICKER] ? 2 : 1;
 		if (row == 8) return prefs[PREF_FOG];
 		if (row == GRAPHICS_FPS_ROW) return prefs[PREF_FPS] != 0;
+		if (row == GRAPHICS_ACTION_ROW) return !prefs[PREF_NO_ACTION];
 		return row == 0 ? prefs[PREF_BRIGHTNESS] - 1 : row == 2 ? prefs[PREF_LEVELS] : row == 3 ? prefs[PREF_ROOFS] : modeIndex == 0;
 	}
 	if (pageKind == PAGE_AUDIO) {
@@ -111,6 +114,10 @@ static void settingChoose(int row, int choice) {
 		}
 		else if (row == 8) prefsScript(PREF_FOG, choice);
 		else if (row == GRAPHICS_FPS_ROW) fpsChoose(choice);
+		else if (row == GRAPHICS_ACTION_ROW) {
+			prefs[PREF_NO_ACTION] = !choice;
+			prefsSave();
+		}
 		else prefsScript(row == 2 ? PREF_LEVELS : row == 3 ? PREF_ROOFS : PREF_DECOR, choice);
 	} else if (pageKind == PAGE_AUDIO) {
 		if (row == 3) audioScript(CS2_SOUND_STEREO, choice, 0, 0);

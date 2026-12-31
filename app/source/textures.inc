@@ -332,6 +332,7 @@ static void drawPieces(const MeshPiece* pieces, int count, const u16* indices) {
 		setTexture(pieces[i].texture);
 		if (indices) C3D_DrawElements(GPU_TRIANGLES, (int)pieces[i].count, C3D_UNSIGNED_SHORT, indices + pieces[i].start);
 		else C3D_DrawArrays(GPU_TRIANGLES, (int)pieces[i].start, (int)pieces[i].count);
+		lampWork += pieces[i].count * (u32)lampsBound;
 		drawCalls++;
 	}
 	setTexture(-1);

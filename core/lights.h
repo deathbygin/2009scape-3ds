@@ -11,6 +11,7 @@ typedef struct {
 	int16_t x, y, z;    // where it hangs in game units from the map's corner. y goes down, as heights do
 	uint8_t radius;     // in tiles, and half a tile more
 	uint8_t level, tileX, tileY;
+	uint8_t up, down;   // it also lights every floor above, and below. Otherwise only its own
 	uint8_t kind, least, reach; // how it flickers, and between which strengths, in 64ths
 	uint8_t faster;     // 1 for the slowest
 	uint16_t phase;

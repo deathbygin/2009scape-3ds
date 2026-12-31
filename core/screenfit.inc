@@ -248,6 +248,7 @@ static void fit_paper(Screen* s, const ScreenHost* host, const FitScroll* k) {
 }
 
 #include "screenlist.inc"
+#include "screenrows.inc"
 #include "screenmap.inc"
 #include "screendesign.inc"
 
@@ -257,6 +258,7 @@ static void fit_layout(Screen* s, const ScreenHost* host) {
 	if (s->cover) return;
 	if (fit_is_book(s->id)) fit_book(s, host);
 	else if (k) fit_paper(s, host, k);
+	else if (row_page(s->id)) rows_layout(s, host);
 	else if (list_known(s->id)) list_layout(s, host);
 	else if (map_known(s->id)) map_layout(s, host);
 	else if (s->id == 13) pin_layout(s, host);

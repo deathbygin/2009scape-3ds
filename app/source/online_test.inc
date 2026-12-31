@@ -4647,7 +4647,11 @@ static bool effectsFocusTest(void) {
 #include "rules_test.inc"
 #include "look_test.inc"
 #include "light_test.inc"
+#include "lamp_test.inc"
 #include "hover_test.inc"
+#include "acts_test.inc"
+#include "bars_test.inc"
+#include "shift_test.inc"
 #include "feedback_test.inc"
 #include "ground_test.inc"
 #include "watch_test.inc"
@@ -4683,6 +4687,10 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "paws") == 0) ok = pawsTest();
 	if (strcmp(testFocus, "cancel") == 0) ok = cancelTest();
 	if (strcmp(testFocus, "tips") == 0) ok = tipsTest();
+	if (strcmp(testFocus, "skilltip") == 0) ok = skillTipTest();
+	if (strcmp(testFocus, "acts") == 0) ok = actsTest();
+	if (strcmp(testFocus, "bars") == 0) ok = barsTest();
+	if (strcmp(testFocus, "shift") == 0) ok = shiftTest();
 	if (strcmp(testFocus, "mine") == 0) ok = mineTest();
 	if (strcmp(testFocus, "magic") == 0) ok = magicTabTest();
 	if (strcmp(testFocus, "bind") == 0) ok = bindTest();
@@ -4793,9 +4801,11 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "read") == 0) ok = readFocusTest();
 	if (strcmp(testFocus, "rare") == 0) ok = rareFocusTest();
 	if (strcmp(testFocus, "light") == 0) ok = lightFocusTest();
+	if (strcmp(testFocus, "lamps") == 0) ok = lampsFocusTest();
 	if (strcmp(testFocus, "sea") == 0) ok = seaFocusTest();
 	if (strcmp(testFocus, "hover") == 0) ok = hoverFocusTest();
 	if (strcmp(testFocus, "native") == 0) ok = nativeFocusTest();
+	if (strcmp(testFocus, "rows") == 0) ok = rowsFocusTest();
 	if (strcmp(testFocus, "book") == 0) ok = screenBookTest();
 	if (strcmp(testFocus, "design") == 0) ok = screenDesignTest();
 	if (strcmp(testFocus, "top") == 0) ok = screenTopTest();
@@ -5135,6 +5145,11 @@ static void runOnlineTest(bool* sceneReady) {
 		handleInput(KEY_L, KEY_L, NO_TOUCH, NO_PAD);
 		gameFrames(100);
 		pages = pages && updateAt == 0;
+		// All of the newest one can be reached.
+		for (int i = 0; i < 400 && updateScroll < updateLimit(); i++) handleInput(0, KEY_DDOWN, NO_TOUCH, NO_PAD);
+		scrolls = scrolls && updateScroll == updateLimit();
+		gameFrames(100);
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_log_newest.bmp");
 		fprintf(testOut, "log newest=%d scrolls=%d pages=%d limit=%d move_ms=%ld\n", newest, scrolls, pages, limit, moveMs);
 		updateLogGood = newest && scrolls && pages && updateKept != NULL;
 		waited &= updateLogGood;

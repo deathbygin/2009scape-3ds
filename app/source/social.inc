@@ -36,6 +36,8 @@ static char socialNote[NET_CHAT_TEXT];
 static void typingBegin(void); // in online.inc
 static void typingEnd(void);
 static SwkbdButton keyboardShow(SwkbdState* keyboard, char* out, size_t size);
+static void feedbackPlain(const char* text, char* out, size_t size);
+#define KEYBOARD_MOST 100 // letters, more than any question here takes
 static const char* testKeyboardText = NULL; // the automatic test cannot type
 static int testKeyboardMs = 0; // how long it seems to take
 static const char* testKeyboardNext = NULL;
@@ -159,11 +161,16 @@ static bool askForText(const char* hint, char* out, size_t size, int limit) {
 		testKeyboardNext = NULL;
 		return true;
 	}
+	// Not QWERTY: that one locks the page with symbols, and then some consoles have no way to type the "::" of a command.
+	static char typed[KEYBOARD_MOST * 3 + 1]; // UTF-8, up to three bytes for a letter
 	SwkbdState keyboard;
-	swkbdInit(&keyboard, SWKBD_TYPE_QWERTY, 2, limit);
+	swkbdInit(&keyboard, SWKBD_TYPE_WESTERN, 2, limit < KEYBOARD_MOST ? limit : KEYBOARD_MOST);
 	swkbdSetHintText(&keyboard, hint);
 	swkbdSetValidation(&keyboard, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-	return keyboardShow(&keyboard, out, size) == SWKBD_BUTTON_CONFIRM;
+	typed[0] = 0;
+	if (keyboardShow(&keyboard, typed, sizeof(typed)) != SWKBD_BUTTON_CONFIRM) return false;
+	feedbackPlain(typed, out, size); // the game has one byte for a letter
+	return true;
 }
 
 static void pressSocialAdd(void) {

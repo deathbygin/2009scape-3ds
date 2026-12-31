@@ -10,7 +10,7 @@
 .fvec shift ; how far the texture has slid, and what brings the second number back to nought
 
 .constf myconst(0.0, 1.0, 0.0, 0.0)
-.constf facing(1.4, 0.6, 0.0, 0.0)
+.constf facing(-1.0, -1.4, 1.0, 0.6)
 .constf scale(0.0009765625, 0.25, 0.00392156862, 1.0)
 .alias unit   scale.xxxx
 .alias high   scale.yyyy
@@ -43,24 +43,23 @@
 	add outtex.xy, shift.xy, r1.xy
 	mov outtex.zw, r1.zw
 	; Each lamp is strongest right under it and fades with the square of the distance. What faces away is only guessed at,
-	; since vertices do not say where they face: what is above a lamp gets little.
+	; since vertices do not say where they face: what is above a lamp gets little. This runs for every lamp on every vertex,
+	; so it works out the two together: x is for the distance, and y for how far down it is.
 	mov r5, ones
 	ifu lit
+		mov r6.xyz, r0
+		mov r6.w, zeros
+		mov r7.xy, facing.zw
 		for lampCount
-			add r3.xyz, lampAt[aL], -r0
+			add r3, lampAt[aL], -r6
 			dp3 r4.x, r3, r3
-			mul r4.y, lampAt[aL].w, r4.x
-			add r4.y, ones, -r4.y
-			max r4.y, zeros, r4.y
-			rsq r4.x, r4.x
-			mul r4.z, r4.x, -r3.y
-			mul r4.z, facing.x, r4.z
-			add r4.z, facing.y, r4.z
-			max r4.z, zeros, r4.z
-			mul r4.y, r4.y, r4.z
-			min r4.y, ones, r4.y
-			mul r4.xyz, lampIn[aL].xyz, r4.yyy
-			add r5.xyz, r5.xyz, r4.xyz
+			rsq r4.y, r4.x
+			mul r4.xy, r3.wy, r4.xy
+			mad r4.xy, r4.xy, facing.xy, r7.xy
+			max r4.xy, zeros, r4.xy
+			mul r4.x, r4.x, r4.y
+			min r4.x, ones, r4.x
+			mad r5.xyz, r4.xxx, lampIn[aL].xyz, r5.xyz
 		.end
 	.end
 	mul r5, tint, r5

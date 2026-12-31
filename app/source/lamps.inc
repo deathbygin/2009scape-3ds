@@ -1,7 +1,8 @@
 // The light of the world: its colour and strength in each part of a map, the fog and the sky, and the lamps. The map's
 // colours already hold the usual daylight, so the shaders only have to make them darker, brighter or another colour.
 
-#define LAMPS_AT_ONCE 16  // for one 8x8-tile square, which is as many as the shaders take
+#define LAMPS_AT_ONCE 16  // for one stretch of the map, which is as many as the shaders take
+#define LAMPS_NEAR 32     // for one 8x8-tile square with all of its floors, a bit for each
 #define LAMPS_ON_ONE 6    // for one person or thing
 #define LAMPS_SEEN 160
 #define AIR_FADE_CYCLES 262 // of the client, for one place's light to become the next one's
@@ -17,6 +18,7 @@ typedef struct {
 
 typedef struct {
 	float x, y, z, reach, fall;
+	u32 floors; // which ones it lights, a bit for each
 	Colour3 colour;
 } ShownLamp;
 
@@ -24,15 +26,18 @@ static MapLights* worldLights = NULL;
 static int uLoc_tint, uLoc_lampAt, uLoc_lampIn, uLoc_lampCount, uLoc_lit;
 static ShownLamp shownLamps[LAMPS_SEEN];
 static int shownLampCount = 0;
-static u8 squareLamps[MAX_CHUNKS][LAMPS_AT_ONCE + 1]; // how many, and which
+static u8 squareLamps[MAX_CHUNKS][LAMPS_NEAR + 1]; // how many, and which
 static int lampsBound = 0; // in the shaders now
+static int lampsSquare = 0; // whose lamps they are, and which of them
+static u32 lampsMask = 0;
+static u32 cellLamps[16][SCENE_LEVELS]; // which of the square's lamps reach each floor of each of its cells
 static Air airNow, airFrom, airTo;
 static float airGone = 1.0f;
 static bool airJump = true; // after a long way the light is there at once
-static bool airOff = false, lampsOff = false, lampsStill = false; // for comparisons in the self-test
+static bool airOff = false, lampsOff = false, lampsStill = false, lampsWider = false; // for comparisons in the self-test
 static C3D_FogLut fogTable;
 static float fogNear = -1, fogEnd = -1;
-static u32 lampsDrawn = 0; // for the self-test
+static u32 lampsDrawn = 0, lampsTooMany = 0; // for the self-test: too many is how often there were more than fit
 
 static Colour3 colour3(u32 rgb) {
 	return (Colour3){(rgb >> 16 & 255) / 255.0f, (rgb >> 8 & 255) / 255.0f, (rgb & 255) / 255.0f};
@@ -87,23 +92,86 @@ static void lampPut(int at, const ShownLamp* l, float x, float y, float z) {
 
 static void lampsNone(void) {
 	if (lampsBound) lampsCount(0);
+	lampsMask = 0;
 }
 
-static void lampsForSquare(int chunk) {
+static bool lampReaches(const ShownLamp* l, float minX, float maxX, float minY, float maxY, float minZ, float maxZ) {
+	float dx = l->x < minX ? minX - l->x : l->x > maxX ? l->x - maxX : 0, dy = l->y < minY ? minY - l->y : l->y > maxY ? l->y - maxY : 0;
+	float dz = l->z < minZ ? minZ - l->z : l->z > maxZ ? l->z - maxZ : 0;
+	const float reach = l->reach + (lampsWider ? 192.0f : 0);
+	return dx * dx + dy * dy + dz * dz < reach * reach;
+}
+
+// Works out which lamps reach what of a square is in view. Most reach a tile or two, and each costs time for every corner it
+// is given, so they are only for the floors of the cells that they touch. Returns false when there are none.
+static bool lampsForSquare(int chunk) {
 	const u8* list = squareLamps[chunk];
-	for (int i = 0; i < list[0]; i++) {
-		const ShownLamp* l = &shownLamps[list[1 + i]];
-		lampPut(i, l, l->x, l->y, l->z);
+	const Chunk* c = &chunks[chunk];
+	lampsNone();
+	if (!list[0]) return false;
+	lampsSquare = chunk;
+	memset(cellLamps, 0, sizeof(cellLamps));
+	const MeshBoxes* b = c->boxes;
+	const MeshBox* box = b->boxes;
+	const float stepX = (float)(1 << b->shift[0]), stepY = (float)(1 << b->shift[1]), stepZ = (float)(1 << b->shift[2]);
+	bool any = false;
+	for (int u = 0; u < 16; box += __builtin_popcount(b->used[u]), u++) {
+		if (!(c->seen >> u & 1)) continue;
+		const MeshCell* cell = &mesh.chunks[chunk].cells[u];
+		u32 near = 0;
+		for (int k = 0; k < list[0]; k++) if (lampReaches(&shownLamps[list[1 + k]], cell->minX, cell->maxX, cell->minY, cell->maxY, cell->minZ, cell->maxZ)) near |= 1u << k;
+		if (!near) continue;
+		const MeshBox* at = box;
+		for (u32 left = b->used[u]; left; left &= left - 1, at++) {
+			int part = __builtin_ctz(left), level = part >> 2 & 3;
+			for (u32 more = near & ~cellLamps[u][level]; more; more &= more - 1) {
+				int k = __builtin_ctz(more);
+				const ShownLamp* l = &shownLamps[list[1 + k]];
+				if (l->floors >> level & 1 && lampReaches(l, b->middle[0] + at->low[0] * stepX, b->middle[0] + at->high[0] * stepX, b->middle[1] + at->low[1] * stepY,
+					b->middle[1] + at->high[1] * stepY, b->middle[2] + at->low[2] * stepZ, b->middle[2] + at->high[2] * stepZ)) cellLamps[u][level] |= 1u << k;
+			}
+			any |= cellLamps[u][level] != 0;
+		}
 	}
-	lampsCount(list[0]);
-	lampsDrawn += list[0];
+	return any;
+}
+
+// Before a stretch of that square that these lamps reach. What is held back to be drawn has to go first.
+static void lampsChoose(u32 mask) {
+	if (mask == lampsMask) return;
+	drawRunEnd();
+	const u8* list = squareLamps[lampsSquare];
+	int count = 0;
+	for (u32 left = mask; left && count < LAMPS_AT_ONCE; left &= left - 1) {
+		const ShownLamp* l = &shownLamps[list[1 + __builtin_ctz(left)]];
+		lampPut(count++, l, l->x, l->y, l->z);
+	}
+	lampsCount(count);
+	if (__builtin_popcount(mask) > count) lampsTooMany++;
+	lampsMask = mask;
+	lampsDrawn += (u32)count;
+}
+
+// The lamps of all of a cell, if every floor with anything on it has the same ones.
+static bool lampsAlike(int cell, u32 used, u32* mask) {
+	bool first = true;
+	*mask = 0;
+	for (int level = 0; level < SCENE_LEVELS; level++) {
+		if (!(used & (0x000F000Fu << level * 4))) continue;
+		if (!first && cellLamps[cell][level] != *mask) return false;
+		*mask = cellLamps[cell][level];
+		first = false;
+	}
+	return true;
 }
 
 // For something drawn at a place of its own, in game units from the corner of the map on screen, and turned. y is down.
-static void lampsForThing(float x, float y, float z, float s, float c, float size, bool still) {
+// floor is the one it is on.
+static void lampsForThing(int floor, float x, float y, float z, float s, float c, float size, bool still) {
 	int count = 0;
 	for (int i = 0; i < shownLampCount && count < LAMPS_ON_ONE; i++) {
 		const ShownLamp* l = &shownLamps[i];
+		if (!(l->floors >> floor & 1)) continue;
 		float dx = l->x - x, dz = l->z - z, far = l->reach + size;
 		if (dx * dx + dz * dz >= far * far) continue;
 		if (still) lampPut(count++, l, l->x, l->y, l->z); // its vertices are where they are on the map
@@ -207,7 +275,7 @@ static bool lampsWanted(void) {
 // Finds the lamps in view and what each is like at this moment, and which of them reach each square.
 static void lampsUpdate(float mapX, float mapY, float radius) {
 	shownLampCount = 0;
-	lampsDrawn = 0;
+	lampsDrawn = lampWork = 0;
 	if (lampsWanted()) {
 		u32 cycles = ripplesHeld ? 0 : (u32)nowMs() / 20u;
 		bool still = lampsStill || !prefs[PREF_FLICKER];
@@ -219,18 +287,27 @@ static void lampsUpdate(float mapX, float mapY, float radius) {
 			Colour3 c = colour3(world.palette[m->colour]);
 			float now = lights_strength(m, cycles, still);
 			ShownLamp* l = &shownLamps[shownLampCount++];
-			*l = (ShownLamp){m->x, m->y, m->z, reach * 128.0f, 1.0f / (reach * 128.0f * reach * 128.0f), {c.r * now, c.g * now, c.b * now}};
+			int floor = mesh_floor(&scene.terrain, m->level, m->tileX, m->tileY);
+			u32 floors = 1u << floor | (m->up ? 0xFu << floor & 0xFu : 0) | (m->down ? (1u << floor) - 1 : 0); // as LightingManager.buildLightGrid
+			*l = (ShownLamp){m->x, m->y, m->z, reach * 128.0f, 1.0f / (reach * 128.0f * reach * 128.0f), floors, {c.r * now, c.g * now, c.b * now}};
 		}
 	}
 	for (u32 i = 0; i < chunkCount; i++) {
 		u8* list = squareLamps[i];
 		list[0] = 0;
 		if (!chunks[i].seen) continue;
-		float left = (mesh.chunks[i].sector % MESH_SECTOR_GRID) * 1024.0f, low = (mesh.chunks[i].sector / MESH_SECTOR_GRID) * 1024.0f;
-		for (int k = 0; k < shownLampCount && list[0] < LAMPS_AT_ONCE; k++) {
-			const ShownLamp* l = &shownLamps[k];
-			float dx = l->x < left ? left - l->x : l->x > left + 1024 ? l->x - left - 1024 : 0, dz = l->z < low ? low - l->z : l->z > low + 1024 ? l->z - low - 1024 : 0;
-			if (dx * dx + dz * dz < l->reach * l->reach) list[1 + list[0]++] = (u8)k;
+		if (!shownLampCount) continue;
+		// Something large may stick out of its square, so this goes by what is drawn and not by the tiles.
+		float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+		for (int u = 0; u < 16; u++) {
+			const MeshCell* cell = &mesh.chunks[i].cells[u];
+			if (!(chunks[i].seen >> u & 1)) continue;
+			minX = fminf(minX, cell->minX);
+			maxX = fmaxf(maxX, cell->maxX);
+			minZ = fminf(minZ, cell->minZ);
+			maxZ = fmaxf(maxZ, cell->maxZ);
 		}
+		for (int k = 0; k < shownLampCount && list[0] < LAMPS_NEAR; k++)
+			if (lampReaches(&shownLamps[k], minX, maxX, -1e6f, 1e6f, minZ, maxZ)) list[1 + list[0]++] = (u8)k;
 	}
 }

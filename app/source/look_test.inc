@@ -205,7 +205,7 @@ static bool nativeFocusTest(void) {
 	static const struct { const char *name, *command; int id, kind; } PAGES[] = {
 		{"build", "iface 396", 396, FIT_LIST}, {"map", "iface 575", 575, FIT_MAP}, {"death", "iface 153", 153, FIT_LIST}, {"altars", "iface 780", 780, FIT_MAP}, {"canoe", "iface 53", 53, FIT_MAP},
 		{"clothes", "iface 591", 591, FIT_LIST}, {"hair", "iface 596", 596, FIT_LIST}, {"skin", "iface 205", 205, FIT_LIST}, {"pin", "iface 13", 13, FIT_DIALS},
-		{"lock", "iface 298", 298, FIT_DIALS}, {"wild", "iface 382", 382, FIT_LIST}, {"rooms", "iface 402", 402, FIT_LIST}, {"grave", "iface 652", 652, FIT_LIST},
+		{"lock", "iface 298", 298, FIT_DIALS}, {"wild", "iface 382", 382, FIT_LIST}, {"rooms", "iface 402", 402, FIT_LIST}, {"bench", "iface 397", 397, FIT_LIST}, {"shop", "iface 491", 491, FIT_LIST}, {"grave", "iface 652", 652, FIT_LIST},
 		{"warn", "iface 583", 583, FIT_LIST}, {"tablets", "iface 400", 400, FIT_LIST}, {"guild", "iface 732", 732, FIT_LIST}, {"cert", "iface 440", 440, FIT_PAPER},
 	};
 	bool ok = true;
@@ -213,4 +213,48 @@ static bool nativeFocusTest(void) {
 	gameFrames(8000);
 	for (size_t i = 0; i < sizeof(PAGES) / sizeof(PAGES[0]); i++) if (!nativeOne(PAGES[i].name, PAGES[i].command, PAGES[i].id, PAGES[i].kind)) ok = false;
 	return ok;
+}
+
+static bool rowsOne(const char* name, const char* command, int id, const char* choice, int button, int down) {
+	char shot[24];
+	net_command(&net, command);
+	bool open = screenWait(id);
+	paperMove(down);
+	gameFrames(500);
+	snprintf(shot, sizeof(shot), "rows_%s", name);
+	screenReport(shot, shot);
+	int x, y;
+	bool there = open && screenFind(choice, &x, &y);
+	int count = there ? screenEntriesAt(x, y, 320) : 0;
+	int component = count > 0 ? screenEntries[0].component & 0xFFFF : -1;
+	long sent = net.buttonsSent;
+	if (there) tap(x, y);
+	gameFrames(1200);
+	bool pressed = net.buttonsSent == sent + 1;
+	snprintf(shot, sizeof(shot), "rows_%s_after", name);
+	screenReport(shot, shot);
+	bool ok = open && there && count == 1 && component == button && pressed && screenNow.right <= 320;
+	fprintf(testOut, "rows %s open=%d found=%d choices=%d button=%d pressed=%d draw_ms=%.1f after=%d ok=%d\n", name, open, there, count, component, pressed, screenDrawMs, screenNow.id, ok);
+	return ok;
+}
+
+// The windows that are a table of things to choose: each card has one thing to press, and it is the right one.
+static bool rowsFocusTest(void) {
+	bool shop = rowsOne("shop", "iface 491", 491, "Choose Penance Fighter hat", 111, 200);
+	long sent = net.buttonsSent;
+	bool accepted = shop && screenTap("Accept");
+	gameFrames(500);
+	accepted = accepted && net.buttonsSent == sent + 1;
+	screenTapClose();
+	gameFrames(800);
+	bool games = rowsOne("games", "iface 402", 402, "Build Games room", 167, 280);
+	net_close_modal(&net);
+	gameFrames(1000);
+	bool stairs = rowsOne("stairs", "iface 402", 402, "Build Dungeon - Stairs", 179, 900);
+	net_close_modal(&net);
+	gameFrames(1000);
+	bool bench = rowsOne("bench", "iface 397", 397, "Choose Beer Barrels", 113, 0);
+	screenTapClose();
+	fprintf(testOut, "rows shop=%d accepted=%d games=%d stairs=%d bench=%d\n", shop, accepted, games, stairs, bench);
+	return shop && accepted && games && stairs && bench;
 }

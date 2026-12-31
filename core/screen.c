@@ -169,6 +169,9 @@ static void fit_words(Screen* s, const ScreenHost* host);
 static void list_draw(Screen* s, const ScreenHost* host);
 static void map_draw(Screen* s, const ScreenHost* host);
 static void dials_draw(Screen* s, const ScreenHost* host);
+static const char* rows_says(const Screen* s, const ScreenHost* host, const IfaceComponent* c, const char** does);
+static int rows_pressed(int component);
+static int rowChosen;
 
 void screen_layout(Screen* s, const ScreenHost* host) {
 	look_now(host);
@@ -1283,7 +1286,10 @@ int screen_entries(const Screen* s, const ScreenHost* host, int x, int y, Screen
 		if (!c->if3) {
 			if (c->buttonType == BUTTON_CLOSE) add_entry(out, &count, max, SCREEN_CLOSE, 0, c, "Close", "");
 			else if (c->buttonType == BUTTON_CONTINUE) add_entry(out, &count, max, SCREEN_CONTINUE, 0, c, c->option, "");
-			else if (c->buttonType == BUTTON_OK || c->buttonType == BUTTON_TOGGLE || c->buttonType == BUTTON_SELECT) add_entry(out, &count, max, SCREEN_BUTTON, 0, c, c->option, "");
+			else if (c->buttonType == BUTTON_OK || c->buttonType == BUTTON_TOGGLE || c->buttonType == BUTTON_SELECT) {
+				const char *does = c->option, *name = rows_says(s, host, c, &does);
+				add_entry(out, &count, max, SCREEN_BUTTON, 0, c, does, name ? name : "");
+			}
 			continue;
 		}
 		uint32_t events = c->child >= 0 ? 0 : c->events;
@@ -1309,6 +1315,7 @@ int screen_press(const ScreenEntry* e, NetClient* net) {
 	case SCREEN_SLOT: net_slot_op(net, e->component, e->op, e->slot, e->item); return 0;
 	case SCREEN_BUTTON: {
 		net_if_button(net, (int)((uint32_t)e->component >> 16), e->component & 0xFFFF);
+		if (rows_pressed(e->component)) return 1;
 		if (c->buttonType == BUTTON_OK || c->formulaCount < 1 || c->formulas[0][0] < 2 || c->formulas[0][1] != 5) return 0;
 		int varp = c->formulas[0][2]; // the original changes these at once, before the server answers
 		if (varp < 0 || varp >= NET_MAX_VARPS) return 0;
@@ -1333,6 +1340,15 @@ IfaceComponent* screen_scroller(const Screen* s, int x, int y) {
 		if (at->c->type != COMP_LAYER || at->c->scrollMaxV <= at->h) continue;
 		int right = at->x + at->w + (at->c->if3 ? 0 : 16);
 		if (x >= at->x && y >= at->y && x < right && y < at->y + at->h && x >= at->left && y >= at->top && x < at->right && y < at->bottom) return at->c;
+	}
+	return NULL;
+}
+
+const ScreenItem* screen_scroll_bar(const Screen* s, int x, int y) {
+	for (int i = s->itemCount - 1; i >= 0; i--) {
+		const ScreenItem* at = &s->items[i];
+		if (at->c->type != COMP_LAYER || at->c->if3 || at->c->scrollMaxV <= at->h) continue;
+		if (x >= at->x + at->w && x < at->x + at->w + 16 && y >= at->y && y < at->y + at->h) return at;
 	}
 	return NULL;
 }
@@ -1508,6 +1524,7 @@ int screen_open(Screen* s, int id) {
 	screen_close(s);
 	memset(&s->fit, 0, sizeof(s->fit));
 	if (!cs2_interface(id)) return -1;
+	rowChosen = -1;
 	s->pixels = malloc(sizeof(uint16_t) * CANVAS_W * CANVAS_H);
 	if (!s->pixels) return -1;
 	openScreens++;

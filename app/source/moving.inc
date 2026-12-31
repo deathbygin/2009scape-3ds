@@ -383,7 +383,7 @@ static void movingDraw(const C3D_Mtx* mapMvp) {
 				C3D_Mtx out = *mapMvp;
 				Mtx_Translate(&out, (float)part->x, (float)part->y, (float)part->z, true);
 				C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &out);
-				lampsForThing((float)part->x, (float)part->y, (float)part->z, 0, 1, (float)m->reach, false);
+				lampsForThing(mesh_floor(&scene.terrain, p->level, p->x, p->y), (float)part->x, (float)part->y, (float)part->z, 0, 1, (float)m->reach, false);
 				C3D_BufInfo* buf = C3D_GetBufInfo();
 				BufInfo_Init(buf);
 				BufInfo_Add(buf, m->gpu + movingIndexBytes(m), VERT_SIZE, 2, 0x10);

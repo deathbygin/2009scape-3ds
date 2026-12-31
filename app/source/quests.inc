@@ -125,10 +125,43 @@ static bool refreshTabScript(TabScript* t) {
 static TabScript questScript = {QUEST_INTERFACE};
 
 static struct {
-	bool active, dragged;
+	bool active, dragged, onBar;
 	int startX, startY, startScroll, farSamples;
 	u32 startMs;
 } listTouch;
+
+// The bar beside a list, held by the stylus. Every step is taken one sample late, so that the last one is never taken:
+// that one is often wrong as the stylus lifts, and a pixel of the bar can be many of the list.
+typedef struct { int top, track, thumb, most; } ScrollBar;
+static struct { int grab, at, next; } barHold;
+
+static int barPlace(const ScrollBar* b, int scroll) {
+	return b->top + (b->most > 0 ? (int)((long long)(b->track - b->thumb) * scroll / b->most) : 0);
+}
+
+static int barScroll(const ScrollBar* b, int y) {
+	int room = b->track - b->thumb, at = y - barHold.grab - b->top;
+	if (room <= 0) return 0;
+	at = at < 0 ? 0 : at > room ? room : at;
+	return (int)(((long long)at * b->most + room / 2) / room);
+}
+
+// Beside the thumb, the thumb comes to the stylus. Returns how far down the list is then.
+static int barBegin(const ScrollBar* b, int y, int scroll) {
+	int place = barPlace(b, scroll);
+	bool on = y >= place && y < place + b->thumb;
+	barHold.grab = on ? y - place : b->thumb / 2;
+	barHold.at = barHold.next = y;
+	return on ? scroll : barScroll(b, y);
+}
+
+static int barFollow(const ScrollBar* b, int y, int scroll) {
+	int now = barHold.next;
+	barHold.next = y;
+	if (now == barHold.at) return scroll;
+	barHold.at = now;
+	return barScroll(b, now);
+}
 
 static int measureLinesHook(const char* text, int width, int font);
 
@@ -339,6 +372,18 @@ static void updateQuests(void) {
 
 static void drawSprite(u8* fb, int width, const Sprite* s, int x, int y);
 
+// Returns false if everything fits, and then there is nothing to drag.
+static bool listBar(int top, int bottom, int total, ScrollBar* b) {
+	int height = bottom - top;
+	b->top = top + 18;
+	b->track = height - 36;
+	b->most = total - height;
+	if (b->most <= 0 || b->track <= 0) return false;
+	b->thumb = b->track * height / total;
+	if (b->thumb < 8) b->thumb = 8;
+	return true;
+}
+
 static void drawScrollBar(u8* fb, int width, int top, int bottom, int scroll, int total) {
 	int x = width - SCROLL_W, height = bottom - top, w = SCROLL_W - 2;
 	fillRect(fb, width, x, top, w, height, 35, 32, 27);
@@ -349,11 +394,9 @@ static void drawScrollBar(u8* fb, int width, int top, int bottom, int scroll, in
 			drawText(fb, width, x + 6, y + 5, i ? "v" : "^", 255, 255, 255);
 		} else drawSprite(fb, width, &skinArrows[i], x + (w - skinArrows[i].width) / 2, y + (18 - skinArrows[i].height) / 2);
 	}
-	int track = height - 36;
-	if (total <= height || track <= 0) return;
-	int thumb = track * height / total;
-	if (thumb < 8) thumb = 8;
-	int y = top + 18 + (track - thumb) * scroll / (total - height);
+	ScrollBar b;
+	if (!listBar(top, bottom, total, &b)) return;
+	int y = barPlace(&b, scroll), thumb = b.thumb;
 	fillRect(fb, width, x + 1, y, w - 2, thumb, 118, 102, 84); // the original's colours for the bar
 	fillRect(fb, width, x + 2, y + 1, w - 3, thumb - 1, 51, 45, 37);
 	fillRect(fb, width, x + 2, y + 1, w - 4, thumb - 2, 77, 66, 51);
@@ -503,7 +546,13 @@ static bool speedGrab(int startX, int startY, touchPosition touch, bool longEnou
 static bool listTouchBegin(int x, int y, int width) {
 	int top, bottom, total;
 	int* list = activeList(&top, &bottom, &total);
-	if (!list || y < top || y >= bottom || x >= width - SCROLL_W) return false;
+	if (!list || y < top || y >= bottom) return false;
+	listTouch.onBar = x >= width - SCROLL_W;
+	if (listTouch.onBar) {
+		ScrollBar b;
+		if (!listBar(top, bottom, total, &b) || y < b.top || y >= b.top + b.track) return false; // the arrows are pressed
+		scrollList(list, barBegin(&b, y, *list), bottom - top, total);
+	}
 	listTouch.active = true;
 	listTouch.dragged = false;
 	listTouch.startX = x;
@@ -533,6 +582,11 @@ static void handleListTouch(u32 held, touchPosition touch) {
 	if (held & KEY_TOUCH) {
 		// As with the bag, an empty sample is noise and one far sample is not yet a drag.
 		if (touch.px == 0 && touch.py == 0) return;
+		if (listTouch.onBar) {
+			ScrollBar b;
+			if (listBar(top, bottom, total, &b)) scrollList(list, barFollow(&b, touch.py, *list), bottom - top, total);
+			return;
+		}
 		int dy = touch.py - listTouch.startY;
 		listTouch.farSamples = abs(dy) >= SCROLL_DRAG_PIXELS ? listTouch.farSamples + 1 : 0;
 		if (listTouch.farSamples >= 2) listTouch.dragged = true;
@@ -551,5 +605,5 @@ static void handleListTouch(u32 held, touchPosition touch) {
 		return;
 	}
 	listTouch.active = false;
-	if (!listTouch.dragged) pressListRow(listTouch.startX, listTouch.startY, 320);
+	if (!listTouch.dragged && !listTouch.onBar) pressListRow(listTouch.startX, listTouch.startY, 320);
 }

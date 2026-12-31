@@ -12,7 +12,7 @@ static double brightnessPower(int brightness) {
 }
 
 static int prefMost(int which) {
-	return which == PREF_FPS ? FPS_MOST : which == PREF_CURSOR ? 100 : 7;
+	return which == PREF_FPS ? FPS_MOST : which == PREF_CURSOR ? 100 : which == PREF_CAMERA ? CAMERA_SPEED_MOST : 7;
 }
 
 static void prefsLoad(void) {
@@ -23,6 +23,7 @@ static void prefsLoad(void) {
 	if (prefs[PREF_BRIGHTNESS] < 1 || prefs[PREF_BRIGHTNESS] > 4) prefs[PREF_BRIGHTNESS] = 3;
 	if (prefs[PREF_FPS] && prefs[PREF_FPS] < FPS_LEAST) prefs[PREF_FPS] = 0;
 	if (prefs[PREF_CURSOR] < CURSOR_LEAST) prefs[PREF_CURSOR] = 0;
+	if (prefs[PREF_CAMERA] < CURSOR_LEAST) prefs[PREF_CAMERA] = 0;
 	prefs[PREF_NO_ROOFS_GONE] = 0; // the original does not keep this one
 	brightnessShown = prefs[PREF_BRIGHTNESS];
 	modeIndex = !prefs[PREF_DECOR];

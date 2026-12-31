@@ -743,7 +743,8 @@ static void putRulesButton(int width) {
 // ---- what a press would do ----
 
 // MiniMenu.renderTooltip: the first choice for what is under the cursor, in the corner of the game, and how many more there
-// are. Only with the game on the top screen, since the stylus is nowhere until it presses.
+// are. With the panel on the top screen the cursor is there, so it says what a press on that would do. The stylus gets none,
+// since it is nowhere until it presses.
 #define TIP_EVERY_MS 80
 typedef struct {
 	MenuEntry entry;
@@ -755,10 +756,12 @@ static int tipVerts = 0; // what it last took
 static double tipMsMax = 0, tipMsSum = 0;
 static long tipsMade = 0;
 
+static void buildPanelAction(int x, int y, int width); // in hoverpanel.inc
+
 static void updateTip(void) {
 	static MenuEntry kept[MENU_ROWS];
 	static u32 last = 0;
-	if (!online || gameOnBottom || menuOpen || net.inLobby || !mapLoaded) {
+	if (!online || prefs[PREF_NO_ACTION] || menuOpen || net.inLobby || !mapLoaded) {
 		tip.shown = false;
 		return;
 	}
@@ -768,20 +771,21 @@ static void updateTip(void) {
 	u64 start = svcGetSystemTick();
 	// The list may be in use by a press that is not over yet.
 	int count = menuCount, selected = menuSelected, page = menuPage;
-	bool onGame = menuOnGame;
+	bool onGame = menuOnGame, atMore = menuAtMore;
 	memcpy(kept, menuEntries, sizeof(MenuEntry) * (size_t)count);
-	buildGameMenu((int)cursorX, (int)cursorY, 400);
+	if (gameOnBottom) buildPanelAction((int)cursorX, (int)cursorY, 400);
+	else buildGameMenu((int)cursorX, (int)cursorY, 400);
 	tip.entry = menuEntries[0];
 	tip.more = menuCount - 2;
 	tip.shown = true;
-	int hint = hintAt((int)cursorX, (int)cursorY);
-	if (rulesAt((int)cursorX, (int)cursorY, 400)) {
+	int hint = gameOnBottom ? 0 : hintAt((int)cursorX, (int)cursorY);
+	if (!gameOnBottom && rulesAt((int)cursorX, (int)cursorY, 400)) {
 		MenuEntry* e = &tip.entry;
 		snprintf(e->label, sizeof(e->label), "Chat");
 		e->nameAt = e->levelAt = 0;
 		e->nameRgb = 0xFFFFFF;
 		tip.more = 0;
-	} else if (swapAt((int)cursorX, (int)cursorY)) {
+	} else if (!gameOnBottom && swapAt((int)cursorX, (int)cursorY)) {
 		MenuEntry* e = &tip.entry;
 		snprintf(e->label, sizeof(e->label), "Swap screens");
 		e->nameAt = e->levelAt = 0;
@@ -811,11 +815,14 @@ static void updateTip(void) {
 	menuSelected = selected;
 	menuPage = page;
 	menuOnGame = onGame;
+	menuAtMore = atMore;
 	double ms = (svcGetSystemTick() - start) / (double)CPU_TICKS_PER_MSEC;
 	if (ms > tipMsMax) tipMsMax = ms;
 	tipMsSum += ms;
 	tipsMade++;
 }
+
+static int orbsLeft(int width); // in orbs.inc
 
 static void putTip(int width) {
 	const MenuEntry* e = &tip.entry;
@@ -832,7 +839,8 @@ static void putTip(int width) {
 	}
 	if (tip.more > 0) {
 		snprintf(text, sizeof(text), " / %d more options", tip.more);
-		putText(&overheadFont, text, x, y, 255, 255, 255, width);
+		if (x + font_width(&overheadFont, text) > orbsLeft(width)) snprintf(text, sizeof(text), " / %d more", tip.more);
+		if (x + font_width(&overheadFont, text) <= orbsLeft(width)) putText(&overheadFont, text, x, y, 255, 255, 255, width);
 	}
 	tipVerts = overlayVerts - before;
 }
