@@ -9,6 +9,15 @@ typedef struct {
 
 // The newest comes first, and is what the log opens on. Each has a page of its own.
 static const UpdateEntry UPDATES[] = {
+	{"1.5-beta: Skill XP, action text and touch controls.",
+		{"New: rest the cursor on a skill, or hold the stylus on it, to see its XP, the next level and the XP to go. It does not open the guide or interrupt your action. Skill guides now open when you lift the stylus.",
+		 "New: action text. With the game on the bottom screen, it shows what a press would do to the item, spell or button under the cursor on the top screen. You can turn it off on the Graphics page.",
+		 "New: drag any scroll bar on the touch screen with the stylus.",
+		 "New: a camera rotation speed slider on the Controls page, for the buttons and the C-stick.",
+		 "The camera now turns, tilts and zooms at the same speed at any frame rate. It was very slow with a low FPS limit.",
+		 "The room creation, workbench and Barbarian Assault reward windows are now lists made for the touch screen. Pictures in the first two were misplaced.",
+		 "Fixed: on some consoles, the in-game keyboard locked its symbol tabs, so commands such as ::confirmrules could not be typed."},
+		NULL},
 	{"1.4-beta: Controls, tooltips and map memory fixes.",
 		{"New: Drag scrolling on the Controls page. With the game on the bottom screen, drag the stylus to turn and tilt the camera. It is off by default.",
 		 "New: hold the stylus on a prayer or a Combat tab button, or rest the cursor on it, to see what it does. Combat tab buttons now act when you lift the stylus.",
@@ -101,7 +110,11 @@ static int updateText(u8* fb, const GameFont* f, const char* text, int y, u8 r, 
 	return y;
 }
 
+// Above the newest entry, in small letters. It scrolls with the rest.
+#define UPDATE_THANKS "Many of these features and fixes came from App Feedback on the Settings tab, thanks to users like you!"
+
 static int updateEntry(u8* fb, const UpdateEntry* e, int y) {
+	if (updateAt == 0) y = updateText(fb, &smallFont, UPDATE_THANKS, y, 255, 236, 190) + 6;
 	y = updateText(fb, &overheadFont, e->title, y, 255, 255, 0) + 5;
 	for (int i = 0; i < 8 && e->lines[i]; i++) y = updateText(fb, &overheadFont, e->lines[i], y, 255, 255, 255) + 7;
 	if (e->link) y = updateText(fb, &overheadFont, e->link, y, 120, 210, 255) + 7;
