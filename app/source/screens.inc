@@ -8,6 +8,8 @@
 #define SCREENS_BAR_H 22
 #define SCREENS_BUTTON_W 64
 #define SCREENS_DRAW_MS 100       // a full redraw is slow, so there are never more than this allows
+#define SCREENS_LIST_BAR -1
+#define SCREENS_BAR_REACH 14      // how far from the thin bar of a list the stylus may be
 #define SCREENS_MOVE_MS 20        // the same while a page is being scrolled
 #define SCREENS_FIGURE_MS 100     // the same for people and creatures that move on it
 #define SCREENS_SPRITES 256
@@ -57,6 +59,8 @@ static struct {
 	bool active, dragged;
 	int startX, startY, lastX, lastY, farSamples;
 	u32 startMs;
+	int bar;                         // the layer whose scroll bar is held, SCREENS_LIST_BAR for the list's own, or 0
+	int barScreen, barTop, barH;
 	int held, heldChild, heldScreen; // what is to be told when it is let go, or 0
 	int slider, sliderChild, sliderX, sliderY, sliderW, sliderH, sliderAtX, sliderAtY; // slider is 0 for none
 } screenTouch;
@@ -779,6 +783,63 @@ static void screenDrag(int atX, int atY, int dx, int dy, int width) {
 	screenPan(dx, dy);
 }
 
+// The bar beside a layer as it is on the canvas, with 16 pixels of arrow at both ends.
+static ScrollBar screenLayerBar(const IfaceComponent* c, int top, int h) {
+	ScrollBar b = {top + 16, h - 32, 0, c->scrollMaxV - h};
+	b.thumb = (int)((long long)b.track * h / c->scrollMaxV);
+	if (b.thumb < 8) b.thumb = 8;
+	return b;
+}
+
+static ScrollBar screenListBar(int room, int thumb) {
+	return (ScrollBar){0, room, thumb, screenNow.fit.most};
+}
+
+static void screenLayerTo(IfaceComponent* c, int scroll) {
+	if (scroll == c->scrollY) return;
+	c->scrollY = scroll;
+	screenDirty = true;
+}
+
+static bool screenBarBegin(int x, int y, int width) {
+	int sx, sy, left, room, thumb;
+	screenPoint(x, y, width, &sx, &sy);
+	screenTouch.bar = 0;
+	if (screen_fit_bar(&screenNow, &left, &room, &thumb)) {
+		// The bar is thin, so what is just beside it counts too where there is nothing to press.
+		if (sy < 0 || sy >= room || sx < left - SCREENS_BAR_REACH || sx >= left + SCREENS_BAR_REACH) return false;
+		if ((sx < left - 3 || sx >= left + 9) && (screenEntriesAt(x, y, width) > 0 || screen_pressable(&screenNow, sx, sy))) return false;
+		const ScrollBar b = screenListBar(room, thumb);
+		screenTouch.bar = SCREENS_LIST_BAR;
+		paperMove(barBegin(&b, sy, screenNow.fit.scroll) - screenNow.fit.scroll);
+		return true;
+	}
+	const ScreenItem* at = screenNow.fit.kind ? NULL : screen_scroll_bar(&screenNow, sx, sy);
+	if (!at) return false;
+	const ScrollBar b = screenLayerBar(at->c, at->y, at->h);
+	if (b.track <= b.thumb || sy < b.top || sy >= b.top + b.track) return false;
+	screenTouch.bar = at->c->id;
+	screenTouch.barTop = at->y;
+	screenTouch.barH = at->h;
+	screenLayerTo(at->c, barBegin(&b, sy, at->c->scrollY));
+	return true;
+}
+
+static void screenBarFollow(int x, int y, int width) {
+	int sx, sy, left, room, thumb;
+	screenPoint(x, y, width, &sx, &sy);
+	if (screenTouch.bar == SCREENS_LIST_BAR) {
+		if (!screen_fit_bar(&screenNow, &left, &room, &thumb)) return;
+		const ScrollBar b = screenListBar(room, thumb);
+		paperMove(barFollow(&b, sy, screenNow.fit.scroll) - screenNow.fit.scroll);
+		return;
+	}
+	IfaceComponent* c = cs2_component(screenTouch.bar);
+	if (!c || screenNow.fit.kind || c->scrollMaxV <= screenTouch.barH) return;
+	const ScrollBar b = screenLayerBar(c, screenTouch.barTop, screenTouch.barH);
+	screenLayerTo(c, barFollow(&b, sy, c->scrollY));
+}
+
 static bool screenTouchBegin(int x, int y) {
 	if (!screenFront()) return false;
 	if (y < SCREENS_BAR_H) {
@@ -791,7 +852,9 @@ static bool screenTouchBegin(int x, int y) {
 	screenTouch.startY = screenTouch.lastY = y;
 	screenTouch.farSamples = 0;
 	screenTouch.startMs = (u32)nowMs();
-	screenSlideBegin(x, y, 320);
+	screenTouch.barScreen = screenNow.id;
+	if (screenBarBegin(x, y, 320)) screenTouch.slider = screenTouch.held = 0;
+	else screenSlideBegin(x, y, 320);
 	return true;
 }
 
@@ -802,6 +865,11 @@ static bool screenTouching(void) {
 static void handleScreenTouch(u32 held, touchPosition touch) {
 	if (!screenFront()) {
 		screenTouch.active = false;
+		return;
+	}
+	if (screenTouch.bar) {
+		if (!(held & KEY_TOUCH) || screenNow.id != screenTouch.barScreen) screenTouch.active = false;
+		else if (touch.px || touch.py) screenBarFollow(touch.px, touch.py, 320);
 		return;
 	}
 	if (!(held & KEY_TOUCH)) {

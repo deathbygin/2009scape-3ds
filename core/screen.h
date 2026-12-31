@@ -151,6 +151,12 @@ int screen_press(const ScreenEntry* e, NetClient* net);
 // The deepest layer at a point that scrolls up and down, or NULL.
 IfaceComponent* screen_scroller(const Screen* s, int x, int y);
 
+// The layer whose scroll bar is at a point, or NULL. Only the older kind of interface has bars that are drawn for it.
+const ScreenItem* screen_scroll_bar(const Screen* s, int x, int y);
+
+// The bar beside a list made to fit: where it is on the canvas, how long, and how much of that is the thumb. 0 if it has none.
+int screen_fit_bar(const Screen* s, int* x, int* room, int* thumb);
+
 // What reacts to being pressed at a point by itself, such as the bar of a slider, or NULL.
 const ScreenItem* screen_pressable(const Screen* s, int x, int y);
 const ScreenItem* screen_holdable(const Screen* s, int x, int y); // one that does something as it is held or let go

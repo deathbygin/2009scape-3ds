@@ -8,6 +8,7 @@
 #define WORLD_MAP_TOP 20
 #define WORLD_MAP_H (SCREEN_H - WORLD_MAP_TOP)
 #define WORLD_MAP_KEY_W 160
+#define WORLD_MAP_KEY_BAR_W 12 // how much of its edge takes hold of the bar
 #define WORLD_MAP_KEY_H 16
 #define WORLD_MAP_FLASH_MS 4000
 #define WORLD_MAP_AT_ONCE 2 // regions unpacked in one redraw
@@ -53,7 +54,7 @@ static int worldMapFound = -1;
 static int worldMapMarkX, worldMapMarkY; // what a search found, 0 if nothing
 
 static struct {
-	bool active, dragged, onKey;
+	bool active, dragged, onKey, onBar;
 	int startX, startY, lastX, lastY, farSamples;
 } worldMapTouch;
 
@@ -239,6 +240,10 @@ static int worldMapKeyTotal(void) {
 	return WORLD_MAP_KEY_COUNT * WORLD_MAP_KEY_H;
 }
 
+static ScrollBar worldMapKeyBar(void) {
+	return (ScrollBar){WORLD_MAP_TOP, WORLD_MAP_H, WORLD_MAP_H * WORLD_MAP_H / worldMapKeyTotal(), worldMapKeyTotal() - WORLD_MAP_H};
+}
+
 static void drawWorldMapKey(u8* fb, int width) {
 	skinPanel(fb, width, 0, WORLD_MAP_TOP, WORLD_MAP_KEY_W, WORLD_MAP_H);
 	for (int i = 0; i < WORLD_MAP_KEY_COUNT; i++) {
@@ -248,9 +253,9 @@ static void drawWorldMapKey(u8* fb, int width) {
 		if (icon < worldMap.iconCount) drawSprite(fb, width, &worldMap.icons[icon], 3, y);
 		drawFitted(fb, width, &smallFont, WORLD_MAP_KEYS[i].name, 21, y + 2, WORLD_MAP_KEY_W - 27, 255, 255, 255);
 	}
-	int thumb = WORLD_MAP_H * WORLD_MAP_H / worldMapKeyTotal();
+	const ScrollBar b = worldMapKeyBar();
 	fillRect(fb, width, WORLD_MAP_KEY_W - 4, WORLD_MAP_TOP, 4, WORLD_MAP_H, 40, 34, 26);
-	fillRect(fb, width, WORLD_MAP_KEY_W - 4, WORLD_MAP_TOP + (WORLD_MAP_H - thumb) * worldMapKeyScroll / (worldMapKeyTotal() - WORLD_MAP_H), 4, thumb, 170, 150, 110);
+	fillRect(fb, width, WORLD_MAP_KEY_W - 4, barPlace(&b, worldMapKeyScroll), 4, b.thumb, 170, 150, 110);
 }
 
 static void drawWorldMapMark(u8* fb, int width, int tileX, int tileY, u8 r, u8 g, u8 b) {
@@ -340,6 +345,12 @@ static bool worldMapTouchBegin(int x, int y) {
 	worldMapTouch.startX = worldMapTouch.lastX = x;
 	worldMapTouch.startY = worldMapTouch.lastY = y;
 	worldMapTouch.farSamples = 0;
+	worldMapTouch.onBar = worldMapTouch.onKey && x >= WORLD_MAP_KEY_W - WORLD_MAP_KEY_BAR_W;
+	if (worldMapTouch.onBar) {
+		const ScrollBar b = worldMapKeyBar();
+		worldMapTouch.dragged = true; // so that nothing is pressed when it lifts
+		worldMapScrollKey(barBegin(&b, y, worldMapKeyScroll) - worldMapKeyScroll);
+	}
 	return true;
 }
 
@@ -354,6 +365,11 @@ static void handleWorldMapTouch(u32 held, touchPosition touch) {
 		return;
 	}
 	if (touch.px == 0 && touch.py == 0) return; // an empty sample is noise, as with the bag
+	if (worldMapTouch.onBar) {
+		const ScrollBar b = worldMapKeyBar();
+		worldMapScrollKey(barFollow(&b, touch.py, worldMapKeyScroll) - worldMapKeyScroll);
+		return;
+	}
 	bool far = abs(touch.px - worldMapTouch.startX) >= SCROLL_DRAG_PIXELS || abs(touch.py - worldMapTouch.startY) >= SCROLL_DRAG_PIXELS;
 	worldMapTouch.farSamples = far ? worldMapTouch.farSamples + 1 : 0;
 	if (worldMapTouch.farSamples >= 2) worldMapTouch.dragged = true;

@@ -9,6 +9,7 @@
 #define LIST_W listWide
 #define LIST_TICK 180     // a mark that is smaller than the space it has
 #define LIST_LEFT 3
+#define LIST_BAR_W 6
 #define LIST_GAP 4
 #define LIST_PAD 5
 #define LIST_BUTTON_H 30  // enough for a fingertip
@@ -943,11 +944,19 @@ static void list_beside(Screen* s, const ScreenHost* host) {
 		ScreenItem at = listParts[listFigure - 1].item;
 		draw_item(s, host, &at, &all, 0);
 	}
-	if (fit->most > 0) {
-		int room = FIT_H - fit->foot, bar = room * room / fit->tall;
-		if (bar < 20) bar = 20;
-		int x = LIST_LEFT + LIST_W + 4;
-		fill(&all, x, 0, 4, room, 0x1C1810, 256);
-		fill(&all, x, (room - bar) * fit->scroll / fit->most, 4, bar, 0x8C7C58, 256);
+	int x, room, bar;
+	if (screen_fit_bar(s, &x, &room, &bar)) {
+		fill(&all, x, 0, LIST_BAR_W, room, 0x1C1810, 256);
+		fill(&all, x, (room - bar) * fit->scroll / fit->most, LIST_BAR_W, bar, 0x8C7C58, 256);
 	}
+}
+
+int screen_fit_bar(const Screen* s, int* x, int* room, int* thumb) {
+	const ScreenFit* fit = &s->fit;
+	if (fit->kind != FIT_LIST || fit->most <= 0) return 0;
+	*x = LIST_LEFT + LIST_W + 3;
+	*room = FIT_H - fit->foot;
+	*thumb = *room * *room / fit->tall;
+	if (*thumb < 20) *thumb = 20;
+	return 1;
 }

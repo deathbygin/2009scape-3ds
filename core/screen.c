@@ -1337,6 +1337,15 @@ IfaceComponent* screen_scroller(const Screen* s, int x, int y) {
 	return NULL;
 }
 
+const ScreenItem* screen_scroll_bar(const Screen* s, int x, int y) {
+	for (int i = s->itemCount - 1; i >= 0; i--) {
+		const ScreenItem* at = &s->items[i];
+		if (at->c->type != COMP_LAYER || at->c->if3 || at->c->scrollMaxV <= at->h) continue;
+		if (x >= at->x + at->w && x < at->x + at->w + 16 && y >= at->y && y < at->y + at->h) return at;
+	}
+	return NULL;
+}
+
 const ScreenItem* screen_holdable(const Screen* s, int x, int y) {
 	for (int i = s->itemCount - 1; i >= 0; i--) {
 		const ScreenItem* at = &s->items[i];

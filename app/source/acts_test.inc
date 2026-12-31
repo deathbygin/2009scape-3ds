@@ -74,8 +74,17 @@ static bool actsTest(void) {
 	static const char* const SETUP[] = {"empty", "item 1277 1", "item 590 1", "item 1511 3", "item 1127 1", "setlevel prayer 99", "setlevel magic 99"};
 	int x, y;
 	overHome();
-	for (int i = 0; i < 7; i++) overCommand(SETUP[i], 900);
 	if (gameOnBottom) swapScreens();
+	overCommand("empty", 900);
+	const int wore = wornItemAt(3);
+	if (wore >= 0) { // from the last time, and wearing another would only swap them
+		actsTab(TAB_WORN);
+		for (int i = 0; i < WORN_PLACE_COUNT; i++) if (WORN_PLACES[i].slot == 3) wornCell(&WORN_PLACES[i], 320, &x, &y);
+		tap(x + 18, y + 16);
+		gameFrames(1500);
+	}
+	fprintf(testOut, "acts wore=%d now=%d\n", wore, wornItemAt(3));
+	for (int i = 0; i < 7; i++) overCommand(SETUP[i], 900);
 	gameFrames(500);
 	bool page = actsSwitch();
 	swapScreens();
