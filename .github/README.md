@@ -4,7 +4,14 @@ This page lists the changes being prepared for the version after 1.4-beta. They 
 
 | Change | Kind | Status |
 | --- | --- | --- |
+| [Symbols on the in-game keyboard](#symbols-on-the-in-game-keyboard) | Bug fix | Finished and tried on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
+
+## Bug fixes
+
+### Symbols on the in-game keyboard
+
+The keyboard for chat and other in-game typing locked its accents, Symbol and Mobile tabs. On some consoles its first tab has no colon, so those players could not type `::confirmrules` after Tutorial Island and could not go on. All the tabs now work, as they already did on the login page.
 
 ## Planned
 
