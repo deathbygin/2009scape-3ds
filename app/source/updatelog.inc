@@ -1,9 +1,11 @@
 // The welcome screen: what is new in this client on the top screen, and Play on the touch screen. There is nothing to see of the
 // game yet at that point, because the server only sends the player's looks once it has begun.
 
+#define UPDATE_LINES 9 // the most that an entry has
+
 typedef struct {
 	const char* title;
-	const char* lines[8]; // a paragraph each, with some room between them
+	const char* lines[UPDATE_LINES]; // a paragraph each, with some room between them
 	const char* link;
 } UpdateEntry;
 
@@ -17,7 +19,8 @@ static const UpdateEntry UPDATES[] = {
 		 "The camera now turns, tilts and zooms at the same speed at any frame rate. It was very slow with a low FPS limit.",
 		 "The room creation, workbench and Barbarian Assault reward windows are now lists made for the touch screen. Pictures in the first two were misplaced.",
 		 "Fixed: on some consoles, the in-game keyboard locked its symbol tabs, so commands such as ::confirmrules could not be typed.",
-		 "Fixed: items dragged quickly with the stylus could land in the wrong slot or not move at all."},
+		 "Fixed: items dragged quickly with the stylus could land in the wrong slot or not move at all.",
+		 "Fixed: with Lamps on, the frame rate dropped sharply on the upper floors of buildings, such as Lumbridge Castle. Lamps were lighting every floor; they now light only their own, as in the original client."},
 		NULL},
 	{"1.4-beta: Controls, tooltips and map memory fixes.",
 		{"New: Drag scrolling on the Controls page. With the game on the bottom screen, drag the stylus to turn and tilt the camera. It is off by default.",
@@ -117,7 +120,7 @@ static int updateText(u8* fb, const GameFont* f, const char* text, int y, u8 r, 
 static int updateEntry(u8* fb, const UpdateEntry* e, int y) {
 	if (updateAt == 0) y = updateText(fb, &smallFont, UPDATE_THANKS, y, 255, 236, 190) + 6;
 	y = updateText(fb, &overheadFont, e->title, y, 255, 255, 0) + 5;
-	for (int i = 0; i < 8 && e->lines[i]; i++) y = updateText(fb, &overheadFont, e->lines[i], y, 255, 255, 255) + 7;
+	for (int i = 0; i < UPDATE_LINES && e->lines[i]; i++) y = updateText(fb, &overheadFont, e->lines[i], y, 255, 255, 255) + 7;
 	if (e->link) y = updateText(fb, &overheadFont, e->link, y, 120, 210, 255) + 7;
 	return y;
 }

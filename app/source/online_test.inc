@@ -5145,6 +5145,11 @@ static void runOnlineTest(bool* sceneReady) {
 		handleInput(KEY_L, KEY_L, NO_TOUCH, NO_PAD);
 		gameFrames(100);
 		pages = pages && updateAt == 0;
+		// All of the newest one can be reached.
+		for (int i = 0; i < 400 && updateScroll < updateLimit(); i++) handleInput(0, KEY_DDOWN, NO_TOUCH, NO_PAD);
+		scrolls = scrolls && updateScroll == updateLimit();
+		gameFrames(100);
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_log_newest.bmp");
 		fprintf(testOut, "log newest=%d scrolls=%d pages=%d limit=%d move_ms=%ld\n", newest, scrolls, pages, limit, moveMs);
 		updateLogGood = newest && scrolls && pages && updateKept != NULL;
 		waited &= updateLogGood;
