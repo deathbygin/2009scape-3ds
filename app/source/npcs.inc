@@ -1112,7 +1112,7 @@ static void drawModelAt(const NpcModel* m, const void* pose, float x, float y, f
 	place.r[2].w = y * 128.0f;
 	Mtx_Multiply(&out, mvp, &place);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &out);
-	lampsForThing((x + mapShiftX) * 128.0f, -ground * 128.0f, (y + mapShiftY) * 128.0f, s, c, (float)m->radius, false);
+	lampsForThing(net.plane & 3, (x + mapShiftX) * 128.0f, -ground * 128.0f, (y + mapShiftY) * 128.0f, s, c, (float)m->radius, false);
 	C3D_BufInfo* buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);
 	BufInfo_Add(buf, pose, VERT_SIZE, 2, 0x10);
@@ -1150,7 +1150,7 @@ static void drawModelPlaced(const NpcModel* m, const void* pose, const Placing* 
 	place.r[2].w = at->y * 128.0f - place.r[2].y * at->rise;
 	Mtx_Multiply(&out, mvp, &place);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &out);
-	lampsForThing((at->x + mapShiftX) * 128.0f, -at->height, (at->y + mapShiftY) * 128.0f, s, c, (float)m->radius, false);
+	lampsForThing(net.plane & 3, (at->x + mapShiftX) * 128.0f, -at->height, (at->y + mapShiftY) * 128.0f, s, c, (float)m->radius, false);
 	C3D_BufInfo* buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);
 	BufInfo_Add(buf, pose, VERT_SIZE, 2, 0x10);

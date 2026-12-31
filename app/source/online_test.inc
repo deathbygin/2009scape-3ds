@@ -4647,6 +4647,7 @@ static bool effectsFocusTest(void) {
 #include "rules_test.inc"
 #include "look_test.inc"
 #include "light_test.inc"
+#include "lamp_test.inc"
 #include "hover_test.inc"
 #include "acts_test.inc"
 #include "bars_test.inc"
@@ -4800,6 +4801,7 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "read") == 0) ok = readFocusTest();
 	if (strcmp(testFocus, "rare") == 0) ok = rareFocusTest();
 	if (strcmp(testFocus, "light") == 0) ok = lightFocusTest();
+	if (strcmp(testFocus, "lamps") == 0) ok = lampsFocusTest();
 	if (strcmp(testFocus, "sea") == 0) ok = seaFocusTest();
 	if (strcmp(testFocus, "hover") == 0) ok = hoverFocusTest();
 	if (strcmp(testFocus, "native") == 0) ok = nativeFocusTest();

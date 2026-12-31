@@ -60,6 +60,8 @@ static void read_lamp(Buf* b, MapLight* m, int* x, int* z, int* height) {
 	*z = g2(b);
 	*height = g2(b);
 	m->level = (uint8_t)(flags & 7);
+	m->up = (flags & 8) != 0;
+	m->down = (flags & 16) != 0;
 	m->radius = (uint8_t)g1(b);
 	for (int i = 0; i < m->radius * 2 + 1; i++) g2(b); // which tiles walls leave it. Nearly all have the whole circle
 	m->colour = (uint16_t)g2(b);

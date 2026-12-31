@@ -269,9 +269,15 @@ static void waitForGpu(void);
 static void changesStep(void);
 static bool gpuResting = false; // a picture has been begun, and nothing is drawn in it yet
 static void movingDraw(const C3D_Mtx* mapMvp);
-static void lampsForSquare(int chunk);
+static bool lampsForSquare(int chunk);
+static void lampsChoose(u32 mask);
+static bool lampsAlike(int cell, u32 used, u32* mask);
+static u32 cellLamps[16][SCENE_LEVELS];
 static void lampsNone(void);
-static void lampsForThing(float x, float y, float z, float s, float c, float size, bool still);
+static int lampsBound; // in the shaders now
+static u32 lampsMask;
+static u32 lampWork = 0; // corners drawn times the lamps on each, which is what they cost the GPU. For the self-test
+static void lampsForThing(int floor, float x, float y, float z, float s, float c, float size, bool still);
 static void lampsUpdate(float mapX, float mapY, float radius);
 static void airUpdate(float mapX, float mapY);
 static void worldLightBegin(float end);
@@ -411,6 +417,7 @@ static void drawRunEnd(void) {
 	}
 	C3D_DrawElements(GPU_TRIANGLES, drawRun.count, C3D_UNSIGNED_SHORT, drawRun.chunk->indices + drawRun.start);
 	trisSubmitted += drawRun.count / 3;
+	lampWork += drawRun.count * (u32)lampsBound;
 	drawCalls++;
 	drawRun.count = 0;
 }
@@ -430,7 +437,7 @@ static void drawTexturedMap(int stream) {
 		if (!c->seen || !c->runCount || commandsUsed() > CMDBUF_LIMIT) continue;
 		drawRun.chunk = c;
 		drawRun.bound = false;
-		lampsForSquare((int)i);
+		const bool lit = lampsForSquare((int)i);
 		for (u32 r = 0; r < c->runCount; r++) {
 			const MeshRun* run = &c->runs[r];
 			if (run->texture >= MESH_WATER && water) break; // which comes last, and is drawn later
@@ -440,6 +447,7 @@ static void drawTexturedMap(int stream) {
 				drawRunEnd();
 				setTexture(texture);
 			}
+			if (lit) lampsChoose(cellLamps[run->cell][run->part >> 2 & 3]);
 			drawRunAdd(run->start, run->count);
 		}
 		drawRunEnd();
@@ -615,11 +623,14 @@ static void drawScene(void) {
 		const Cell* list = c->cells;
 		drawRun.chunk = c;
 		drawRun.bound = false;
-		lampsForSquare((int)i);
-		// Neighbouring units touch, so a visible run is one draw, unless something left out in between breaks it.
+		const bool lit = lampsForSquare((int)i);
+		// Neighbouring units touch, so a visible run is one draw, unless something left out in between breaks it, or other lamps.
 		for (int u = 0; u < 16; u++) {
 			if (!(c->seen >> u & 1)) continue;
-			if (!c->gone[u] && !c->out[u]) {
+			u32 lamps = 0;
+			const bool alike = !lit || lampsAlike(u, c->boxes->used[u], &lamps);
+			if (!c->gone[u] && !c->out[u] && alike) {
+				if (lit) lampsChoose(lamps);
 				drawRunAdd(list[u].start, list[u].count[stream]);
 				continue;
 			}
@@ -627,8 +638,10 @@ static void drawScene(void) {
 			for (int p = 0; p < (stream ? MESH_CELL_PARTS / 2 : MESH_CELL_PARTS); p++) {
 				u32 from = p ? ends[p - 1] : 0;
 				u32 start = list[u].start + from * 3, count = (ends[p] - from) * 3;
-				if (c->gone[u] >> (p & 15) & 1) continue;
-				if ((c->out[u] >> p & 1) && (count > TOO_FEW_TO_SKIP || !drawRun.count || drawRun.start + drawRun.count != start)) continue;
+				if (!count || c->gone[u] >> (p & 15) & 1) continue;
+				if (lit) lamps = cellLamps[u][p >> 2 & 3];
+				if ((c->out[u] >> p & 1) && (count > TOO_FEW_TO_SKIP || !drawRun.count || drawRun.start + drawRun.count != start || (lit && lamps != lampsMask))) continue;
+				if (lit) lampsChoose(lamps);
 				drawRunAdd(start, count);
 			}
 		}
@@ -649,7 +662,7 @@ static void drawScene(void) {
 		C3D_BufInfo* buf = C3D_GetBufInfo();
 		BufInfo_Init(buf);
 		BufInfo_Add(buf, d->vertices, VERT_SIZE, 2, 0x10);
-		lampsForThing(d->x * 128.0f + 64.0f, 0, d->y * 128.0f + 64.0f, 0, 1, 128.0f, true);
+		lampsForThing(mesh_floor(&scene.terrain, d->level, d->x, d->y), d->x * 128.0f + 64.0f, 0, d->y * 128.0f + 64.0f, 0, 1, 128.0f, true);
 		drawPieces(d->pieces, d->pieceCount, NULL);
 	}
 	skipFaded(true);
