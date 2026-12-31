@@ -66,6 +66,11 @@ static int orbPlace(int left, int top) {
 	return top;
 }
 
+// Where text along the top has to end.
+static int orbsLeft(int width) {
+	return width - 4 - (orbsDrawn ? ORB_W : 0);
+}
+
 static void putOrbs(int width) {
 	static const int SCREENS[2] = {ORB_HITPOINTS_SCREEN, ORB_PRAYER_SCREEN}, SKILLS[2] = {3, 5}, PICTURES[2] = {ORB_HEART_SPRITE, ORB_PRAYER_SPRITE};
 	int left = width - ORB_W - 3, top = 3 + barRoom();

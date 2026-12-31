@@ -217,24 +217,30 @@ static int dropKeep = 0;     // what is worth this much stays, unless it is 0
 
 // What a tap does with the item the list was made for: its first option, or while the button is lit only dropping it.
 // The game puts Destroy in the place of Drop for what cannot be had back, and asks before it does so.
-static void runBagTap(void) {
-	if (!dropLit || castComponent >= 0) {
-		if (menuCount > 0 && menuEntries[0].kind != ENTRY_CANCEL) runEntry(&menuEntries[0]);
-		return;
-	}
+static const MenuEntry* bagTapEntry(void) {
+	if (!dropLit || castComponent >= 0) return menuCount > 0 && menuEntries[0].kind != ENTRY_CANCEL ? &menuEntries[0] : NULL;
 	for (int i = 0; i < menuCount; i++) {
 		const MenuEntry* e = &menuEntries[i];
-		if (e->kind != ENTRY_ITEM || (strncasecmp(e->label, "Drop ", 5) != 0 && strncasecmp(e->label, "Destroy ", 8) != 0)) continue;
-		const ObjDef* d = itemDef(bagItemAt(e->object));
-		if (d && dropKeep && (long long)d->cost * bagAmountAt(e->object) >= dropKeep) {
-			net_say(&net, "That is worth too much to drop with a tap.");
-			return;
-		}
+		if (e->kind == ENTRY_ITEM && (strncasecmp(e->label, "Drop ", 5) == 0 || strncasecmp(e->label, "Destroy ", 8) == 0)) return e;
+	}
+	return NULL;
+}
+
+static void runBagTap(void) {
+	const MenuEntry* e = bagTapEntry();
+	if (!e) return;
+	if (!dropLit || castComponent >= 0) {
 		runEntry(e);
-		if (prefs[PREF_DROP_ONCE]) dropLit = false;
-		panelDirty = true;
 		return;
 	}
+	const ObjDef* d = itemDef(bagItemAt(e->object));
+	if (d && dropKeep && (long long)d->cost * bagAmountAt(e->object) >= dropKeep) {
+		net_say(&net, "That is worth too much to drop with a tap.");
+		return;
+	}
+	runEntry(e);
+	if (prefs[PREF_DROP_ONCE]) dropLit = false;
+	panelDirty = true;
 }
 
 static void pressBag(int slot) {

@@ -1067,6 +1067,7 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "settings.inc"
 #include "pages.inc"
 #include "screens.inc"
+#include "hoverpanel.inc"
 #include "overlays.inc"
 #include "orbs.inc"
 #include "statusbar.inc"
