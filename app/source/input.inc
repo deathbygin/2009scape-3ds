@@ -1079,6 +1079,33 @@ static void bagCursorHold(u32 held) {
 	else if (bagItemAt(from) == bagPressItem) pressBag(from);
 }
 
+static void bagHistoryAdd(int x, int y) {
+	if (bagHistoryCount == BAG_HISTORY) {
+		for (int i = 0; i < BAG_HISTORY - 1; i++) {
+			bagHistoryX[i] = bagHistoryX[i + 1];
+			bagHistoryY[i] = bagHistoryY[i + 1];
+		}
+		bagHistoryCount--;
+	}
+	bagHistoryX[bagHistoryCount] = x;
+	bagHistoryY[bagHistoryCount++] = y;
+}
+
+// Where the stylus really was when it lifted. The last positions are often wrong as it lifts, but a quick drag has no others
+// from where it ends. So one only counts if it goes on from the step before it: about the same way, and not a leap.
+#define BAG_STEADY 4 // pixels that a resting hand moves
+#define BAG_LEAP 3   // times the step before
+static int bagLiftedAt(void) {
+	int at = bagHistoryCount > 1 ? 1 : 0;
+	for (; at + 1 < bagHistoryCount; at++) {
+		int bx = bagHistoryX[at] - bagHistoryX[at - 1], by = bagHistoryY[at] - bagHistoryY[at - 1];
+		int dx = bagHistoryX[at + 1] - bagHistoryX[at], dy = bagHistoryY[at + 1] - bagHistoryY[at];
+		int before = bx * bx + by * by, step = dx * dx + dy * dy;
+		if (step > BAG_STEADY * BAG_STEADY && (bx * dx + by * dy <= 0 || step > before * BAG_LEAP * BAG_LEAP)) break;
+	}
+	return at;
+}
+
 // A press on a bag slot is one of three things, decided by what the stylus does next:
 // moving it far enough is a drag, holding it still long enough is the menu, and lifting it early is a tap.
 // Once it becomes a drag it can no longer open the menu, and once the menu opens the drag is over.
@@ -1089,12 +1116,7 @@ static void handleBagPress(u32 held, touchPosition touch) {
 		if (touch.px == 0 && touch.py == 0) return;
 		bagTouchX = touch.px;
 		bagTouchY = touch.py;
-		for (int i = 0; i < 2; i++) {
-			bagHistoryX[i] = bagHistoryX[i + 1];
-			bagHistoryY[i] = bagHistoryY[i + 1];
-		}
-		bagHistoryX[2] = touch.px;
-		bagHistoryY[2] = touch.py;
+		bagHistoryAdd(touch.px, touch.py);
 		int dx = bagTouchX - bagStartX, dy = bagTouchY - bagStartY;
 		bagFarSamples = dx * dx + dy * dy >= BAG_DRAG_PIXELS * BAG_DRAG_PIXELS ? bagFarSamples + 1 : 0;
 		if (bagFarSamples >= 2) bagDragging = true;
@@ -1109,8 +1131,8 @@ static void handleBagPress(u32 held, touchPosition touch) {
 	}
 	int from = bagPressSlot;
 	bagPressSlot = -1;
-	// The oldest kept position is from before the stylus began to lift, so it is where it was really resting.
-	if (bagDragging) bagDrop(from, bagSlotAt(bagHistoryX[0], bagHistoryY[0], 320));
+	const int lifted = bagLiftedAt();
+	if (bagDragging) bagDrop(from, bagSlotAt(bagHistoryX[lifted], bagHistoryY[lifted], 320));
 	else if (!dropLit || bagItemAt(from) == bagPressItem) runBagTap(); // never drops what took its place meanwhile
 }
 
@@ -1275,10 +1297,8 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 				bagFarSamples = 0;
 				bagStartX = bagTouchX = touch.px;
 				bagStartY = bagTouchY = touch.py;
-				for (int i = 0; i < 3; i++) {
-					bagHistoryX[i] = touch.px;
-					bagHistoryY[i] = touch.py;
-				}
+				bagHistoryCount = 0;
+				bagHistoryAdd(touch.px, touch.py);
 				touchStart = nowMs();
 			} else if (wornSlotAt(touch.px, touch.py, 320) >= 0 && wornItemAt(wornSlotAt(touch.px, touch.py, 320)) >= 0) {
 				// No dragging here, so this works exactly like the game view.

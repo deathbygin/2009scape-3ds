@@ -369,7 +369,8 @@ static int bagPressSlot = -1, bagPressItem = -1; // the slot the stylus went dow
 static int bagTouchX, bagTouchY, bagStartX, bagStartY;
 static bool bagDragging = false;
 static int bagFarSamples = 0;
-static int bagHistoryX[3], bagHistoryY[3]; // recent stylus positions, newest last
+#define BAG_HISTORY 4
+static int bagHistoryX[BAG_HISTORY], bagHistoryY[BAG_HISTORY], bagHistoryCount = 0; // recent stylus positions, newest last
 static int bagItemAt(int slot);
 static void pressBag(int slot);
 static void buildBagMenu(int slot);

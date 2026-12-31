@@ -4650,6 +4650,7 @@ static bool effectsFocusTest(void) {
 #include "hover_test.inc"
 #include "acts_test.inc"
 #include "bars_test.inc"
+#include "shift_test.inc"
 #include "feedback_test.inc"
 #include "ground_test.inc"
 #include "watch_test.inc"
@@ -4688,6 +4689,7 @@ static void runFocusTest(void) {
 	if (strcmp(testFocus, "skilltip") == 0) ok = skillTipTest();
 	if (strcmp(testFocus, "acts") == 0) ok = actsTest();
 	if (strcmp(testFocus, "bars") == 0) ok = barsTest();
+	if (strcmp(testFocus, "shift") == 0) ok = shiftTest();
 	if (strcmp(testFocus, "mine") == 0) ok = mineTest();
 	if (strcmp(testFocus, "magic") == 0) ok = magicTabTest();
 	if (strcmp(testFocus, "bind") == 0) ok = bindTest();

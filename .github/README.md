@@ -7,6 +7,7 @@ This page lists the changes being prepared for the version after 1.4-beta. They 
 | [Camera rotation speed](#camera-rotation-speed) | New setting | Finished and tried on a New 3DS XL |
 | [Symbols on the in-game keyboard](#symbols-on-the-in-game-keyboard) | Bug fix | Finished and tried on a New 3DS XL |
 | [Camera speed at a low frame rate](#camera-speed-at-a-low-frame-rate) | Bug fix | Finished and tried on a New 3DS XL |
+| [Quick drags in the inventory](#quick-drags-in-the-inventory) | Bug fix | Finished and tried on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New
@@ -24,6 +25,10 @@ The keyboard for chat and other in-game typing locked its accents, Symbol and Mo
 ### Camera speed at a low frame rate
 
 Turning, tilting and zooming the camera with the buttons or the C-stick went a fixed step each frame, so the camera was very slow with a low FPS limit. It now moves at the same speed at any frame rate.
+
+### Quick drags in the inventory
+
+An item dragged quickly with the stylus could land in the wrong slot or not move at all, unless the stylus rested on the new slot before lifting. It now lands where the stylus lifts.
 
 ## Planned
 
