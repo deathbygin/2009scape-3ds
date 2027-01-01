@@ -105,6 +105,7 @@ The client has its own versions of some of the plugins made for 2009scape on PC.
 | Ground Items | Shows names and prices over items on the ground. You can tag or hide items |
 | Player Names | Shows names over the players near you |
 | Status Bar | Shows Wi-Fi strength, the time and your battery at the top of the game |
+| NPC Highlight | Draws an outline around NPCs, enemies and other players. Each has its own switch and colour |
 
 Grand Exchange prices come from a list that 2009scape publishes. The app downloads it as it starts, at most once a day, and only while a plugin that can use it is on. After you turn one of those on for the first time, restart the game to see the prices.
 

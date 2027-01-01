@@ -32,7 +32,7 @@ typedef struct {
 	BoneTable* bones;
 	int top;    // height above the feet, in game units
 	int radius; // reach from the centre line, in game units
-	s16 restReach[4]; // how far it goes each way at rest: west, east, south and north. Poses have theirs 16 bytes before them
+	s16 restReach[6]; // how far it goes each way at rest: west, east, south, north, up and down. Poses have theirs 16 bytes before them
 	size_t poolBytes; // indices and restPose together, one after the other
 } NpcModel;
 
@@ -199,18 +199,22 @@ static void writeCorners(const NpcModel* m, int32_t* vx, int32_t* vy, int32_t* v
 	}
 }
 
-static void poseReach(const NpcModel* m, const int32_t* vx, const int32_t* vz, s16* out) {
-	int west = 32767, east = -32768, south = 32767, north = -32768;
+static void poseReach(const NpcModel* m, const int32_t* vx, const int32_t* vy, const int32_t* vz, s16* out) {
+	int west = 32767, east = -32768, south = 32767, north = -32768, up = 32767, down = -32768;
 	for (int i = 0; i < m->vertexCount; i++) {
 		if (vx[i] < west) west = vx[i];
 		if (vx[i] > east) east = vx[i];
 		if (vz[i] < south) south = vz[i];
 		if (vz[i] > north) north = vz[i];
+		if (vy[i] < up) up = vy[i];
+		if (vy[i] > down) down = vy[i];
 	}
 	out[0] = (s16)west;
 	out[1] = (s16)east;
 	out[2] = (s16)south;
 	out[3] = (s16)north;
+	out[4] = (s16)up;
+	out[5] = (s16)down;
 }
 
 static void writePose(const NpcModel* m, int32_t* vx, int32_t* vy, int32_t* vz, const u8* colours, u8* out) {
@@ -426,7 +430,7 @@ static void collectBody(void) {
 		GSPGPU_FlushDataCache(m->indices, indexBytes);
 		if (copyToScratch(m)) {
 			writePose(m, poseScratch, poseScratch + poseScratchSize, poseScratch + poseScratchSize * 2, m->colours, m->restPose);
-			poseReach(m, poseScratch, poseScratch + poseScratchSize * 2, m->restReach);
+			poseReach(m, poseScratch, poseScratch + poseScratchSize, poseScratch + poseScratchSize * 2, m->restReach);
 		}
 		npcModelsBuilt++;
 	}
@@ -517,7 +521,7 @@ static const u8* npcPose(const NpcModel* m, const SeqDef* primary, int primaryFr
 	int32_t *vx = poseScratch, *vy = poseScratch + poseScratchSize, *vz = poseScratch + poseScratchSize * 2;
 	anim_apply_pose(m->bones, vx, vy, vz, primary, primaryFrame, secondary, secondaryFrame);
 	writePose(m, vx, vy, vz, poseColours(m, &(AnimStep){primary, primaryFrame, -1, 0}, &(AnimStep){secondary, secondaryFrame, -1, 0}), out);
-	poseReach(m, vx, vz, (s16*)(void*)(out - 16));
+	poseReach(m, vx, vy, vz, (s16*)(void*)(out - 16));
 	npcPoses[at] = (NpcPoseSlot){keyA, keyB, out};
 	npcPoseCount++;
 	npcPosesBuilt++;
@@ -922,6 +926,15 @@ static double blendSince(u64 tick) {
 	return (svcGetSystemTick() - tick) / (double)CPU_TICKS_PER_MSEC;
 }
 
+// For the plugin that draws a line round people, in outlines.inc.
+static bool outlinesWanted(void);
+static bool outlining = false; // in this picture
+static C3D_Mtx bodyMvp;        // what the last of them was drawn with
+static void outlinesBegin(float limit);
+static void outlineMark(const NetNpc* n);
+static void outlineAdd(const NetNpc* n, const NpcModel* m, const void* pose, const C3D_Mtx* mvp);
+static void outlinesDraw(void);
+
 // The pose between two frames, or NULL when the frame alone will do.
 static const u8* blendPose(const NpcModel* m, const AnimStep* motion, const AnimStep* action) {
 	if (!anim_step_blends(motion) && !anim_step_blends(action)) {
@@ -931,16 +944,17 @@ static const u8* blendPose(const NpcModel* m, const AnimStep* motion, const Anim
 		return NULL;
 	}
 	if (!m->bones && !m->cornerBone) return NULL;
-	size_t bytes = ((size_t)m->cornerCount * VERT_SIZE + 15) & ~(size_t)15;
+	size_t bytes = (((size_t)m->cornerCount * VERT_SIZE + 15) & ~(size_t)15) + 16; // the first 16 for how far it reaches
 	if (blendUsed + bytes > NPC_BLEND_BANK) {
 		blendsNoRoom++;
 		return NULL;
 	}
 	if (!copyToScratch(m)) return NULL;
-	u8* out = npcPool + NPC_MODEL_REGION + (size_t)blendBank * NPC_BLEND_BANK + blendUsed;
+	u8* out = npcPool + NPC_MODEL_REGION + (size_t)blendBank * NPC_BLEND_BANK + blendUsed + 16;
 	int32_t *vx = poseScratch, *vy = poseScratch + poseScratchSize, *vz = poseScratch + poseScratchSize * 2;
 	anim_apply_between(m->bones, vx, vy, vz, motion, action);
 	writeCorners(m, vx, vy, vz, poseColours(m, motion, action), out); // the end of the picture sends all of them to memory
+	if (outlinesWanted()) poseReach(m, vx, vy, vz, (s16*)(void*)(out - 16));
 	blendUsed += bytes;
 	blendsMade++;
 	return out;
@@ -1111,6 +1125,7 @@ static void drawModelAt(const NpcModel* m, const void* pose, float x, float y, f
 	place.r[2].z = c;
 	place.r[2].w = y * 128.0f;
 	Mtx_Multiply(&out, mvp, &place);
+	if (outlining) bodyMvp = out;
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &out);
 	lampsForThing(net.plane & 3, (x + mapShiftX) * 128.0f, -ground * 128.0f, (y + mapShiftY) * 128.0f, s, c, (float)m->radius, false);
 	C3D_BufInfo* buf = C3D_GetBufInfo();
@@ -1149,6 +1164,7 @@ static void drawModelPlaced(const NpcModel* m, const void* pose, const Placing* 
 	place.r[2].z = c * tc + s * rs * ts;
 	place.r[2].w = at->y * 128.0f - place.r[2].y * at->rise;
 	Mtx_Multiply(&out, mvp, &place);
+	if (outlining) bodyMvp = out;
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &out);
 	lampsForThing(net.plane & 3, (at->x + mapShiftX) * 128.0f, -at->height, (at->y + mapShiftY) * 128.0f, s, c, (float)m->radius, false);
 	C3D_BufInfo* buf = C3D_GetBufInfo();
@@ -1185,9 +1201,12 @@ static bool tiltOf(const NetNpc* n, Placing* at) {
 static void drawEntity(const NetNpc* n, const C3D_Mtx* mvp, float limit) {
 	const NpcModel* m = n->hasModel ? findNpcModel(n->modelKey) : NULL;
 	if (!m || !n->placed) return;
+	const u32 before = trisSubmitted;
+	if (outlining) outlineMark(n);
 #ifdef RS3DS_REST_POSE
 	// Test build: poses are still worked out every frame, but the GPU only ever draws the still pose.
-	drawModelAt(m, m->restPose, n->viewX, n->viewY, standHeight(net.plane, n->viewX, n->viewY), n->viewAngle, mvp, limit);
+	const void* pose = m->restPose;
+	drawModelAt(m, pose, n->viewX, n->viewY, standHeight(net.plane, n->viewX, n->viewY), n->viewAngle, mvp, limit);
 #else
 	const void* pose = n->pose && n->poseKey == m->key ? (n->blended ? n->blended : n->pose) : m->restPose;
 	Placing tilt;
@@ -1199,6 +1218,7 @@ static void drawEntity(const NetNpc* n, const C3D_Mtx* mvp, float limit) {
 		drawModelAt(m, pose, n->viewX, n->viewY, standHeight(net.plane, n->viewX, n->viewY), n->viewAngle, mvp, limit);
 	}
 #endif
+	if (outlining && trisSubmitted != before) outlineAdd(n, m, pose, mvp);
 }
 
 // Only one of those who stand squarely on the same tile is drawn, as in the original: the player before anyone else, and
@@ -1245,6 +1265,7 @@ static void drawNpcs(const C3D_Mtx* mvp) {
 	drawDiscs(mvp, limit); // those hidden in a crowd are as they were in the last picture
 	memset(tileTaken, 0, sizeof(tileTaken));
 	crowdHidden = tiltsDrawn = 0;
+	outlinesBegin(limit);
 	skipFaded(true);
 	if (!selfHidden) {
 		takesTile(&net.self, net.looks[NET_SELF_ID].size);
@@ -1254,6 +1275,7 @@ static void drawNpcs(const C3D_Mtx* mvp) {
 	for (int i = net.playerCount - 1; i >= 0; i--) if (takesTile(&net.players[i], net.looks[net.players[i].index].size)) drawEntity(&net.players[i], mvp, limit);
 	drawNpcsOnTop(false, mvp, limit);
 	skipFaded(false);
+	outlinesDraw();
 	drawGroundItems(mvp, limit);
 	drawEffects(mvp, limit);
 	C3D_FrameSplit(0);

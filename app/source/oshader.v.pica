@@ -1,0 +1,38 @@
+; For the line round a character, which is drawn on the screen and not in the world. Each corner says which corner of the
+; character's place on the screen it is, and how many pixels the picture of it is moved.
+
+.fvec others[40] ; the other shaders' own, which have to stay as they are
+.fvec spot       ; the place on the screen in pixels: where it begins, and how large it is
+.fvec shown      ; from pixels to what the GPU wants, and what to add to that
+.fvec texel      ; the same for the texture
+.fvec plane      ; how far away it is at the first pixel, and how that changes from each to the next
+
+.constf myconst(0.0, 1.0, 0.0, 0.0)
+.alias zeros myconst.xxxx
+.alias ones  myconst.yyyy
+
+.out outpos position
+.out outclr color
+.out outtex texcoord0
+
+.alias corner v0
+.alias unused v1
+
+.proc main
+	mul r0.xy, spot.zw, corner.xy
+	add r0.xy, spot.xy, r0.xy
+
+	mul r1.xy, texel.xy, r0.xy
+	add outtex.xy, texel.zw, r1.xy
+	mov outtex.zw, zeros
+
+	add r0.xy, corner.zw, r0.xy
+	mul r1.xy, shown.xy, r0.xy
+	add outpos.xy, shown.zw, r1.xy
+	mul r1.z, plane.yyyy, r0.xxxx
+	add outpos.z, plane.xxxx, r1.zzzz
+	mov outpos.w, ones
+
+	mov outclr, ones
+	end
+.end

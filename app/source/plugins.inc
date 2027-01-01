@@ -1,6 +1,6 @@
 // Plugins of the 2009scape client, made again for this one, and the page that turns each on and off. All are off at first.
 // The originals are at https://gitlab.com/2009scape/tools/client-plugins, and what is taken from each names its makers.
-// The Status Bar is our own.
+// The Status Bar and NPC Highlight are our own.
 
 static const struct {
 	const char *name, *does;
@@ -20,6 +20,7 @@ static const struct {
 	{"Ground Items", "Names over what lies on the ground.", PREF_GROUND, "GroundItems", "downthecrop"},
 	{"Player Names", "Names over the players near you.", PREF_NAMES, "Craftify", "bushtail"},
 	{"Status Bar", "Wi-Fi, the time and your battery.", PREF_STATUS, NULL, NULL},
+	{"NPC Highlight", "Outlines NPCs, enemies and players.", PREF_OUTLINE, NULL, NULL},
 };
 #define PLUGIN_COUNT ((int)(sizeof(PLUGINS) / sizeof(PLUGINS[0])))
 #define PLUGIN_ROW_H 40
@@ -47,6 +48,8 @@ static const struct {
 	int* number;
 	const char *hint, *zero; // for the keyboard, and what 0 is called
 	void (*run)(void);
+	bool toggle; // its choices are on and off, shown as the switches in the list are
+	int colours; // a row of colours for this group of NPC Highlight, which are 1 to 3
 } PLUGIN_SETTINGS[] = {
 	{PREF_SLAYER, "Show", "Or for a minute after a kill.", PREF_SLAYER_SHOW, {"Always", "After kills"}},
 	{PREF_XP_DROPS, "Speed", "How fast they float up.", PREF_XP_SPEED, {"Normal", "Slow", "Fast"}},
@@ -73,6 +76,13 @@ static const struct {
 	{PREF_NAMES, "Your Own Name", "Over your own head as well.", PREF_NAMES_SELF, {"Off", "On"}},
 	{PREF_STATUS, "Clock", "How the time is written.", PREF_STATUS_CLOCK, {"12-hour", "24-hour"}},
 	{PREF_STATUS, "Battery", "A percentage, or just the icon.", PREF_STATUS_BATTERY, {"Percent", "Icon only"}},
+	{PREF_OUTLINE, "NPCs", "Those you can't attack.", PREF_OUTLINE_NO_NPCS, {"On", "Off"}, .toggle = true},
+	{PREF_OUTLINE, "NPC Colour", "", PREF_OUTLINE_COLOUR, .colours = 1 + OUTLINE_NPC},
+	{PREF_OUTLINE, "Enemies", "NPCs you can attack.", PREF_OUTLINE_NO_ENEMIES, {"On", "Off"}, .toggle = true},
+	{PREF_OUTLINE, "Enemy Colour", "", PREF_OUTLINE_COLOUR + 1, .colours = 1 + OUTLINE_ENEMY},
+	{PREF_OUTLINE, "Players", "Everyone except you.", PREF_OUTLINE_NO_PLAYERS, {"On", "Off"}, .toggle = true},
+	{PREF_OUTLINE, "Player Colour", "", PREF_OUTLINE_COLOUR + 2, .colours = 1 + OUTLINE_PLAYER},
+	{PREF_OUTLINE, "Thickness", "How wide the lines are.", PREF_OUTLINE_WIDTH, {"Normal", "Thick", "Thin"}},
 };
 #define PLUGIN_SETTING_COUNT ((int)(sizeof(PLUGIN_SETTINGS) / sizeof(PLUGIN_SETTINGS[0])))
 #define PLUGIN_NUMBERS_FILE AUTOTEST_DIR "plugins.txt"
@@ -162,10 +172,20 @@ static int pluginsTotal(int width) {
 
 static bool pluginSure; // the thing to do was pressed once, and is done at the second press
 
-static void pressPluginSetting(int at) {
+// The colours lie side by side over the whole row, each as wide as a finger needs on this screen.
+#define PLUGIN_COLOURS_LEFT 13
+static int pluginColourLeft(int i, int width) {
+	return PLUGIN_COLOURS_LEFT + i * (width - SCROLL_W - 11 - PLUGIN_COLOURS_LEFT) / OUTLINE_COLOURS;
+}
+
+static void pressPluginSetting(int at, int x, int width) {
 	bool sure = pluginSure;
 	pluginSure = false;
-	if (PLUGIN_SETTINGS[at].number) pluginAskNumber(PLUGIN_SETTINGS[at].number, PLUGIN_SETTINGS[at].hint);
+	if (PLUGIN_SETTINGS[at].colours) {
+		int i = 0;
+		while (i < OUTLINE_COLOURS - 1 && x >= pluginColourLeft(i + 1, width)) i++;
+		prefs[PLUGIN_SETTINGS[at].pref] = i + 1;
+	} else if (PLUGIN_SETTINGS[at].number) pluginAskNumber(PLUGIN_SETTINGS[at].number, PLUGIN_SETTINGS[at].hint);
 	else if (PLUGIN_SETTINGS[at].run) {
 		if (sure) PLUGIN_SETTINGS[at].run();
 		else pluginSure = groundTaggedCount + groundHiddenCount > 0;
@@ -181,7 +201,7 @@ static void pressPluginsCell(int x, int y, int width) {
 	if (at < 0 || row >= pluginRows() || x < 8 || x >= width - SCROLL_W - 6) return;
 	panelDirty = true;
 	if (pluginInside >= 0) {
-		pressPluginSetting(pluginSettingAt(row));
+		pressPluginSetting(pluginSettingAt(row), x, width);
 	} else if (x < width - SCROLL_W - 6 - CONTROL_STATE_W - 10) {
 		pluginInside = row;
 		pluginSure = false;
@@ -193,13 +213,27 @@ static void pressPluginsCell(int x, int y, int width) {
 }
 
 // A line of the settings of one: what it is, and on the button what it is set to.
-static void drawPluginSetting(u8* fb, int width, int row, const char* name, const char* does, const char* value) {
+static void drawPluginSetting(u8* fb, int width, int row, const char* name, const char* does, const char* value, int kind) {
+	const int valueW = kind == SKIN_PLAIN ? PLUGIN_VALUE_W : CONTROL_STATE_W, right = width - SCROLL_W - 6, y = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
+	skinButton(fb, width, 8, y, right - 8, PLUGIN_ROW_H - 2, SKIN_PLAIN);
+	drawFitted(fb, width, &panelFont, name, 16, y + 5, right - valueW - 24, 255, 255, 255);
+	drawFitted(fb, width, &smallFont, does, 16, y + 21, right - valueW - 24, 200, 184, 150);
+	skinButton(fb, width, right - valueW - 4, y + 7, valueW, PLUGIN_ROW_H - 16, kind);
+	drawText(fb, width, right - valueW - 4 + (valueW - textWidth(value)) / 2, y + 14, value, 255, 255, 255);
+}
+
+// The one that is chosen has a light edge.
+static void drawPluginColours(u8* fb, int width, int row, int group) {
 	const int right = width - SCROLL_W - 6, y = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
 	skinButton(fb, width, 8, y, right - 8, PLUGIN_ROW_H - 2, SKIN_PLAIN);
-	drawFitted(fb, width, &panelFont, name, 16, y + 5, right - PLUGIN_VALUE_W - 24, 255, 255, 255);
-	drawFitted(fb, width, &smallFont, does, 16, y + 21, right - PLUGIN_VALUE_W - 24, 200, 184, 150);
-	skinButton(fb, width, right - PLUGIN_VALUE_W - 4, y + 7, PLUGIN_VALUE_W, PLUGIN_ROW_H - 16, SKIN_PLAIN);
-	drawText(fb, width, right - PLUGIN_VALUE_W - 4 + (PLUGIN_VALUE_W - textWidth(value)) / 2, y + 14, value, 255, 255, 255);
+	for (int i = 0; i < OUTLINE_COLOURS; i++) {
+		int x = pluginColourLeft(i, width), w = pluginColourLeft(i + 1, width) - x - 2;
+		u32 rgb = OUTLINE_RGB[i];
+		bool chosen = outlineColour(group) == i;
+		if (chosen) fillRect(fb, width, x, y + 4, w, PLUGIN_ROW_H - 10, 255, 255, 255);
+		fillRect(fb, width, x + 2, y + 6, w - 4, PLUGIN_ROW_H - 14, 0, 0, 0);
+		fillRect(fb, width, x + 3, y + 7, w - 6, PLUGIN_ROW_H - 16, (u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb);
+	}
 }
 
 static void drawPluginInside(u8* fb, int width) {
@@ -208,6 +242,10 @@ static void drawPluginInside(u8* fb, int width) {
 	for (int row = 0; row < rows; row++) {
 		int at = pluginSettingAt(row), top = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
 		if (top + PLUGIN_ROW_H <= PAGE_TOP || top >= SCREEN_H) continue;
+		if (PLUGIN_SETTINGS[at].colours) {
+			drawPluginColours(fb, width, row, PLUGIN_SETTINGS[at].colours - 1);
+			continue;
+		}
 		const char *does = PLUGIN_SETTINGS[at].does, *value = text;
 		const int pref = PLUGIN_SETTINGS[at].pref, *number = PLUGIN_SETTINGS[at].number;
 		if (number && *number) xpNumber(text, sizeof(text), *number);
@@ -221,7 +259,7 @@ static void drawPluginInside(u8* fb, int width) {
 			// The list is only got and kept from a start of the game on.
 			if (!groundPriceCount && ((pref == PREF_WORTH_PRICE && prefs[pref] == 1) || (pref == PREF_GROUND_PRICE && prefs[pref] == 0 && prefs[PREF_GROUND]))) does = "Restart the game for prices.";
 		}
-		drawPluginSetting(fb, width, row, PLUGIN_SETTINGS[at].name, does, value);
+		drawPluginSetting(fb, width, row, PLUGIN_SETTINGS[at].name, does, value, !PLUGIN_SETTINGS[at].toggle ? SKIN_PLAIN : prefs[pref] ? SKIN_NO : SKIN_YES);
 	}
 	for (int i = 0; i < PLUGIN_NOTE_COUNT; i++) {
 		if (PLUGIN_NOTES[i].plugin != PLUGINS[pluginInside].pref) continue;

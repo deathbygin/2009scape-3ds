@@ -803,6 +803,10 @@ static bool plugPages(void) {
 				good = pluginSure && groundTaggedCount == 1;
 				settingTap(row);
 				good = good && !groundTaggedCount && !groundHiddenCount;
+			} else if (PLUGIN_SETTINGS[at].colours) {
+				settingTap(row);
+				good = prefs[PLUGIN_SETTINGS[at].pref] > 0;
+				prefs[PLUGIN_SETTINGS[at].pref] = 0;
 			} else {
 				int choices = 0, pref = PLUGIN_SETTINGS[at].pref;
 				while (choices < 4 && PLUGIN_SETTINGS[at].choices[choices]) choices++;
@@ -920,10 +924,13 @@ static bool plugSettings(void) {
 	bagTapOn(whip);
 	gameFrames(1200);
 	bool drop = bagItemAt(whip) == 4151 && dropLit && chatCount(NET_CHAT_GAME, "worth too much") == 1;
+	fprintf(testOut, "  drop whip=%d at=%d now=%d lit=%d refused=%d", whip, 4151, bagItemAt(whip), dropLit, chatCount(NET_CHAT_GAME, "worth too much"));
 	pluginShot(GFX_BOTTOM, "set_drop");
+	pluginShot(GFX_TOP, "set_drop_top");
 	bagTapOn(logs);
-	gameFrames(1500);
+	for (int t = 0; t < 60 && bagItemAt(logs) >= 0; t++) gameFrames(100); // the server takes its time
 	drop = drop && bagItemAt(logs) < 0 && !dropLit;
+	fprintf(testOut, " logs=%d now=%d lit=%d at=%d,%d\n", logs, bagItemAt(logs), dropLit, net_world_x(&net), net_world_y(&net));
 	prefs[PREF_WORTH] = prefs[PREF_DROP] = dropKeep = 0;
 	// Quick Reply
 	prefs[PREF_REPLY] = 1;
@@ -943,16 +950,24 @@ static bool plugSettings(void) {
 	padKey(KEY_X);
 	reply = reply && chatCount(NET_CHAT_GAME, "Nobody has sent") == said + 2;
 	prefs[PREF_REPLY] = 0;
+	fprintf(testOut, "  reply said=%d now=%d\n", said, chatCount(NET_CHAT_GAME, "Nobody has sent"));
+	pluginShot(GFX_TOP, "set_reply_top");
 	// Ground Items
 	int lay = net.groundCount;
 	prefs[PREF_GROUND] = 1;
 	prefs[PREF_GROUND_LINES] = 2;
 	prefs[PREF_GROUND_MANY] = 2;
+	groundLeast = 0; // whatever was saved, so that none is worth too little to have a name
 	static const int MANY[] = {4151, 1127, 1333, 554, 1511, 2309};
 	for (int i = 0; i < 6; i++) groundPut(MANY[i], 1);
 	for (int x = -6; x <= 6; x += 2) for (int y = 0; y <= 6; y += 2) if (x || y) groundPutAt(x, y, MANY[(x + y + 20) % 6], 1);
-	gameFrames(2500);
-	bool ground = strncmp(groundSays(0, -2, 0), "Abyssal", 7) == 0 && strcmp(groundSays(0, -2, 1), "+5 more") == 0 && groundShown > 1 && groundShown <= 5;
+	// What an item is called may still be on its way from the card, and until then it is not counted.
+	bool ground = false;
+	for (int t = 0; t < 100 && !ground; t++) {
+		gameFrames(100);
+		ground = strncmp(groundSays(0, -2, 0), "Abyssal", 7) == 0 && strcmp(groundSays(0, -2, 1), "+5 more") == 0 && groundShown > 1 && groundShown <= 5;
+	}
+	fprintf(testOut, "  ground '%s' '%s' shown=%d\n", groundSays(0, -2, 0), groundSays(0, -2, 1), groundShown);
 	pluginShot(GFX_TOP, "set_ground");
 	net.groundCount = lay;
 	net.groundVersion++;
@@ -1067,8 +1082,250 @@ static bool plugStatus(void) {
 	return off && on && kept && clock && all && low && wild && back && most < BAR_VERTS;
 }
 
+// ---- NPC Highlight ----
+
+// Someone who is only here for one picture. The server knows nothing of them, so the game must not run on with them.
+static void linePut(const NetNpc* like, bool player, float dx, float dy, int angle) {
+	if (player ? net.playerCount >= NET_MAX_PLAYERS : net.npcCount >= NET_MAX_NPCS) return;
+	NetNpc* n = player ? &net.players[net.playerCount++] : &net.npcs[net.npcCount++];
+	*n = *like;
+	if (player) n->index = NET_SELF_ID; // dressed as the player is
+	n->viewX = net.self.viewX + dx;
+	n->viewY = net.self.viewY + dy;
+	n->viewAngle = (float)(angle & 2047);
+	n->crowded = 0;
+}
+
+// The tallest, since the line round a rat or a spider is hardly there.
+static NetNpc* lineFind(int group) {
+	NetNpc* best = NULL;
+	for (int i = 0; i < net.npcCount; i++) {
+		const NpcDef* d = npcHere(net.npcs[i].type) ? npcShown(net.npcs[i].type) : NULL;
+		if (d && d->interactive && d->size == 1 && net.npcs[i].hasModel && net.npcs[i].placed && npcIsEnemy(d) == (group == OUTLINE_ENEMY) && (!best || npcModelTop(net.npcs[i].modelKey) > npcModelTop(best->modelKey))) best = &net.npcs[i];
+	}
+	return best;
+}
+
+typedef struct { long colour[OUTLINE_GROUPS], other; } LineCount;
+
+// The same picture without and with lines: all that is different has to be in the colour of one of them. It is taken without
+// a second time, as shadows and land that were still on their way may have changed it. The see-through boxes in the corners
+// on the right, which lines show through, do not count.
+static LineCount linePicture(const char* name, bool keep) {
+	static u8 *without = NULL, *with, *again;
+	int drifted = 0;
+	LineCount out = {{0}, 0};
+	char path[96];
+	if (!without) without = malloc(FB_BYTES * 3);
+	if (!without) return out;
+	with = without + FB_BYTES;
+	again = with + FB_BYTES;
+	prefs[PREF_OUTLINE] = 0;
+	renderFrames(3);
+	captureTop(without);
+	prefs[PREF_OUTLINE] = 1;
+	renderFrames(3);
+	captureTop(with);
+	const int lines = outlineCount, rowsCopied = outlineRowsCopied;
+	const long looked = outlinePixels;
+	const unsigned long draws = drawCalls, tris = trisSubmitted;
+	const float commands = commandsLast;
+	prefs[PREF_OUTLINE] = 0;
+	renderFrames(3);
+	captureTop(again);
+	prefs[PREF_OUTLINE] = 1;
+	renderFrames(1); // what it counted is looked at afterwards
+	for (int i = 0; i < gameBytes(); i += 3) {
+		if (memcmp(with + i, without + i, 3) == 0) continue;
+		int x = i / 720, y = 239 - i / 3 % 240;
+		if (x >= (gameOnBottom ? 320 : 400) - 55 && (y < 48 || y >= 210)) continue;
+		if (memcmp(again + i, without + i, 3) != 0) {
+			drifted++;
+			continue;
+		}
+		u32 rgb = (u32)with[i + 2] << 16 | (u32)with[i + 1] << 8 | with[i];
+		int group = 0;
+		while (group < OUTLINE_GROUPS && OUTLINE_RGB[outlineColour(group)] != rgb) group++;
+		if (group < OUTLINE_GROUPS) out.colour[group]++;
+		else if (out.other++ < 6) fprintf(testOut, "  line %s: pixel %d %d from %02x%02x%02x to %06lx\n", name, x, y, without[i + 2], without[i + 1], without[i], (unsigned long)rgb);
+	}
+	if (keep) {
+		snprintf(path, sizeof(path), AUTOTEST_DIR "autotest_plug_line_%s.bmp", name);
+		writeBmp(path, with, gameOnBottom ? 320 : 400);
+	}
+	fprintf(testOut, "  line %s npcs=%ld enemies=%ld players=%ld other=%ld drifted=%d lines=%d looked_at=%ld rows=%d draws=%lu tris=%lu cmd=%.3f\n", name, out.colour[0], out.colour[1], out.colour[2], out.other, drifted, lines, looked, rowsCopied, draws, tris, commands);
+	fflush(testOut);
+	return out;
+}
+
+static bool plugHighlight(void) {
+	for (int i = PREF_OUTLINE; i <= PREF_OUTLINE_WIDTH; i++) prefs[i] = 0;
+	gameFrames(300);
+	bool off = outlineCount == 0 && outlineRowsCopied == 0;
+	// The pages
+	pluginsShow();
+	bool on = pluginPress(PREF_OUTLINE);
+	pluginShot(GFX_BOTTOM, "line_list");
+	on = settingsOpen(PREF_OUTLINE) && on;
+	pluginShot(GFX_BOTTOM, "line_set");
+	for (int i = 0; i < OUTLINE_COLOURS; i++) { // each colour of the second row, where a finger would go
+		scrollList(&pageScroll, 0, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+		tap((pluginColourLeft(i, 320) + pluginColourLeft(i + 1, 320)) / 2, PAGE_TOP + 2 + PLUGIN_ROW_H + 20 - pageScroll);
+		on = on && outlineColour(OUTLINE_NPC) == i && prefs[PREF_OUTLINE_COLOUR + 1] == 0;
+	}
+	settingTap(0);
+	on = on && prefs[PREF_OUTLINE_NO_NPCS] == 1;
+	memset(prefs, 0, sizeof(prefs)); // all of it is still so after a new start
+	prefsLoad();
+	bool kept = prefs[PREF_OUTLINE] == 1 && prefs[PREF_OUTLINE_NO_NPCS] == 1 && outlineColour(OUTLINE_NPC) == OUTLINE_COLOURS - 1 && outlineColour(OUTLINE_ENEMY) == 2;
+	pluginShot(GFX_BOTTOM, "line_changed");
+	scrollList(&pageScroll, 9999, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+	pluginShot(GFX_BOTTOM, "line_end");
+	pluginsShut();
+	pluginsShut();
+	for (int i = PREF_OUTLINE + 1; i <= PREF_OUTLINE_WIDTH; i++) prefs[i] = 0;
+	prefsSave();
+	openTab(TAB_BAG);
+
+	// As it is in play, with the game going on
+	const float askedYaw = yaw, askedPitch = pitch, askedZoom = zoom;
+	overCommand("tele 3222 3219 0", 8000);
+	pitch = 300 * CAMERA_TURN;
+	zoom = 13;
+	for (int i = 0; i < 4; i++) {
+		char name[24];
+		yaw = 0.3f + (float)i * (float)M_PI / 2;
+		snprintf(name, sizeof(name), "play%d", i);
+		pluginShot(GFX_TOP, name);
+	}
+	yaw = 0.3f;
+
+	// From here on nothing moves, and the rest are put there
+	NetNpc *foe = NULL, *friendly = NULL;
+	for (int t = 0; t < 60 && !(foe && friendly && (t > 30 || npcModelTop(foe->modelKey) > 120)); t++) {
+		gameFrames(500);
+		foe = lineFind(OUTLINE_ENEMY);
+		friendly = lineFind(OUTLINE_NPC);
+	}
+	if (!foe || !friendly) {
+		fprintf(testOut, "plug highlight nobody here foe=%d friendly=%d of %d\n", foe != NULL, friendly != NULL, net.npcCount);
+		return false;
+	}
+	const NetNpc enemy = *foe, npc = *friendly;
+	const int npcs = net.npcCount, players = net.playerCount, moving = movingOnCount;
+	movingOnCount = 0;
+	ripplesHeld = true;
+	net.npcCount = net.playerCount = 0;
+	long other = 0;
+	bool seen = true;
+	LineCount c;
+	linePut(&npc, false, -2, 2, 0);
+	linePut(&enemy, false, 0, 2, 200);
+	linePut(&net.self, true, 2, 2, 400);
+	c = linePicture("three", true);
+	seen = seen && c.colour[0] > 50 && c.colour[1] > 50 && c.colour[2] > 50 && outlineCount == 3;
+	other += c.other;
+	zoom = 5;
+	c = linePicture("near", true);
+	other += c.other;
+	prefs[PREF_OUTLINE_WIDTH] = 1;
+	c = linePicture("thick", true);
+	other += c.other;
+	prefs[PREF_OUTLINE_WIDTH] = 2;
+	c = linePicture("thin", true);
+	other += c.other;
+	prefs[PREF_OUTLINE_WIDTH] = 0;
+	// Each group by itself
+	bool apart = true;
+	for (int g = 0; g < OUTLINE_GROUPS; g++) {
+		for (int k = 0; k < OUTLINE_GROUPS; k++) prefs[PREF_OUTLINE_NO_NPCS + k] = k != g;
+		c = linePicture("one", false);
+		for (int k = 0; k < OUTLINE_GROUPS; k++) apart = apart && (c.colour[k] > 50) == (k == g);
+		other += c.other;
+	}
+	for (int k = 0; k < OUTLINE_GROUPS; k++) prefs[PREF_OUTLINE_NO_NPCS + k] = 1;
+	c = linePicture("none", false);
+	apart = apart && !outlineCount && !outlineRowsCopied && !(c.colour[0] + c.colour[1] + c.colour[2] + c.other);
+	for (int k = 0; k < OUTLINE_GROUPS; k++) prefs[PREF_OUTLINE_NO_NPCS + k] = 0;
+	// One behind the other, closer than they can stand
+	net.npcCount = net.playerCount = 0;
+	zoom = 7;
+	for (int i = 0; i < 3; i++) {
+		linePut(&npc, false, -2.0f + i * 0.35f, 1.0f + i * 0.5f, 0);
+		linePut(&enemy, false, -0.3f + i * 0.35f, 1.0f + i * 0.5f, 300);
+		linePut(&net.self, true, 1.4f + i * 0.35f, 1.0f + i * 0.5f, 600);
+	}
+	c = linePicture("overlap", true);
+	other += c.other;
+	// Between walls, trees and whatever else stands round here
+	net.npcCount = net.playerCount = 0;
+	for (int i = 0; i < 81; i++) linePut(i % 3 == 0 ? &npc : i % 3 == 1 ? &enemy : &net.self, i % 3 == 2, (float)(i % 9 - 4) * 2, (float)(i / 9 - 4) * 2, i * 130);
+	for (int i = 0; i < 4; i++) {
+		char name[24];
+		yaw = 0.3f + (float)i * (float)M_PI / 2;
+		zoom = i & 1 ? 9 : 14;
+		snprintf(name, sizeof(name), "scenery%d", i);
+		c = linePicture(name, true);
+		other += c.other;
+	}
+	// A crowd, for what it costs
+	net.npcCount = net.playerCount = 0;
+	yaw = 0.3f;
+	zoom = 13;
+	for (int i = 0; i < 60; i++) linePut(i % 3 == 0 ? &npc : i % 3 == 1 ? &enemy : &net.self, i % 3 == 2, (float)(i % 10) - 4.5f, (float)(i / 10) - 1, i * 130);
+	c = linePicture("crowd", true);
+	other += c.other;
+	bool crowd = outlineCount > 40 && cmdFramesCut == 0;
+	// On the other screen
+	swapScreens();
+	renderFrames(2);
+	c = linePicture("bottom", true);
+	other += c.other;
+	bool low = c.colour[0] > 50 && c.colour[1] > 50 && c.colour[2] > 50;
+	swapScreens();
+	net.npcCount = npcs;
+	net.playerCount = players;
+	movingOnCount = moving;
+	ripplesHeld = false;
+	gameFrames(500);
+
+	// Someone who can be seen through, which this side can make of anyone
+	bool ghost = false;
+	foe = lineFind(OUTLINE_ENEMY);
+	if (foe) {
+		const int type = foe->type;
+		foe->type = 103;
+		for (int t = 0; t < 60 && !(foe->hasModel && foe->modelKey == 103); t++) gameFrames(100);
+		ghost = foe->hasModel && foe->modelKey == 103;
+		NetNpc clear = *foe;
+		foe->type = type;
+		const int had = net.npcCount, around = net.playerCount;
+		net.npcCount = net.playerCount = 0;
+		zoom = 6;
+		linePut(&npc, false, -0.4f, 3, 0);
+		linePut(&clear, false, 0, 2, 0);
+		linePut(&net.self, true, 2, 2, 0);
+		c = linePicture("ghost", true);
+		ghost = ghost && c.colour[1] > 50;
+		net.npcCount = had;
+		net.playerCount = around;
+		gameFrames(500);
+	}
+	yaw = askedYaw;
+	pitch = askedPitch;
+	zoom = askedZoom;
+	overHome();
+	pluginsShow();
+	bool back = pluginPress(PREF_OUTLINE) && !prefs[PREF_OUTLINE];
+	pluginsShut();
+	gameFrames(200);
+	back = back && outlineCount == 0 && net.npcErrors == 0 && net.playerErrors == 0;
+	fprintf(testOut, "plug highlight off=%d on=%d kept=%d seen=%d apart=%d crowd=%d low=%d ghost=%d back=%d other=%ld\n", off, on, kept, seen, apart, crowd, low, ghost, back, other);
+	return off && on && kept && seen && apart && crowd && low && ghost && back && other == 0;
+}
+
 static bool pluginTest(const char* name) {
-	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}};
+	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}};
 	overHome();
 	if (gameOnBottom) swapScreens();
 	gameFrames(500);

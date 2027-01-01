@@ -15,6 +15,7 @@
 #include "tshader_shbin.h"
 #include "gshader_shbin.h"
 #include "sshader_shbin.h"
+#include "oshader_shbin.h"
 #include "world.h"
 #include "netclient.h"
 #include "minimap.h"
@@ -988,6 +989,7 @@ static bool textureHasHoles(int id);
 #include "lamps.inc"
 #include "textures.inc"
 #include "shadows.inc"
+#include "outlines.inc"
 #include "online.inc"
 #include "watch.inc"
 
@@ -1173,6 +1175,7 @@ int main(int argc, char** argv) {
 	cursorBuffer = linearAlloc(CURSOR_VERTS * VERT_SIZE * 2);
 	dynamicPool = linearAlloc(DYNAMIC_POOL_SIZE + GUARD_SIZE);
 	npcPool = linearAlloc(NPC_POOL_SIZE + GUARD_SIZE);
+	outlinesInit();
 	movingPool = linearAlloc(MOVING_POOL_SIZE + GUARD_SIZE);
 	for (meshPoolSize = MESH_POOL_SIZE; meshPoolSize >= MESH_POOL_LEAST; meshPoolSize -= 64 * 1024) {
 		if (linearSpaceFree() < meshPoolSize + GUARD_SIZE + LINEAR_SPARE) continue;

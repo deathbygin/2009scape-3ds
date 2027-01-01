@@ -4,7 +4,7 @@ static RoofMap* roofMap; // for the map on screen
 static u8 (*roofHidden)[SCENE_SIZE][SCENE_SIZE];
 static bool roofAny = false, roofStale = true, roofsKept = false; // kept is for comparisons in the self-test
 static long roofSearches = 0;
-#define PREF_COUNT 67
+#define PREF_COUNT 75
 #define PREF_HINT_FOLDED 23 // ours: the box with hints is folded down to its tab
 // Also ours, from the Controls page. Each is 0 for how it is at first.
 #define PREF_LEFTPAW 24   // Swap on the left and Chat on the right, instead of the other way round
@@ -58,6 +58,12 @@ static long roofSearches = 0;
 #define CAMERA_SPEED_USUAL 100
 #define CAMERA_SPEED_MOST 200
 #define PREF_NO_ACTION 66    // no line in the corner of the game that says what a press would do
+#define PREF_OUTLINE 67      // a plugin as well. The next three go by group, and so do the colours, which are one more than the one chosen
+#define PREF_OUTLINE_NO_NPCS 68
+#define PREF_OUTLINE_NO_ENEMIES 69
+#define PREF_OUTLINE_NO_PLAYERS 70
+#define PREF_OUTLINE_COLOUR 71
+#define PREF_OUTLINE_WIDTH 74
 static int prefs[PREF_COUNT]; // in prefs.inc
 static double roofMsMax = 0;
 
