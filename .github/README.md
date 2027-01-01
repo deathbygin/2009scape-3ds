@@ -8,7 +8,7 @@ Have an idea or found a problem? Press App Feedback on the Settings tab, or post
 
 ## Old 3DS version
 
-The version for the original 3DS, 3DS XL and 2DS is out. It started with [a contribution by Nookitlicious](https://github.com/deathbygin/2009scape-3ds/pull/1) and now has [its own page](https://github.com/deathbygin/2009scape-O3DS), with its own releases and updates.
+The version for the original 3DS, 3DS XL and 2DS is out. It started with [a contribution by Nookitlicious](https://github.com/deathbygin/2009scape-3ds/pull/1) and now has [its own page](https://github.com/deathbygin/2009scape-O3DS), with its own releases and updates. Problems with it go on [its own Issues page](https://github.com/deathbygin/2009scape-O3DS/issues).
 
 ## Already released
 

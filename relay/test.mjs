@@ -67,6 +67,17 @@ test("makes an issue with its label", async () => {
 	assert.ok(!issues()[1].body.body.includes("App log"), "a request has no log");
 });
 
+test("the Old 3DS version has its own repository, and each its own pass", async () => {
+	const e = env();
+	calls = [];
+	for (const version of ["1.0-beta-o3d", "1.6-beta", "1.0.1-beta-o3d", "1.6-beta", "1.0-o3d-beta"]) assert.equal((await send(e, form({ version }), "5.5.5." + version.length + ids)).ok, true);
+	assert.deepEqual(issues().map((c) => c.url.split("/")[5]), ["2009scape-O3DS", "2009scape-3ds", "2009scape-O3DS", "2009scape-3ds", "2009scape-3ds"]);
+	assert.deepEqual(calls.filter((c) => c.url.endsWith("access_tokens")).map((c) => c.body.repositories[0]).filter((name) => name === "2009scape-O3DS").length, 1);
+	calls = [];
+	await send(env({ GITHUB_REPO: "a/b", GITHUB_REPO_O3D: "a/c" }), form({ version: "1.0-beta-o3d" }));
+	assert.equal(issues()[0].url, "https://api.github.com/repos/a/c/issues");
+});
+
 test("the newer key form works too", async () => {
 	assert.equal((await send(env({ GITHUB_KEY: PEM8 }), form())).ok, true);
 	assert.equal((await send(env({ GITHUB_KEY: PEM.replace(/\n/g, " "), GITHUB_REPO: "a/b" }), form())).ok, true);
