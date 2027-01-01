@@ -6,7 +6,7 @@ This page lists the changes being prepared for the version after 1.5-beta. They 
 | --- | --- | --- |
 | [3D banner](#3d-banner) | New look | Finished and tried on a New 3DS XL |
 | [NPC Highlight](#npc-highlight) | New plugin | Finished and tried on a New 3DS XL |
-| [Skills Progress Bars](#skills-progress-bars) | New plugin | Built and tried in an emulator, not on a console yet |
+| [Skills Progress Bars](#skills-progress-bars) | New plugin | Finished and tried on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New
