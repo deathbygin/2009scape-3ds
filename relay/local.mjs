@@ -25,7 +25,7 @@ globalThis.fetch = async (url, options) => {
 		return new Response("refused", { status: 500 });
 	}
 	refused.delete(issue.title);
-	console.log("\n#" + ++number + " " + issue.title + " " + JSON.stringify(issue.labels) + "\n" + issue.body);
+	console.log("\n" + url.split("/")[5] + " #" + ++number + " " + issue.title + " " + JSON.stringify(issue.labels) + "\n" + issue.body);
 	return Response.json({ number }, { status: 201 });
 };
 

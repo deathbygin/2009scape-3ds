@@ -1,6 +1,6 @@
 # The feedback relay
 
-The app has an App Feedback page where players report a problem or ask for a feature. What they send becomes an issue in this repository. The app can't post to GitHub by itself: that needs a key, and anyone could take a key out of the app. So the app sends the form to this relay, and only the relay has the key.
+The app has an App Feedback page where players report a problem or ask for a feature. What they send becomes an issue in the repository of their version: `2009scape-3ds`, or `2009scape-O3DS` when the version ends in `-o3d`. One relay serves both. The app can't post to GitHub by itself: that needs a key, and anyone could take a key out of the app. So the app sends the form to this relay, and only the relay has the key.
 
 The relay is one file, [worker.js](worker.js), that runs as a free Cloudflare Worker. The issues are posted by a GitHub App, so they show up under that app's own name with a "bot" label.
 
@@ -19,7 +19,7 @@ You need a GitHub App, a Cloudflare account, and about 20 minutes.
 5. Under "Where can this GitHub App be installed?", choose Only on this account. Press Create GitHub App.
 6. Write down the App ID at the top of the page.
 7. Further down, press Generate a private key. A `.pem` file downloads. Treat it like a password: never put it in the repository or send it to anyone.
-8. On the left, open Install App and press Install. Choose Only select repositories, and pick only `2009scape-3ds`.
+8. On the left, open Install App and press Install. Choose Only select repositories, and pick `2009scape-3ds` and `2009scape-O3DS`.
 
 ### 2. The Worker
 
@@ -60,6 +60,7 @@ These are optional, and go in Variables and Secrets as Text:
 | `PER_PLAYER` | How many one connection can send in a day. 5 if not set |
 | `PER_DAY` | How many everyone together can send in a day. 40 if not set |
 | `GITHUB_REPO` | Where the issues go. `deathbygin/2009scape-3ds` if not set |
+| `GITHUB_REPO_O3D` | Where those of the Old 3DS version go. `deathbygin/2009scape-O3DS` if not set |
 
 If something doesn't arrive, the Worker's Logs show why. Someone determined can still send junk up to the daily limit, because the address can be read out of the app. If that happens, set `CLOSED`.
 

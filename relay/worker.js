@@ -7,12 +7,14 @@
 //   GITHUB_KEY      the private key of that app, the whole .pem file, as a secret
 // and, only if wanted:
 //   GITHUB_REPO     where the issues go
+//   GITHUB_REPO_O3D where those of the Old 3DS version go
 //   CLOSED          "yes" stops taking feedback; the app then says so
 //   WAIT_MINUTES    how long one connection has to wait before the next one
 //   PER_PLAYER      how many a day from one connection
 //   PER_DAY         how many a day from everyone
 
 const REPO = "deathbygin/2009scape-3ds";
+const REPO_O3D = "deathbygin/2009scape-O3DS"; // the Old 3DS version, whose own version numbers all end in -o3d
 const AGENT = "2009scape-3ds-feedback";
 const MOST_BYTES = 40000;
 const WAIT_MINUTES = 10;
@@ -155,10 +157,14 @@ export function issueOf(form) {
 
 // ---- GitHub ----
 
-let pass = { token: "", until: 0, of: "" };
+const passes = new Map(); // by repository
+
+export function repoOf(env, version) {
+	return /-o3d$/i.test(version) ? env.GITHUB_REPO_O3D || REPO_O3D : env.GITHUB_REPO || REPO;
+}
 
 async function post(env, form) {
-	const repo = env.GITHUB_REPO || REPO;
+	const repo = repoOf(env, form.version);
 	const made = await github("POST", "/repos/" + repo + "/issues", await token(env, repo), issueOf(form));
 	if (!Number.isInteger(made.number)) throw new Error("GitHub gave no number");
 	return made.number;
@@ -166,12 +172,13 @@ async function post(env, form) {
 
 // Good for an hour, for this one repository and nothing but its issues.
 async function token(env, repo) {
-	if (pass.of === repo && pass.until > Date.now()) return pass.token;
+	const pass = passes.get(repo);
+	if (pass && pass.until > Date.now()) return pass.token;
 	const proof = await signed(String(env.GITHUB_APP_ID).trim(), env.GITHUB_KEY);
 	const place = await github("GET", "/repos/" + repo + "/installation", proof);
 	const got = await github("POST", "/app/installations/" + place.id + "/access_tokens", proof, { repositories: [repo.split("/")[1]], permissions: { issues: "write" } });
-	pass = { token: got.token, until: Date.now() + 50 * 60000, of: repo };
-	return pass.token;
+	passes.set(repo, { token: got.token, until: Date.now() + 50 * 60000 });
+	return got.token;
 }
 
 async function github(method, path, bearer, body) {
@@ -181,7 +188,7 @@ async function github(method, path, bearer, body) {
 		body: body && JSON.stringify(body),
 	});
 	if (!reply.ok) {
-		if (reply.status === 401) pass.until = 0;
+		if (reply.status === 401) passes.clear();
 		throw new Error("GitHub " + method + " " + path + ": " + reply.status + " " + (await reply.text()).slice(0, 300));
 	}
 	return reply.json();
