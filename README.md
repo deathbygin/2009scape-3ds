@@ -12,6 +12,8 @@ An unofficial 2009scape client for the New Nintendo 3DS
 
 ## About
 
+[See upcoming features and fixes here!](https://github.com/deathbygin/2009scape-3ds/tree/feedback)
+
 2009scape 3DS is a native client for 2009scape, written in C for the New Nintendo 3DS. It connects to the live 2009scape server, so you can play on your existing account or make a new one from the login screen. It does **NOT** connect to official RuneScape or OSRS servers. In theory, it should support any vanilla 530-based server with little modification. The game will **only run on a NEW Nintendo 3DS**.
 
 The game runs on one screen and the menus on the other. Press Select, or a Swap button on either screen, at any time to swap them: play on the top screen with the cursor, or on the bottom screen with the stylus.
