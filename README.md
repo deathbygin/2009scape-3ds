@@ -4,7 +4,7 @@
 
 An unofficial 2009scape client for the New Nintendo 3DS
 
-[Download](https://github.com/deathbygin/2009scape-3ds/releases) | [Report an issue](https://github.com/deathbygin/2009scape-3ds/issues) | [2009scape](https://2009scape.org) | [My projects](https://dbgdungeon.com) | [Ko-fi](https://ko-fi.com/deathbygin)
+[Download](https://github.com/deathbygin/2009scape-3ds/releases) | [Report an issue](https://github.com/deathbygin/2009scape-3ds/issues) | [Old 3DS version](https://github.com/deathbygin/2009scape-O3DS) | [2009scape](https://2009scape.org) | [My projects](https://dbgdungeon.com) | [Ko-fi](https://ko-fi.com/deathbygin)
 
 <img src="docs/login.png" width="520" alt="The login screen on a New Nintendo 3DS XL">
 
@@ -14,7 +14,7 @@ An unofficial 2009scape client for the New Nintendo 3DS
 
 [See upcoming features and fixes here!](https://github.com/deathbygin/2009scape-3ds/tree/feedback)
 
-2009scape 3DS is a native client for 2009scape, written in C for the New Nintendo 3DS. It connects to the live 2009scape server, so you can play on your existing account or make a new one from the login screen. It does **NOT** connect to official RuneScape or OSRS servers. In theory, it should support any vanilla 530-based server with little modification. The game will **only run on a NEW Nintendo 3DS**.
+2009scape 3DS is a native client for 2009scape, written in C for the New Nintendo 3DS. It connects to the live 2009scape server, so you can play on your existing account or make a new one from the login screen. It does **NOT** connect to official RuneScape or OSRS servers. In theory, it should support any vanilla 530-based server with little modification. This version will **only run on a NEW Nintendo 3DS**. For the original 3DS, 3DS XL and 2DS there is a [separate version](https://github.com/deathbygin/2009scape-O3DS).
 
 The game runs on one screen and the menus on the other. Press Select, or a Swap button on either screen, at any time to swap them: play on the top screen with the cursor, or on the bottom screen with the stylus.
 
@@ -37,7 +37,7 @@ The app doesn't come with the game's files. It downloads them from the 2009scape
 
 ## Installation
 
-You need a New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The original 3DS and 2DS do not have enough memory.
+You need a New Nintendo 3DS, New 3DS XL or New 2DS XL with custom firmware. The original 3DS and 2DS do not have enough memory for this version. Use the [Old 3DS version](https://github.com/deathbygin/2009scape-O3DS) on those.
 
 1. Download the latest version from the [Releases page](https://github.com/deathbygin/2009scape-3ds/releases).
 2. Install the .cia with FBI, or skip the download and scan the QR code below. To use the Homebrew Launcher instead, copy the .3dsx and .smdh to the 3ds folder on your SD card.
