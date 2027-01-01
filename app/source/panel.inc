@@ -552,12 +552,14 @@ static bool menuOpen;
 static bool menuOverGame(void);
 static void menuDraw(u8* fb);
 static void drawPanelTip(u8* fb, int width);
+static void metroDraw(u8* fb, int width); // in metronome.inc
 
 static void panelPresent(void) {
 	gfxScreen_t screen = panelScreen();
 	int width = screenWidth(screen);
 	u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, NULL, NULL);
 	drawPanel(fb, width);
+	metroDraw(fb, width);
 	if (menuOpen && !menuOverGame()) menuDraw(fb);
 	else drawPanelTip(fb, width);
 	arrowOn = NULL;

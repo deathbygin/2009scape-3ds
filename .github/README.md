@@ -8,6 +8,7 @@ This page lists the changes being prepared for the version after 1.5-beta. They 
 | [NPC Highlight](#npc-highlight) | New plugin | Finished and tried on a New 3DS XL |
 | [Tile Highlight](#tile-highlight) | New plugin | Finished and tried on a New 3DS XL |
 | [Skills Progress Bars](#skills-progress-bars) | New plugin | Finished and tried on a New 3DS XL |
+| [Tick Metronome](#tick-metronome) | New plugin | Finished and tried on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New
@@ -29,6 +30,15 @@ You can also mark tiles yourself. Mark Tile is in the list of actions of any til
 ### Skills Progress Bars
 
 A plugin that puts a small bar under every skill in the Stats tab, which fills up and goes from red to green as you get closer to the next level. You can choose another colour and how tall the bars are, or show only the bar of the skill you hold or point at. The bars can go on past level 99, and skills are darkened once they reach 200M XP, or level 99 if you prefer. It is adapted from a RuneLite plugin by m0bile btw.
+
+### Tick Metronome
+
+A plugin that shows or sounds every game tick, which is 0.6 seconds, for actions that depend on timing. It follows the updates of the server, so it stays with the game.
+
+- **Visual Metronome:** a small box that flashes between two colours, or a number that counts up to anything from 2 to 24, with its own colour for the last one. It can be on the game, on the menus or on both. Drag it anywhere with the stylus, or hold A on it with the cursor, and turn Draggable off to keep it there. A tap on it starts the count again at 1.
+- **Auditory Metronome:** a high tick at every game tick, and a lower tock on every 2nd to 24th. It has its own volume, so it also works with the game's sounds turned off.
+
+The idea comes from two metronome plugins for RuneLite.
 
 ## Planned
 

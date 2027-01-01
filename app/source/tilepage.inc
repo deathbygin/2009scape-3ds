@@ -55,7 +55,7 @@ static void drawTilePage(u8* fb, int width) {
 	const int mark = tileMarkFind(tileEdited.x, tileEdited.y, tileEdited.plane);
 	if (mark >= 0) {
 		const TileMark* m = &tileMarks[mark];
-		drawPluginColours(fb, width, TILE_ROW_COLOUR, m->colour);
+		drawPluginColours(fb, width, TILE_ROW_COLOUR, m->colour, "");
 		drawPluginSetting(fb, width, TILE_ROW_INSIDE, "Inside", "How the tile is filled.", TILE_INSIDES[m->inside & 3], SKIN_PLAIN);
 		drawPluginSetting(fb, width, TILE_ROW_TEXT, "Text", m->text[0] ? m->text : "Up to 16 letters.", m->text[0] ? "Clear" : "Add", SKIN_PLAIN);
 		drawPluginSetting(fb, width, TILE_ROW_UNMARK, "Unmark Tile", "Takes the mark away.", "Unmark", SKIN_PLAIN);

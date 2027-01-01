@@ -797,6 +797,10 @@ static bool plugPages(void) {
 				settingTap(row);
 				testKeyboardText = NULL;
 				good = good && *number == had;
+			} else if (PLUGIN_SETTINGS[at].steps) {
+				settingTap(row);
+				good = prefs[PLUGIN_SETTINGS[at].pref] == METRO_USUAL + 1;
+				prefs[PLUGIN_SETTINGS[at].pref] = 0;
 			} else if (PLUGIN_SETTINGS[at].run && PLUGIN_SETTINGS[at].plugin == PREF_TILES) {
 				tileMarkAdd(3200, 3200, 0);
 				settingTap(row);
@@ -1624,8 +1628,263 @@ static bool plugTiles(void) {
 	return off && on && kept && own && people && target && none && marks && pieces && full && big && back;
 }
 
+// ---- Tick Metronome ----
+
+// Pixels of just this colour where the metronome is on either screen.
+static int metroPixels(bool game, u32 rgb) {
+	const gfxScreen_t screen = game ? gameScreen() : panelScreen();
+	const int width = screenWidth(screen);
+	int x, y, w, h, count = 0;
+	metroPlace(game, width, &x, &y, &w, &h);
+	const u8* fb = gfxGetFramebuffer(screen, GFX_LEFT, NULL, NULL);
+	GSPGPU_InvalidateDataCache(fb, (u32)(width * SCREEN_H * 3));
+	for (int i = x; i < x + w; i++) for (int k = y; k < y + h; k++) {
+		const u8* p = fb + (i * SCREEN_H + SCREEN_H - 1 - k) * 3;
+		if (((u32)p[2] << 16 | (u32)p[1] << 8 | p[0]) == rgb) count++;
+	}
+	return count;
+}
+
+static void metroNext(void) {
+	for (long had = metro.count, t = 0; metro.count == had && t < 200; t++) gameFrames(15);
+}
+
+// Until both pictures of each screen have this tick on them.
+static void metroSettle(void) {
+	for (int i = 0; i < 4; i++) {
+		panelDirty = true;
+		gameFrames(70);
+	}
+}
+
+// The colour the box has in the middle of this tick is seen, and the other one is not.
+static bool metroBoxSeen(bool game) {
+	bool good = true;
+	for (int i = 0; i < 4; i++) {
+		metroNext();
+		metroSettle();
+		const int now = metro.count & 1, right = metroPixels(game, OUTLINE_RGB[metroColour(now)]), wrong = metroPixels(game, OUTLINE_RGB[metroColour(!now)]);
+		if (right > 150 && wrong == 0) continue;
+		fprintf(testOut, "  box game=%d below=%d right=%d wrong=%d\n", game, gameOnBottom, right, wrong);
+		good = false;
+	}
+	return good;
+}
+
+static void metroDragBy(int x, int y, int dx, int dy, bool cursor) {
+	if (cursor) {
+		cursorTo(x, y);
+		handleInput(KEY_A, KEY_A, NO_TOUCH, NO_PAD);
+		frameTick(16.7, testScene);
+		padTo(x + dx, y + dy, KEY_A);
+	} else for (int i = 0; i <= 11; i++) {
+		touchPosition at = {(u16)(x + dx * (i < 10 ? i : 10) / 10), (u16)(y + dy * (i < 10 ? i : 10) / 10)};
+		handleInput(i ? 0 : KEY_TOUCH, KEY_TOUCH, at, NO_PAD);
+		frameTick(16.7, testScene);
+	}
+	if (!cursor) handleInput(0, KEY_TOUCH, (touchPosition){5, 200}, NO_PAD); // as the stylus lifts
+	handleInput(0, 0, NO_TOUCH, NO_PAD);
+	frameTick(16.7, testScene);
+}
+
+static bool metroIsAt(bool game, int wantX, int wantY, int off) {
+	int x, y, w, h;
+	metroPlace(game, screenWidth(game ? gameScreen() : panelScreen()), &x, &y, &w, &h);
+	bool good = abs(x - wantX) <= off && abs(y - wantY) <= off;
+	if (!good) fprintf(testOut, "  metronome at %d,%d and not %d,%d\n", x, y, wantX, wantY);
+	return good;
+}
+
+static bool plugMetronome(void) {
+	for (int i = PREF_METRO; i < PREF_COUNT; i++) prefs[i] = 0;
+	gameFrames(300);
+	bool off = !metroShows(true) && !metroShows(false);
+	pluginsShow();
+	bool on = pluginPress(PREF_METRO);
+	pluginShot(GFX_BOTTOM, "metro_list");
+	on = settingsOpen(PREF_METRO) && on;
+	pluginShot(GFX_BOTTOM, "metro_set0");
+	settingTap(4);
+	on = on && prefs[PREF_METRO_COLOUR] > 0 && prefs[PREF_METRO_COLOUR] <= OUTLINE_COLOURS;
+	settingTap(7);
+	on = on && prefs[PREF_METRO_COLOUR + METRO_NUMBER] > 0;
+	pluginShot(GFX_BOTTOM, "metro_set1");
+	// More and less, and round at both ends
+	const int less = 320 - SCROLL_W - 6 - PLUGIN_VALUE_W - 4 + 12, more = 320 - SCROLL_W - 6 - 4 - 12;
+	for (int k = 0; k < 2; k++) {
+		const int row = k ? 10 : 6, pref = k ? PREF_METRO_BEAT : PREF_METRO_COUNT;
+		scrollList(&pageScroll, row * PLUGIN_ROW_H - 80, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+		const int y = PAGE_TOP + 2 + row * PLUGIN_ROW_H + 20 - pageScroll;
+		static const int WANT[4] = {3, 2, 24, 23};
+		for (int i = 0; i < 4; i++) {
+			tap(less, y);
+			on = on && metroSteps(pref) == WANT[i];
+		}
+		for (int i = 0; i < 2; i++) tap(more, y);
+		on = on && metroSteps(pref) == 2;
+		tap(more, y);
+		on = on && metroSteps(pref) == 3;
+	}
+	scrollList(&pageScroll, 9999, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+	pluginShot(GFX_BOTTOM, "metro_set2");
+	memset(prefs, 0, sizeof(prefs));
+	prefsLoad();
+	bool kept = prefs[PREF_METRO] == 1 && metroSteps(PREF_METRO_COUNT) == 3 && metroSteps(PREF_METRO_BEAT) == 3 && prefs[PREF_METRO_COLOUR] > 0;
+	pluginsShut();
+	pluginsShut();
+	for (int i = PREF_METRO + 1; i < PREF_COUNT; i++) prefs[i] = 0;
+	openTab(TAB_BAG);
+
+	// How evenly they come
+	long least = 9999, most = 0, first = 0, last = 0;
+	for (int i = 0; i < 21; i++) {
+		metroNext();
+		long now = nowMs();
+		if (i) {
+			if (now - last < least) least = now - last;
+			if (now - last > most) most = now - last;
+		} else first = now;
+		last = now;
+	}
+	const long mean = (last - first) / 20;
+	bool even = mean > 570 && mean < 630;
+	fprintf(testOut, "  ticks mean=%ld ms least=%ld most=%ld\n", mean, least, most);
+
+	// Each screen alone and both, as a box and as a number
+	bool box = metroBoxSeen(true) && !metroShows(false);
+	pluginShot(GFX_TOP, "metro_box_game");
+	prefs[PREF_METRO_WHERE] = 1;
+	box = box && metroBoxSeen(false) && !metroShows(true);
+	pluginShot(GFX_BOTTOM, "metro_box_menus");
+	prefs[PREF_METRO_WHERE] = 2;
+	box = box && metroBoxSeen(true) && metroBoxSeen(false);
+	prefs[PREF_METRO_STYLE] = 1;
+	prefs[PREF_METRO_COUNT] = 3;
+	bool numbers = true;
+	metroNext();
+	for (int i = 0, before = metroNumber(); i < 7; i++) {
+		metroNext();
+		metroSettle();
+		const int now = metroNumber();
+		const u32 rgb = OUTLINE_RGB[metroColour(now == 3 ? METRO_LAST : METRO_NUMBER)];
+		numbers = numbers && now == before % 3 + 1 && metroPixels(true, rgb) > 8 && metroPixels(false, rgb) > 8;
+		if (!numbers) fprintf(testOut, "  number %d after %d game=%d menus=%d\n", now, before, metroPixels(true, rgb), metroPixels(false, rgb));
+		before = now;
+	}
+	pluginShot(GFX_TOP, "metro_number_game");
+	pluginShot(GFX_BOTTOM, "metro_number_menus");
+	prefs[PREF_METRO_COUNT] = 24;
+	metro.count = 22;
+	metroNext();
+	gameFrames(200);
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_metro_24.bmp");
+	numbers = numbers && metroNumber() == 24;
+	prefs[PREF_METRO_COLOUR + METRO_NUMBER] = OUTLINE_COLOURS;
+	metro.count = 9;
+	pluginShot(GFX_TOP, "metro_black_game");
+	pluginShot(GFX_BOTTOM, "metro_black_menus");
+	prefs[PREF_METRO_COLOUR + METRO_NUMBER] = 0;
+	prefs[PREF_METRO_STYLE] = prefs[PREF_METRO_COUNT] = 0;
+
+	// Dragging: the stylus below and the cursor above, with the screens either way round
+	int x, y, w, h;
+	long sent = actionsSent;
+	const int bag = bagDragging;
+	walkFlagX = walkFlagY = -1;
+	metroPlace(false, 320, &x, &y, &w, &h);
+	metroDragBy(x + 5, y + 5, 120, -60, false);
+	bool drag = metroIsAt(false, x + 120, y - 60, 0);
+	metroPlace(true, 400, &x, &y, &w, &h);
+	metroDragBy(x + 5, y + 5, 330, 90, true);
+	drag = drag && metroIsAt(true, x + 330, y + 90, 5);
+	metroPlace(true, 400, &x, &y, &w, &h);
+	cursorTo(x + 4, y + 4);
+	gameFrames(200);
+	drag = drag && strcmp(tip.entry.label, "Move metronome") == 0;
+	pluginShot(GFX_TOP, "metro_dragged");
+	metroDragBy(x + 5, y + 5, 300, 200, true); // no further than the edge
+	drag = drag && metroIsAt(true, 400 - w, SCREEN_H - h, 30);
+	const int atX = prefs[PREF_METRO_X], panelX = prefs[PREF_METRO_X + 2];
+	memset(prefs, 0, sizeof(prefs));
+	prefsLoad();
+	kept = kept && prefs[PREF_METRO_X] == atX && prefs[PREF_METRO_X + 2] == panelX;
+	swapScreens();
+	gameFrames(600);
+	metroPlace(true, 320, &x, &y, &w, &h);
+	drag = drag && x + w <= 320;
+	metroDragBy(x + 5, y + 5, -150, -80, false);
+	drag = drag && metroIsAt(true, x - 150, y - 80, 0);
+	metroPlace(false, 400, &x, &y, &w, &h);
+	metroDragBy(x + 5, y + 5, 60, 20, true);
+	cursorTo(390, 120); // off it
+	drag = drag && metroIsAt(false, x + 60, y + 20, 5) && metroBoxSeen(true) && metroBoxSeen(false);
+	pluginShot(GFX_BOTTOM, "metro_swapped_game");
+	pluginShot(GFX_TOP, "metro_swapped_menus");
+	fprintf(testOut, "  drag=%d sent=%ld flag=%d menu=%d held=%d\n", drag, actionsSent - sent, walkFlagX, menuOpen, metro.held);
+	// None of that was a press on what is behind it
+	drag = drag && actionsSent == sent && walkFlagX < 0 && bagDragging == bag && !menuOpen && !metro.held;
+
+	// A tap begins the count again, and where it is fixed the press goes through it
+	metroPlace(true, 320, &x, &y, &w, &h);
+	metro.count = 7;
+	tap(x + 9, y + 9);
+	bool taps = metro.count <= 1 && metroIsAt(true, x, y, 0) && actionsSent == sent;
+	prefs[PREF_METRO_FIXED] = 1;
+	metro.count = 7;
+	tap(x + 9, y + 9);
+	taps = taps && metro.count >= 7 && metroIsAt(true, x, y, 0) && (actionsSent > sent || walkFlagX >= 0);
+	prefs[PREF_METRO_FIXED] = 0;
+	swapScreens();
+	gameFrames(500);
+
+	// The sounds, with everything of the game's own silent
+	const int effects = effectVolume, songs = musicVolume, areas = areaVolume;
+	audioScript(CS2_SOUND_EFFECT_VOLUME, 0, 0, 0);
+	audioScript(CS2_SOUND_AREA_VOLUME, 0, 0, 0);
+	audioScript(CS2_SOUND_MUSIC_VOLUME, 0, 0, 0);
+	gameFrames(1500);
+	audioPeak = 0;
+	gameFrames(1300);
+	const long silence = audioPeak;
+	long peaks[3];
+	bool sound = audioReady && silence == 0;
+	prefs[PREF_METRO_SOUND] = 1;
+	prefs[PREF_METRO_NO_VISUAL] = 1;
+	sound = sound && !metroShows(true) && !metroShows(false);
+	static const int BEATS[3] = {2, 3, 24};
+	for (int i = 0; i < 3; i++) {
+		prefs[PREF_METRO_BEAT] = BEATS[i];
+		prefs[PREF_METRO_VOLUME] = i;
+		metro.count = -1;
+		metro.ticks = metro.tocks = 0;
+		audioPeak = 0;
+		for (int k = 1; k <= BEATS[i] + 1; k++) { // the tock is on that number and on no other before it
+			const long tocks = metro.tocks;
+			metroNext();
+			sound = sound && metro.tocks - tocks == (k == BEATS[i]);
+		}
+		sound = sound && metro.tocks == 1 && metro.ticks == BEATS[i];
+		gameFrames(200);
+		peaks[i] = audioPeak;
+	}
+	sound = sound && peaks[1] > peaks[0] && peaks[0] > peaks[2] && peaks[2] > 500 && peaks[1] < 32767;
+	fprintf(testOut, "  clicks normal=%ld loud=%ld quiet=%ld silence=%ld\n", peaks[0], peaks[1], peaks[2], silence);
+	prefs[PREF_METRO_SOUND] = 0;
+	const long heard = metro.ticks + metro.tocks;
+	gameFrames(1300);
+	sound = sound && metro.ticks + metro.tocks == heard;
+	audioScript(CS2_SOUND_EFFECT_VOLUME, effects, 0, 0);
+	audioScript(CS2_SOUND_AREA_VOLUME, areas, 0, 0);
+	audioScript(CS2_SOUND_MUSIC_VOLUME, songs, 0, 0);
+	for (int i = PREF_METRO; i < PREF_COUNT; i++) prefs[i] = 0;
+	prefsSave();
+	overHome();
+	fprintf(testOut, "plug metronome off=%d on=%d kept=%d even=%d box=%d numbers=%d drag=%d taps=%d sound=%d\n", off, on, kept, even, box, numbers, drag, taps, sound);
+	return off && on && kept && even && box && numbers && drag && taps && sound;
+}
+
 static bool pluginTest(const char* name) {
-	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}, {"bars", plugBars}, {"tiles", plugTiles}};
+	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}, {"bars", plugBars}, {"tiles", plugTiles}, {"metronome", plugMetronome}};
 	overHome();
 	if (gameOnBottom) swapScreens();
 	gameFrames(500);

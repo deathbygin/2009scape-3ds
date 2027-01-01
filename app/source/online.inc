@@ -325,6 +325,7 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	drawOverlayPicture();
 	updatePrompt();
 	updateOverlay();
+	metroUpdate();
 	updateHints();
 
 	updateNpcs(frameMs); // which says where the player is as well

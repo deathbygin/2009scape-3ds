@@ -3,6 +3,7 @@
 
 #define OVERLAY_VERTS 12000
 #define BAR_VERTS 1200        // kept for the status bar, and more than it ever takes
+#define METRO_VERTS 400       // and for the metronome
 #define OVERLAY_ROWS 4        // the most message rows shown at once
 #define OVERLAY_SHOW_MS 5000
 #define OVERHEAD_SHOW_MS 3000 // 150 of the client's 20 ms ticks
@@ -758,6 +759,7 @@ static double tipMsMax = 0, tipMsSum = 0;
 static long tipsMade = 0;
 
 static void buildPanelAction(int x, int y, int width); // in hoverpanel.inc
+static bool metroShows(bool game); // in metronome.inc
 
 static void updateTip(void) {
 	static MenuEntry kept[MENU_ROWS];
@@ -781,7 +783,13 @@ static void updateTip(void) {
 	for (int i = 0; i < menuCount; i++) if (menuEntries[i].kind >= ENTRY_TILE_MARK && menuEntries[i].kind <= ENTRY_TILE_UNMARK) tip.more--; // or every tile would say that it has more
 	tip.shown = true;
 	int hint = gameOnBottom ? 0 : hintAt((int)cursorX, (int)cursorY);
-	if (!gameOnBottom && rulesAt((int)cursorX, (int)cursorY, 400)) {
+	if (metroAt(!gameOnBottom, (int)cursorX, (int)cursorY)) {
+		MenuEntry* e = &tip.entry;
+		snprintf(e->label, sizeof(e->label), "Move metronome");
+		e->nameAt = e->levelAt = 0;
+		e->nameRgb = 0xFFFFFF;
+		tip.more = 0;
+	} else if (!gameOnBottom && rulesAt((int)cursorX, (int)cursorY, 400)) {
 		MenuEntry* e = &tip.entry;
 		snprintf(e->label, sizeof(e->label), "Chat");
 		e->nameAt = e->levelAt = 0;
@@ -858,7 +866,8 @@ static void drawTextOverlay(void) {
 	overlayMost = OVERLAY_VERTS;
 	// Room is kept for a hint, as much as it last took, so that a crowd's speech does not cut it short.
 	const int menuRoom = !menuOverGame() ? 0 : menuVerts ? menuVerts + 300 : 7000;
-	overlayMost -= menuRoom;
+	const int metroRoom = metroShows(true) ? METRO_VERTS : 0;
+	overlayMost -= menuRoom + metroRoom;
 	if (dialogIsHint()) overlayMost -= overlayHintVerts ? overlayHintVerts + 300 : OVERLAY_VERTS / 2;
 	if (tip.shown) overlayMost -= tipVerts + 600;
 	if (barRoom()) overlayMost -= BAR_VERTS;
@@ -887,7 +896,7 @@ static void drawTextOverlay(void) {
 	int cycles = (int)((now - cycleAt) / 20), pictureAt[2];
 	cycleAt += (u32)cycles * 20;
 	putOverlays(width, cycles, pictureAt);
-	overlayMost = OVERLAY_VERTS - menuRoom;
+	overlayMost = OVERLAY_VERTS - menuRoom - metroRoom;
 	putStatusBar(width);
 	putTip(width);
 	putOrbs(width);
@@ -910,6 +919,8 @@ static void drawTextOverlay(void) {
 	putSwapButton(width);
 	putRulesButton(width);
 	putPlugins(width);
+	overlayMost += metroRoom;
+	metroDraw(NULL, width);
 	overlayMost = OVERLAY_VERTS;
 	menuVerts = 0;
 	if (menuOverGame()) { // in front of everything else

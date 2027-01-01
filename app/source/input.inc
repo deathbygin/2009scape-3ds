@@ -853,6 +853,9 @@ static bool speedHeld; // in controls.inc
 static void speedFollow(u32 held, touchPosition touch);
 static bool dropPress(int x, int y, int width); // in plugingame.inc
 static void dropUpdate(void);
+static bool metroAt(bool game, int px, int py); // in metronome.inc
+static bool metroBegin(bool game, int px, int py, bool cursor);
+static bool metroFollow(u32 held, touchPosition touch);
 static void replyUpdate(void);
 static void pressReply(void);
 static bool dropLit; // in bag.inc
@@ -1250,7 +1253,9 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 		if ((mx != 0 || my != 0) && cursorMove(pad) && gameOnBottom) screenCursorEdge(mx, my); // the cursor itself does not need the panel drawn again
 		if (bagPressSlot >= 0 && bagByCursor) bagCursorHold(held);
 		if (down & KEY_A) {
-			if (gameOnBottom && bagCursorBegin()) {
+			if (metroBegin(!gameOnBottom, (int)cursorX, (int)cursorY, true)) {
+				// it is followed below
+			} else if (gameOnBottom && bagCursorBegin()) {
 				// what it is shows when the cursor moves or A is let go
 			} else if (gameOnBottom) pressPanel((int)cursorX, (int)cursorY, 400);
 			else pressGame((int)cursorX, (int)cursorY, 400);
@@ -1278,10 +1283,14 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 		}
 	}
 
-	if (speedHeld) {
+	if (metroFollow(held, touch)) {
+		// nothing else until it is let go
+	} else if (speedHeld) {
 		speedFollow(held, touch);
 	} else if (bagPressSlot >= 0 && bagByCursor) {
 		// one thing at a time
+	} else if ((down & KEY_TOUCH) && metroBegin(gameOnBottom, touch.px, touch.py, false)) {
+		// so is this one, from the next frame on
 	} else if (down & KEY_TOUCH) {
 		if (gameOnBottom) {
 			// Wait to see whether this is a tap or a long press. The choices are fixed now,

@@ -2,6 +2,7 @@
 // The originals are at https://gitlab.com/2009scape/tools/client-plugins, and what is taken from each names its makers.
 // The Status Bar, NPC Highlight and Tile Highlight are our own, and Skills Progress Bars comes from a plugin for RuneLite:
 // https://github.com/m0bilebtw/skills-tab-progress-bars
+// The Tick Metronome is our own too, after the idea of two plugins for RuneLite, which metronome.inc names.
 
 static const struct {
 	const char *name, *does;
@@ -24,6 +25,7 @@ static const struct {
 	{"NPC Highlight", "Outlines NPCs, enemies and players.", PREF_OUTLINE, NULL, NULL},
 	{"Tile Highlight", "Squares round tiles, and marks.", PREF_TILES, NULL, NULL},
 	{"Skills Progress Bars", "How close each next level is.", PREF_BARS, "Skills Progress", "m0bile btw"},
+	{"Tick Metronome", "Shows or sounds every game tick.", PREF_METRO, NULL, NULL},
 };
 #define PLUGIN_COUNT ((int)(sizeof(PLUGINS) / sizeof(PLUGINS[0])))
 #define PLUGIN_ROW_H 40
@@ -45,6 +47,7 @@ static void xpNumber(char* out, size_t room, long long n);
 #define TILE_INSIDE_CHOICES {"Empty", "Light", "Medium", "Full"}
 static const char* const TILE_INSIDES[4] = TILE_INSIDE_CHOICES;
 #define TILE_COLOURS 4 // the first of its groups in the list below, after those of NPC Highlight
+#define METRO_COLOURS (TILE_COLOURS + TILE_GROUPS) // and those of Tick Metronome after that
 
 // Each is one of a few choices kept in prefs, or a number that is typed, or something to do.
 static const struct {
@@ -56,7 +59,8 @@ static const struct {
 	const char *hint, *zero; // for the keyboard, and what 0 is called
 	void (*run)(void);
 	bool toggle; // its choices are on and off, shown as the switches in the list are
-	int colours; // a row of colours for this group of NPC Highlight, which are 1 to 3, or of Tile Highlight, from TILE_COLOURS on
+	int colours; // a row of colours for this group of NPC Highlight, which are 1 to 3, or of Tile Highlight, from TILE_COLOURS on. What it does is then a line above them
+	bool steps; // a number from METRO_LEAST to METRO_MOST in prefs, with a button for less and one for more
 } PLUGIN_SETTINGS[] = {
 	{PREF_SLAYER, "Show", "Or for a minute after a kill.", PREF_SLAYER_SHOW, {"Always", "After kills"}},
 	{PREF_XP_DROPS, "Speed", "How fast they float up.", PREF_XP_SPEED, {"Normal", "Slow", "Fast"}},
@@ -115,6 +119,18 @@ static const struct {
 	{PREF_BARS, "Height", "How tall the bars are.", PREF_BARS_HEIGHT, {"Normal", "Tall", "Thin"}},
 	{PREF_BARS, "Past Level 99", "Goes on by XP, up to 200M.", PREF_BARS_PAST_99, {"Off", "On"}},
 	{PREF_BARS, "Darken Skills", "Once they are done.", PREF_BARS_DARKEN, {"At 200M XP", "At level 99", "Never"}},
+	{PREF_METRO, "Visual Metronome", "Changes at every game tick.", PREF_METRO_NO_VISUAL, {"On", "Off"}, .toggle = true},
+	{PREF_METRO, "Style", "A flashing box, or a count.", PREF_METRO_STYLE, {"Box", "Numbers"}},
+	{PREF_METRO, "Show On", "The game, the menus or both.", PREF_METRO_WHERE, {"Game", "Menus", "Both"}},
+	{PREF_METRO, "Draggable", "Hold it and move it.", PREF_METRO_FIXED, {"On", "Off"}, .toggle = true},
+	{PREF_METRO, "Box Colour 1", "First box colour", PREF_METRO_COLOUR + METRO_ONE, .colours = METRO_COLOURS + METRO_ONE},
+	{PREF_METRO, "Box Colour 2", "Second box colour", PREF_METRO_COLOUR + METRO_OTHER, .colours = METRO_COLOURS + METRO_OTHER},
+	{PREF_METRO, "Count To", "Then the numbers start again.", PREF_METRO_COUNT, .steps = true},
+	{PREF_METRO, "Number Colour", "Number colour", PREF_METRO_COLOUR + METRO_NUMBER, .colours = METRO_COLOURS + METRO_NUMBER},
+	{PREF_METRO, "Last Number Colour", "Last number colour", PREF_METRO_COLOUR + METRO_LAST, .colours = METRO_COLOURS + METRO_LAST},
+	{PREF_METRO, "Auditory Metronome", "A click at every game tick.", PREF_METRO_SOUND, {"Off", "On"}, .toggle = true},
+	{PREF_METRO, "Tock Every", "4 is tick, tick, tick, tock.", PREF_METRO_BEAT, .steps = true},
+	{PREF_METRO, "Volume", "Apart from the game's sounds.", PREF_METRO_VOLUME, {"Normal", "Loud", "Quiet"}},
 };
 #define PLUGIN_SETTING_COUNT ((int)(sizeof(PLUGIN_SETTINGS) / sizeof(PLUGIN_SETTINGS[0])))
 #define PLUGIN_NUMBERS_FILE AUTOTEST_DIR "plugins.txt"
@@ -166,6 +182,9 @@ static const struct { int plugin; const char* lines[4]; } PLUGIN_NOTES[] = {
 		"enchanted gem or ring of slaying."}},
 	{PREF_TILES, {"Edit Tile, in the list of actions of a marked tile,",
 		"changes its colour, its inside and its text."}},
+	{PREF_METRO, {"To move it, drag it with the stylus, or hold A on it with",
+		"the cursor. Tap it to start the count again at 1.",
+		"Inspired by two metronome plugins for RuneLite."}},
 };
 #define PLUGIN_NOTE_COUNT ((int)(sizeof(PLUGIN_NOTES) / sizeof(PLUGIN_NOTES[0])))
 #define PLUGIN_NOTE_LINE_H 13
@@ -201,7 +220,13 @@ static int pluginRows(void) {
 
 static int pluginsTotal(int width) {
 	(void)width;
-	return pluginRows() * PLUGIN_ROW_H + 4 + (pluginInside >= 0 ? PLUGIN_CREDIT_H : 0);
+	int notes = 0;
+	for (int i = 0; pluginInside >= 0 && i < PLUGIN_NOTE_COUNT; i++) {
+		if (PLUGIN_NOTES[i].plugin != PLUGINS[pluginInside].pref) continue;
+		for (int k = 0; k < 4 && PLUGIN_NOTES[i].lines[k]; k++) notes += PLUGIN_NOTE_LINE_H;
+		notes += 8;
+	}
+	return pluginRows() * PLUGIN_ROW_H + 4 + notes + (pluginInside >= 0 ? PLUGIN_CREDIT_H : 0);
 }
 
 static bool pluginSure; // the thing to do was pressed once, and is done at the second press
@@ -224,11 +249,16 @@ static int pluginRunCount(int at) {
 	return PLUGIN_SETTINGS[at].plugin == PREF_TILES ? tileMarkCount : groundTaggedCount + groundHiddenCount;
 }
 
+#define PLUGIN_STEP_W 28
+
 static void pressPluginSetting(int at, int x, int width) {
 	bool sure = pluginSure;
 	pluginSure = false;
 	if (PLUGIN_SETTINGS[at].colours) prefs[PLUGIN_SETTINGS[at].pref] = pluginColourAt(x, width) + 1;
-	else if (PLUGIN_SETTINGS[at].number) pluginAskNumber(PLUGIN_SETTINGS[at].number, PLUGIN_SETTINGS[at].hint);
+	else if (PLUGIN_SETTINGS[at].steps) { // all of the row but the button for less is for more
+		const int left = width - SCROLL_W - 6 - PLUGIN_VALUE_W - 4;
+		metroStep(PLUGIN_SETTINGS[at].pref, x >= left && x < left + PLUGIN_VALUE_W / 2 ? -1 : 1);
+	} else if (PLUGIN_SETTINGS[at].number) pluginAskNumber(PLUGIN_SETTINGS[at].number, PLUGIN_SETTINGS[at].hint);
 	else if (PLUGIN_SETTINGS[at].run) {
 		if (sure) PLUGIN_SETTINGS[at].run();
 		else pluginSure = pluginRunCount(at) > 0;
@@ -266,17 +296,35 @@ static void drawPluginSetting(u8* fb, int width, int row, const char* name, cons
 }
 
 // The one that is chosen has a light edge.
-static void drawPluginColours(u8* fb, int width, int row, int shown) {
-	const int right = width - SCROLL_W - 6, y = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
+static void drawPluginColours(u8* fb, int width, int row, int shown, const char* label) {
+	const int right = width - SCROLL_W - 6, y = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll, down = label[0] ? 11 : 0;
 	skinButton(fb, width, 8, y, right - 8, PLUGIN_ROW_H - 2, SKIN_PLAIN);
 	for (int i = 0; i < OUTLINE_COLOURS; i++) {
 		int x = pluginColourLeft(i, width), w = pluginColourLeft(i + 1, width) - x - 2;
 		u32 rgb = OUTLINE_RGB[i];
 		bool chosen = shown == i;
-		if (chosen) fillRect(fb, width, x, y + 4, w, PLUGIN_ROW_H - 10, 255, 255, 255);
-		fillRect(fb, width, x + 2, y + 6, w - 4, PLUGIN_ROW_H - 14, 0, 0, 0);
-		fillRect(fb, width, x + 3, y + 7, w - 6, PLUGIN_ROW_H - 16, (u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb);
+		if (chosen) fillRect(fb, width, x, y + 4 + down, w, PLUGIN_ROW_H - 10 - down, 255, 255, 255);
+		fillRect(fb, width, x + 2, y + 6 + down, w - 4, PLUGIN_ROW_H - 14 - down, 0, 0, 0);
+		fillRect(fb, width, x + 3, y + 7 + down, w - 6, PLUGIN_ROW_H - 16 - down, (u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb);
 	}
+	if (label[0]) drawFitted(fb, width, &smallFont, label, 16, y + 3, right - 24, 200, 184, 150);
+}
+
+// Less on the left of the number and more on the right of it.
+static void drawPluginSteps(u8* fb, int width, int row, int at) {
+	const int right = width - SCROLL_W - 6, left = right - PLUGIN_VALUE_W - 4, y = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
+	char text[8];
+	skinButton(fb, width, 8, y, right - 8, PLUGIN_ROW_H - 2, SKIN_PLAIN);
+	drawFitted(fb, width, &panelFont, PLUGIN_SETTINGS[at].name, 16, y + 5, left - 20, 255, 255, 255);
+	drawFitted(fb, width, &smallFont, PLUGIN_SETTINGS[at].does, 16, y + 21, left - 20, 200, 184, 150);
+	for (int i = 0; i < 2; i++) {
+		int x = i ? left + PLUGIN_VALUE_W - PLUGIN_STEP_W : left, mx = x + PLUGIN_STEP_W / 2, my = y + PLUGIN_ROW_H / 2 - 1;
+		skinButton(fb, width, x, y + 7, PLUGIN_STEP_W, PLUGIN_ROW_H - 16, SKIN_PLAIN);
+		fillRect(fb, width, mx - 4, my - 1, 9, 2, 255, 255, 255);
+		if (i) fillRect(fb, width, mx - 1, my - 4, 2, 9, 255, 255, 255);
+	}
+	snprintf(text, sizeof(text), "%d", metroSteps(PLUGIN_SETTINGS[at].pref));
+	drawText(fb, width, left + (PLUGIN_VALUE_W - textWidth(text)) / 2, y + 14, text, 255, 255, 255);
 }
 
 static void drawPluginInside(u8* fb, int width) {
@@ -287,7 +335,11 @@ static void drawPluginInside(u8* fb, int width) {
 		if (top + PLUGIN_ROW_H <= PAGE_TOP || top >= SCREEN_H) continue;
 		if (PLUGIN_SETTINGS[at].colours) {
 			const int group = PLUGIN_SETTINGS[at].colours;
-			drawPluginColours(fb, width, row, group < TILE_COLOURS ? outlineColour(group - 1) : tileColour(group - TILE_COLOURS));
+			drawPluginColours(fb, width, row, group < TILE_COLOURS ? outlineColour(group - 1) : group < METRO_COLOURS ? tileColour(group - TILE_COLOURS) : metroColour(group - METRO_COLOURS), PLUGIN_SETTINGS[at].does);
+			continue;
+		}
+		if (PLUGIN_SETTINGS[at].steps) {
+			drawPluginSteps(fb, width, row, at);
 			continue;
 		}
 		const char *does = PLUGIN_SETTINGS[at].does, *value = text;
@@ -304,10 +356,11 @@ static void drawPluginInside(u8* fb, int width) {
 		} else {
 			value = PLUGIN_SETTINGS[at].choices[prefs[pref] & 3];
 			if (!value) value = PLUGIN_SETTINGS[at].choices[0];
+			if (pref == PREF_METRO_SOUND && !audioReady) does = audioNoFirmware ? "No sound. Run DSP1 once." : "No sound on this console.";
 			// The list is only got and kept from a start of the game on.
 			if (!groundPriceCount && ((pref == PREF_WORTH_PRICE && prefs[pref] == 1) || (pref == PREF_GROUND_PRICE && prefs[pref] == 0 && prefs[PREF_GROUND]))) does = "Restart the game for prices.";
 		}
-		drawPluginSetting(fb, width, row, PLUGIN_SETTINGS[at].name, does, value, !PLUGIN_SETTINGS[at].toggle ? SKIN_PLAIN : prefs[pref] ? SKIN_NO : SKIN_YES);
+		drawPluginSetting(fb, width, row, PLUGIN_SETTINGS[at].name, does, value, !PLUGIN_SETTINGS[at].toggle ? SKIN_PLAIN : strcmp(value, "On") ? SKIN_NO : SKIN_YES);
 	}
 	for (int i = 0; i < PLUGIN_NOTE_COUNT; i++) {
 		if (PLUGIN_NOTES[i].plugin != PLUGINS[pluginInside].pref) continue;
