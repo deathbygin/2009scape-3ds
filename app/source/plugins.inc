@@ -2,6 +2,7 @@
 // The originals are at https://gitlab.com/2009scape/tools/client-plugins, and what is taken from each names its makers.
 // The Status Bar, NPC Highlight and Tile Highlight are our own, and Skills Progress Bars comes from a plugin for RuneLite:
 // https://github.com/m0bilebtw/skills-tab-progress-bars
+// Door Kicker comes from one as well: https://github.com/Enriath/external-plugins/tree/door-kicker
 // The Tick Metronome is our own too, after the idea of two plugins for RuneLite, which metronome.inc names.
 
 static const struct {
@@ -26,6 +27,7 @@ static const struct {
 	{"Tile Highlight", "Squares round tiles, and marks.", PREF_TILES, NULL, NULL},
 	{"Skills Progress Bars", "How close each next level is.", PREF_BARS, "Skills Progress", "m0bile btw"},
 	{"Tick Metronome", "Shows or sounds every game tick.", PREF_METRO, NULL, NULL},
+	{"Door Kicker", "Kicks the doors that you open.", PREF_KICK, "Door Kicker", "Hydrox"},
 };
 #define PLUGIN_COUNT ((int)(sizeof(PLUGINS) / sizeof(PLUGINS[0])))
 #define PLUGIN_ROW_H 40
@@ -185,6 +187,10 @@ static const struct { int plugin; const char* lines[4]; } PLUGIN_NOTES[] = {
 	{PREF_METRO, {"To move it, drag it with the stylus, or hold A on it with",
 		"the cursor. Tap it to start the count again at 1.",
 		"Inspired by two metronome plugins for RuneLite."}},
+	{PREF_KICK, {"Assert your dominance against the doors. Your",
+		"character kicks a door as you open it. It is only for",
+		"show, and other players do not see it. Gates and large",
+		"doors are left alone."}},
 };
 #define PLUGIN_NOTE_COUNT ((int)(sizeof(PLUGIN_NOTES) / sizeof(PLUGIN_NOTES[0])))
 #define PLUGIN_NOTE_LINE_H 13
@@ -393,6 +399,6 @@ static void drawPlugins(u8* fb, int width) {
 	skinRule(fb, width, PAGE_TOP - 2);
 	drawFitted(fb, width, &overheadFont, pluginInside >= 0 ? PLUGINS[pluginInside].name : "Plugins", 6, 3, width - CLOSE_W - 14, 255, 152, 31);
 	drawBoxButton(fb, width, width - CLOSE_W - 2, 2, CLOSE_W, 16, pluginInside >= 0 ? "Back" : "Close", false);
-	drawFitted(fb, width, &smallFont, pluginInside >= 0 ? "Tap a setting to change it." : "Tap a plugin to open its settings.", 6, PAGE_BUTTON_Y + 1, width - 12, 200, 184, 150);
+	drawFitted(fb, width, &smallFont, pluginInside >= 0 ? pluginRows() ? "Tap a setting to change it." : "There is nothing to set for this one." : "Tap a plugin to open its settings.", 6, PAGE_BUTTON_Y + 1, width - 12, 200, 184, 150);
 	drawScrollBar(fb, width, PAGE_TOP, PAGE_BOTTOM, pageScroll, pluginsTotal(width));
 }

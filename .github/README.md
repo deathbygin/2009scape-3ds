@@ -9,6 +9,7 @@ This page lists the changes being prepared for the version after 1.5-beta. They 
 | [Tile Highlight](#tile-highlight) | New plugin | Finished and tried on a New 3DS XL |
 | [Skills Progress Bars](#skills-progress-bars) | New plugin | Finished and tried on a New 3DS XL |
 | [Tick Metronome](#tick-metronome) | New plugin | Finished and tried on a New 3DS XL |
+| [Door Kicker](#door-kicker) | New plugin | Finished and tried on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New
@@ -39,6 +40,10 @@ A plugin that shows or sounds every game tick, which is 0.6 seconds, for actions
 - **Auditory Metronome:** a high tick at every game tick, and a lower tock on every 2nd to 24th. It has its own volume, so it also works with the game's sounds turned off.
 
 The idea comes from two metronome plugins for RuneLite.
+
+### Door Kicker
+
+A plugin that makes your character kick a door as you open it. It is only for show: the door opens as it always does, and other players do not see the kick. Gates and large doors are left alone. It is adapted from a RuneLite plugin by Hydrox.
 
 ## Planned
 

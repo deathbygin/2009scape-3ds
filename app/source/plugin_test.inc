@@ -1883,8 +1883,102 @@ static bool plugMetronome(void) {
 	return off && on && kept && even && box && numbers && drag && taps && sound;
 }
 
+// ---- Door Kicker ----
+
+static bool kickIsDoor(const PickObject* p) {
+	return !p->hidden && p->def && p->def->name && strcmp(p->def->name, "Door") == 0 && p->def->ops[0] && strcmp(p->def->ops[0], "Open") == 0;
+}
+
+// The nearest door at least so many tiles away, or -1.
+static int kickFind(int least) {
+	int found = -1, best = 18;
+	for (int i = 0; i < pickCount; i++) {
+		if (!kickIsDoor(&pickList[i])) continue;
+		const int dx = abs(pickList[i].tileX - net.localX), dy = abs(pickList[i].tileY - net.localY), far = dx > dy ? dx : dy;
+		if (far < least || far >= best) continue;
+		best = far;
+		found = i;
+	}
+	return found;
+}
+
+// Opens a door from some way off as a press on it does. Returns how many kicks came of it, and how far off in 128ths they were.
+static long kickOpen(int door, bool turnsBack, int* off) {
+	const PickObject p = pickList[door];
+	const long before = kick.kicks;
+	MenuEntry e = {.kind = ENTRY_OBJECT, .object = door, .option = 0};
+	*off = -1;
+	runEntry(&e);
+	if (turnsBack) walkTo(net.localX, net.localY);
+	for (int t = 0; t < 600; t++) {
+		gameFrames(15);
+		if (kick.kicks == before || *off >= 0) continue;
+		*off = (int)hypotf((float)(p.tileX * 128 + 64 - net.self.fineX), (float)(p.tileY * 128 + 64 - net.self.fineY));
+		gameFrames(250);
+		if (net.self.seqId != KICK_SEQ || net.self.seqFrame < 1) *off = 9999; // it must be seen to move
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_door_kick.bmp");
+	}
+	return kick.kicks - before;
+}
+
+static bool plugDoor(void) {
+	static const int PLACES[][2] = {{3230, 3205}, {3235, 3198}, {3222, 3218}, {3092, 3250}, {3212, 3430}, {3080, 3350}};
+	prefs[PREF_KICK] = 0;
+	pluginsShow();
+	bool on = pluginPress(PREF_KICK);
+	pluginShot(GFX_BOTTOM, "door_list");
+	on = settingsOpen(PREF_KICK) && on && pluginRows() == 0;
+	pluginShot(GFX_BOTTOM, "door_set");
+	tap(100, PAGE_TOP + 20); // nothing is there to press
+	pluginsShut();
+	pluginsShut();
+	prefs[PREF_KICK] = 0;
+	prefsLoad();
+	on = on && prefs[PREF_KICK] == 1;
+	// Off, then with a change of mind on the way, and then for good. The door may be open after each, so each has a place of its own.
+	int step = 0, off = -1;
+	bool good[3] = {false, false, false};
+	for (size_t i = 0; i < sizeof(PLACES) / sizeof(PLACES[0]) && step < 3; i++) {
+		char text[48];
+		snprintf(text, sizeof(text), "tele %d %d 0", PLACES[i][0], PLACES[i][1]);
+		net_command(&net, text);
+		gameFrames(14000);
+		const int door = kickFind(3);
+		fprintf(testOut, "  door at %d,%d: %d\n", PLACES[i][0], PLACES[i][1], door);
+		if (door < 0) continue;
+		prefs[PREF_KICK] = step > 0;
+		const long kicks = kickOpen(door, step == 1, &off);
+		fprintf(testOut, "  step %d kicks=%ld off=%d player=%d,%d\n", step, kicks, off, net_world_x(&net), net_world_y(&net));
+		good[step] = step < 2 ? kicks == 0 : kicks == 1 && off >= 0 && off <= KICK_NEAR + 32;
+		step++;
+	}
+	// What is not for it
+	prefs[PREF_KICK] = 1;
+	MenuEntry walk = {.kind = ENTRY_WALK, .tileX = net.localX, .tileY = net.localY};
+	kick.waits = true;
+	kickChosen(&walk);
+	bool others = !kick.waits;
+	for (int i = 0; i < pickCount; i++) for (int k = 0; k < 5; k++) {
+		const LocDef* d = pickList[i].def;
+		if (!d || !d->ops[k]) continue;
+		MenuEntry e = {.kind = ENTRY_OBJECT, .object = i, .option = k};
+		kickChosen(&e);
+		const size_t length = d->name ? strlen(d->name) : 0;
+		const bool want = strcmp(d->ops[k], "Open") == 0 && length >= 4 && strcmp(d->name + length - 4, "Door") == 0;
+		if (kick.waits == want) continue;
+		fprintf(testOut, "  %s %s: %d\n", d->ops[k], d->name ? d->name : "?", kick.waits);
+		others = false;
+	}
+	kickForget();
+	prefs[PREF_KICK] = 0;
+	prefsSave();
+	overHome();
+	fprintf(testOut, "plug door on=%d none=%d turned=%d kicked=%d others=%d\n", on, good[0], good[1], good[2], others);
+	return on && good[0] && good[1] && good[2] && others;
+}
+
 static bool pluginTest(const char* name) {
-	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}, {"bars", plugBars}, {"tiles", plugTiles}, {"metronome", plugMetronome}};
+	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}, {"bars", plugBars}, {"tiles", plugTiles}, {"metronome", plugMetronome}, {"door", plugDoor}};
 	overHome();
 	if (gameOnBottom) swapScreens();
 	gameFrames(500);

@@ -109,6 +109,7 @@ The client has its own versions of some of the plugins made for 2009scape on PC.
 | Tile Highlight | Draws a square round your tile, the one you are walking to and those of NPCs, enemies and players. You can also mark tiles, with a colour and a short text |
 | Skills Progress Bars | Shows a bar under each skill for how close the next level is, and can darken the skills you have finished |
 | Tick Metronome | Shows every game tick as a flashing box or a number that counts, which you can drag anywhere on either screen. It can also sound a tick or a tock |
+| Door Kicker | Your character kicks the doors you open. Only you see it |
 
 Grand Exchange prices come from a list that 2009scape publishes. The app downloads it as it starts, at most once a day, and only while a plugin that can use it is on. After you turn one of those on for the first time, restart the game to see the prices.
 

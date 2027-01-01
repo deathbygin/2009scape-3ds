@@ -995,6 +995,7 @@ static bool textureHasHoles(int id);
 #include "outlines.inc"
 #include "tiles.inc"
 #include "metronome.inc"
+#include "doorkick.inc"
 #include "online.inc"
 #include "watch.inc"
 

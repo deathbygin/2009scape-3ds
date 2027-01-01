@@ -283,7 +283,10 @@ static void approachPlayer(int index) {
 	for (int i = 0; i < net.playerCount; i++) if (net.players[i].index == index) approach(net.players[i].x, net.players[i].y);
 }
 
+static void kickForget(void); // in doorkick.inc
+
 static void walkTo(int localX, int localY) {
+	kickForget();
 	walkFlagBeside = false;
 	net_walk(&net, (net.zoneX - 6) * 8 + localX, (net.zoneY - 6) * 8 + localY, runMode);
 	actionsSent++;
@@ -743,9 +746,12 @@ static void runEntryNow(const MenuEntry* e) {
 	}
 }
 
+static void kickChosen(const MenuEntry* e); // in doorkick.inc
+
 static void runEntry(const MenuEntry* e) {
 	long before = actionsSent;
 	bool onGame = menuOnGame, walk = e->kind == ENTRY_WALK;
+	kickChosen(e);
 	runEntryNow(e);
 	if (!onGame || actionsSent == before) return;
 	crossKind = walk ? 1 : 2;

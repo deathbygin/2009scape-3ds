@@ -329,6 +329,7 @@ static bool updateOnline(double frameMs, bool* sceneReady) {
 	updateHints();
 
 	updateNpcs(frameMs); // which says where the player is as well
+	kickUpdate();
 	int flagFar = walkFlagX < 0 ? 9 : abs(net.localX - walkFlagX) > abs(net.localY - walkFlagY) ? abs(net.localX - walkFlagX) : abs(net.localY - walkFlagY);
 	// Whoever it was on may have walked off, and then the player ends up somewhere else. Standing still for a while tells.
 	static int stillX, stillY, stillFlagX, stillFlagY;

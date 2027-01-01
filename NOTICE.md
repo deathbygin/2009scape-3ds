@@ -31,11 +31,12 @@ These changes were made between November and December 2026. The history of this 
 
 The Status Bar, NPC Highlight and Tile Highlight plugins were made for this app and are not based on another plugin. Tick Metronome was made for this app too, without code from another plugin. Its idea comes from [Metronome](https://github.com/runelite/runelite/wiki/Metronome), which is part of RuneLite, and [Visual Metronome](https://github.com/vincent0955/Visual-metronome) by vincent0955.
 
-Skills Progress Bars is based on a plugin for RuneLite instead, and was also rewritten in C and changed for small screens and touch:
+Skills Progress Bars and Door Kicker are based on plugins for RuneLite instead, and were also rewritten in C and changed for small screens and touch:
 
 | Here | Original | By | Licence |
 | --- | --- | --- | --- |
 | Skills Progress Bars | [Skills Tab Progress Bars](https://github.com/m0bilebtw/skills-tab-progress-bars) | m0bile btw, with a rewrite by Enriath | [BSD-2-Clause](licenses/skills-tab-progress-bars.txt). Copyright (c) 2020, m0bilebtw |
+| Door Kicker | [Door Kicker](https://github.com/Enriath/external-plugins/tree/door-kicker) | Hydrox | [BSD-2-Clause](licenses/door-kicker.txt). Copyright (c) 2020, Hydrox |
 
 ## Libraries in the finished app
 
