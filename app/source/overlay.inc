@@ -178,6 +178,7 @@ static u8 overlaySolid = 255;
 
 static void putGroundNames(int width); // in pluginground.inc
 static void putPlayerNames(int width); // in pluginnames.inc
+static void putTileTexts(int width); // in tilepage.inc
 
 static void putBlock(int x, int y, int length, int height, u8 r, u8 g, u8 b, int width) {
 	int bottom = y + height, right = x + length;
@@ -777,6 +778,7 @@ static void updateTip(void) {
 	else buildGameMenu((int)cursorX, (int)cursorY, 400);
 	tip.entry = menuEntries[0];
 	tip.more = menuCount - 2;
+	for (int i = 0; i < menuCount; i++) if (menuEntries[i].kind >= ENTRY_TILE_MARK && menuEntries[i].kind <= ENTRY_TILE_UNMARK) tip.more--; // or every tile would say that it has more
 	tip.shown = true;
 	int hint = gameOnBottom ? 0 : hintAt((int)cursorX, (int)cursorY);
 	if (!gameOnBottom && rulesAt((int)cursorX, (int)cursorY, 400)) {
@@ -861,7 +863,8 @@ static void drawTextOverlay(void) {
 	if (tip.shown) overlayMost -= tipVerts + 600;
 	if (barRoom()) overlayMost -= BAR_VERTS;
 	speechCount = 0;
-	putPlayerNames(width); // these two behind all else
+	putTileTexts(width);
+	putPlayerNames(width); // these three behind all else
 	putGroundNames(width);
 	for (int i = 0; i < net.npcCount; i++) {
 		const NpcDef* d = npcHere(net.npcs[i].type) ? npcShown(net.npcs[i].type) : NULL;

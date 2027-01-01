@@ -111,3 +111,35 @@ static void putPlayerNames(int width) {
 	}
 	nameVerts = overlayVerts - begin;
 }
+
+// ---- Tile Highlight: what marked tiles say ----
+// Behind all else that is put over the game, in the room that the rest left last time.
+static void putTileTexts(int width) {
+	static NetNpc spot; // only for where it is
+	struct { int left, top, right; } taken[TILE_TEXTS_SHOWN];
+	const int begin = overlayVerts;
+	int room = overlayMost - groundOthers - groundVerts - nameVerts - 600;
+	tileTextsShown = tileTextVerts = 0;
+	if (!prefs[PREF_TILES] || !mapVisible()) return;
+	if (room > TILE_TEXT_ROOM) room = TILE_TEXT_ROOM;
+	for (int i = 0; i < tileNearCount && tileTextsShown < TILE_TEXTS_SHOWN; i++) {
+		const TileMark* m = &tileMarks[tileNear[i].mark];
+		int x, y;
+		if (!m->text[0]) continue;
+		spot.viewX = tileNear[i].x + 0.5f;
+		spot.viewY = tileNear[i].y + 0.5f;
+		if (!projectAbove(&spot, 0, width, &x, &y) || x < 0 || x >= width) continue;
+		if (overlayVerts - begin + smallTextVerts(m->text) > room) break;
+		const int w = font_width(&smallFont, m->text), left = x - w / 2, top = y - smallFont.lineHeight / 2;
+		if (top < barRoom() || cornerTaken(left + w, top, width)) continue;
+		bool over = false; // that of a nearer tile
+		for (int k = 0; k < tileTextsShown && !over; k++) over = left < taken[k].right + 3 && left + w + 3 > taken[k].left && abs(top - taken[k].top) < smallFont.lineHeight;
+		if (over) continue;
+		taken[tileTextsShown].left = left;
+		taken[tileTextsShown].right = left + w;
+		taken[tileTextsShown].top = top;
+		putText(&smallFont, m->text, left, top, 255, 255, 255, width);
+		tileTextsShown++;
+	}
+	tileTextVerts = overlayVerts - begin;
+}

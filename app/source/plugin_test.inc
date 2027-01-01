@@ -592,7 +592,7 @@ static bool plugGround(void) {
 	pluginsShow();
 	int row = 0;
 	while (PLUGINS[row].pref != PREF_GROUND) row++;
-	scrollList(&pageScroll, 9999, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+	scrollList(&pageScroll, row * PLUGIN_ROW_H - 80, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
 	pluginShot(GFX_BOTTOM, "ground_row");
 	tap(100, PAGE_TOP + 2 + row * PLUGIN_ROW_H + 20 - pageScroll); // beside the button
 	bool inside = pluginInside == row && prefs[PREF_GROUND] == 1;
@@ -797,6 +797,12 @@ static bool plugPages(void) {
 				settingTap(row);
 				testKeyboardText = NULL;
 				good = good && *number == had;
+			} else if (PLUGIN_SETTINGS[at].run && PLUGIN_SETTINGS[at].plugin == PREF_TILES) {
+				tileMarkAdd(3200, 3200, 0);
+				settingTap(row);
+				good = pluginSure && tileMarkCount > 0;
+				settingTap(row);
+				good = good && !tileMarkCount;
 			} else if (PLUGIN_SETTINGS[at].run) {
 				groundTaggedCount = groundHiddenCount = 1;
 				settingTap(row);
@@ -1411,8 +1417,215 @@ static bool plugBars(void) {
 	return good && parts && held;
 }
 
+// ---- Tile Highlight ----
+
+// Pixels of the game in just this colour.
+static long tilePixels(u32 rgb) {
+	static u8* at = NULL;
+	long count = 0;
+	if (!at) at = malloc(FB_BYTES);
+	if (!at) return 0;
+	renderFrames(3);
+	captureTop(at);
+	for (int i = 0; i < gameBytes(); i += 3) if (((u32)at[i + 2] << 16 | (u32)at[i + 1] << 8 | at[i]) == rgb) count++;
+	return count;
+}
+
+// Opens the list of actions on a tile of the scene and takes the one with this name.
+static bool tilePick(int x, int y, const char* name) {
+	static NetNpc spot;
+	int sx, sy;
+	spot.viewX = x + 0.5f;
+	spot.viewY = y + 0.5f;
+	if (!projectAbove(&spot, 0, 400, &sx, &sy)) return false;
+	cursorTo(sx, sy);
+	padKey(KEY_Y);
+	if (!menuOpen) return false;
+	for (int i = 0; i < menuCount; i++) if (strcmp(menuEntries[i].label, name) == 0) {
+		chooseEntry(i);
+		gameFrames(300);
+		return true;
+	}
+	padKey(KEY_B);
+	return false;
+}
+
+// Each way a copied zone can be turned: a mark has to come out where it was made.
+static bool tilePieces(void) {
+	static int32_t had[4][13][13];
+	memcpy(had, net.pieces, sizeof(had));
+	const int in = net.inPieces, plane = net.plane & 3;
+	bool good = true;
+	net.inPieces = 1;
+	for (int turn = 0; turn < 4; turn++) {
+		for (int x = 0; x < 13; x++) for (int y = 0; y < 13; y++) net.pieces[plane][x][y] = -1;
+		const int zx = net.localX >> 3, zy = net.localY >> 3;
+		net.pieces[plane][zx][zy] = 1 << 24 | 400 << 14 | 401 << 3 | turn << 1;
+		for (int i = 0; i < 64; i++) {
+			int wx, wy, wp, x = zx * 8 + i % 8, y = zy * 8 + i / 8;
+			tileMarkCount = 0;
+			tileVersion++;
+			bool there = tileOfWorld(x, y, &wx, &wy, &wp) && wx >> 3 == 400 && wy >> 3 == 401 && wp == 1 && tileMarkAdd(wx, wy, wp);
+			tileNearUpdate();
+			good = good && there && tileNearCount == 1 && tileNear[0].x == x && tileNear[0].y == y;
+		}
+		int wx, wy, wp;
+		good = good && !tileOfWorld((zx ? zx - 1 : zx + 1) * 8, zy * 8, &wx, &wy, &wp);
+	}
+	memcpy(net.pieces, had, sizeof(had));
+	net.inPieces = in;
+	tileMarkCount = 0;
+	tileVersion++;
+	return good;
+}
+
+static bool plugTiles(void) {
+	for (int i = PREF_TILES; i <= PREF_TILE_NO_MENU; i++) prefs[i] = 0;
+	tileMarksClear();
+	gameFrames(300);
+	bool off = tileQuads == 0;
+	pluginsShow();
+	bool on = pluginPress(PREF_TILES);
+	pluginShot(GFX_BOTTOM, "tile_list");
+	on = settingsOpen(PREF_TILES) && on;
+	pluginShot(GFX_BOTTOM, "tile_set");
+	settingTap(2);
+	on = on && prefs[PREF_TILE_INSIDE] == 1;
+	settingTap(4);
+	on = on && prefs[PREF_TILE_COLOUR + TILE_TARGET] > 0;
+	memset(prefs, 0, sizeof(prefs)); // all of it is still so after a new start
+	prefsLoad();
+	bool kept = prefs[PREF_TILES] == 1 && prefs[PREF_TILE_INSIDE] == 1 && prefs[PREF_TILE_COLOUR + TILE_TARGET] > 0;
+	scrollList(&pageScroll, 9999, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+	pluginShot(GFX_BOTTOM, "tile_end");
+	pluginsShut();
+	pluginsShut();
+	for (int i = PREF_TILES + 1; i <= PREF_TILE_NO_MENU; i++) prefs[i] = 0;
+	prefsSave();
+	openTab(TAB_BAG);
+
+	// Among the people of Lumbridge
+	const float askedYaw = yaw, askedPitch = pitch, askedZoom = zoom;
+	overCommand("tele 3222 3219 0", 8000);
+	pitch = 300 * CAMERA_TURN;
+	zoom = 13;
+	yaw = 0.3f;
+	pluginShot(GFX_TOP, "tile_play");
+	bool own = tileShown[TILE_OWN] == 1 && tilePixels(OUTLINE_RGB[tileColour(TILE_OWN)]) > 20;
+	int most[TILE_GROUPS] = {0};
+	for (int i = 0; i < 40; i++) {
+		gameFrames(200);
+		for (int g = 0; g < TILE_GROUPS; g++) if (tileShown[g] > most[g]) most[g] = tileShown[g];
+	}
+	bool people = most[TILE_NPC] > 0 && most[TILE_ENEMY] > 0;
+	walkTo(net.localX, net.localY - 8);
+	gameFrames(900);
+	bool target = tileShown[TILE_TARGET] == 1 && tilePixels(OUTLINE_RGB[tileColour(TILE_TARGET)]) > 20;
+	capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_tile_walk.bmp");
+	gameFrames(7000);
+	target = target && tileShown[TILE_TARGET] == 0;
+	for (int g = 0; g < 5; g++) prefs[PREF_TILE_NO_OWN + g] = 1;
+	gameFrames(200);
+	bool none = tileQuads == 0;
+	fprintf(testOut, "  tiles npcs=%d enemies=%d players=%d\n", most[TILE_NPC], most[TILE_ENEMY], most[TILE_PLAYER]);
+
+	// Marking one, from the list
+	const int x = net.localX + 2, y = net.localY + 1;
+	bool marks = tilePick(x, y, "Mark Tile") && tileMarkCount == 1 && tileMarks[0].x == net_world_x(&net) + 2 && tileMarks[0].y == net_world_y(&net) + 1 && tileShown[TILE_MARK] == 1;
+	marks = marks && !tilePick(x, y, "Mark Tile") && tilePick(x, y, "Edit Tile") && pageKind == PAGE_TILE;
+	zoom = 7;
+	cursorTo(2, 60);
+	pluginShot(GFX_BOTTOM, "tile_edit0");
+	tap((pluginColourLeft(3, 320) + pluginColourLeft(4, 320)) / 2, PAGE_TOP + 22);
+	marks = marks && tileMarks[0].colour == 3;
+	testKeyboardText = "Safe spot";
+	tap(100, PAGE_TOP + 2 + PLUGIN_ROW_H * 2 + 20);
+	testKeyboardText = NULL;
+	gameFrames(300);
+	marks = marks && strcmp(tileMarks[0].text, "Safe spot") == 0 && tileTextsShown == 1;
+	static const char* const NAMES[3] = {"tile_light", "tile_medium", "tile_full"};
+	for (int i = 0; i < 3; i++) {
+		tap(250, PAGE_TOP + 2 + PLUGIN_ROW_H + 20);
+		marks = marks && tileMarks[0].inside == i + 1;
+		pluginShot(GFX_TOP, NAMES[i]);
+	}
+	marks = marks && tilePixels(OUTLINE_RGB[3]) > 300;
+	pluginShot(GFX_BOTTOM, "tile_edit1");
+	zoom = 13;
+	tileMarksLoad();
+	kept = kept && tileMarkCount == 1 && tileMarks[0].colour == 3 && tileMarks[0].inside == 3 && strcmp(tileMarks[0].text, "Safe spot") == 0;
+	tap(250, PAGE_TOP + 2 + PLUGIN_ROW_H * 2 + 20);
+	marks = marks && !tileMarks[0].text[0] && pageKind == PAGE_TILE;
+	pluginsShut();
+	marks = marks && pageKind == PAGE_NONE && tilePick(x, y, "Edit Tile") && pageKind == PAGE_TILE;
+	tap(250, PAGE_TOP + 2 + PLUGIN_ROW_H * 3 + 20);
+	gameFrames(300);
+	marks = marks && !tileMarkCount && pageKind == PAGE_NONE && tilePick(x, y, "Mark Tile") && tilePick(x, y, "Unmark Tile") && !tileMarkCount;
+	prefs[PREF_TILE_NO_MENU] = 1;
+	marks = marks && !tilePick(x, y, "Mark Tile");
+	prefs[PREF_TILE_NO_MENU] = 0;
+	bool pieces = tilePieces();
+
+	// As many as there can be, all of them near and filled, on every kind of ground round the castle
+	const int fromX = net_world_x(&net) - 16, fromY = net_world_y(&net) - 16;
+	prefs[PREF_TILE_COLOUR + TILE_MARK] = 0;
+	prefs[PREF_TILE_INSIDE + TILE_MARK] = 1;
+	for (int g = 0; g < 5; g++) prefs[PREF_TILE_NO_OWN + g] = 0;
+	for (int i = 0; i < TILE_MARKS; i++) {
+		TileMark* m = tileMarkAdd(fromX + i % 32, fromY + i / 32, net.plane);
+		if (m) snprintf(m->text, sizeof(m->text), "Number %d", i), m->colour = (u8)(i % OUTLINE_COLOURS);
+	}
+	u64 tick = svcGetSystemTick();
+	tileMarksSave();
+	double saveMs = (svcGetSystemTick() - tick) / (double)CPU_TICKS_PER_MSEC;
+	tick = svcGetSystemTick();
+	tileMarksLoad();
+	double loadMs = (svcGetSystemTick() - tick) / (double)CPU_TICKS_PER_MSEC;
+	tick = svcGetSystemTick();
+	tileNearUpdate();
+	double nearMs = (svcGetSystemTick() - tick) / (double)CPU_TICKS_PER_MSEC;
+	bool full = tileMarkCount == TILE_MARKS && !tileMarkAdd(1, 1, 0);
+	pluginShot(GFX_TOP, "tile_many");
+	full = full && tileNearCount == TILE_MARKS_SHOWN && tileShown[TILE_MARK] > 50 && tileShown[TILE_OWN] == 1 && tileQuads <= TILE_QUADS && tileTextsShown > 1 && tileTextsShown <= TILE_TEXTS_SHOWN && cmdFramesCut == 0;
+	fprintf(testOut, "  tiles many shown=%d quads=%d texts=%d text_verts=%d save=%.1f ms load=%.1f ms near=%.2f ms bytes=%d linear_kb=%d\n", tileShown[TILE_MARK], tileQuads, tileTextsShown, tileTextVerts, saveMs, loadMs, nearMs, (int)(sizeof(TileMark) * TILE_MARKS), (TILE_QUADS * (4 * VERT_SIZE + 12)) / 1024);
+	swapScreens();
+	pluginShot(GFX_BOTTOM, "tile_bottom");
+	swapScreens();
+	tileMarksClear();
+
+	// Something big, which only this side knows of, on a slope and with its inside filled
+	prefs[PREF_TILE_INSIDE + TILE_ENEMY] = 1;
+	gameFrames(500);
+	NetNpc* foe = lineFind(OUTLINE_ENEMY);
+	for (int t = 0; t < 40 && !foe; t++) gameFrames(500), foe = lineFind(OUTLINE_ENEMY);
+	bool big = false;
+	if (foe && net.npcCount < NET_MAX_NPCS) {
+		NetNpc* n = &net.npcs[net.npcCount++];
+		*n = *foe;
+		n->type = 50; // the King Black Dragon
+		n->x = net.localX + 1;
+		n->y = net.localY + 1;
+		const int size = npcShown(50)->size;
+		n->viewX = n->x + size * 0.5f;
+		n->viewY = n->y + size * 0.5f;
+		renderFrames(3);
+		for (int i = 0; i < tileSquareCount; i++) if (tileSquares[i].group == TILE_ENEMY && tileSquares[i].size == size && size > 2) big = true;
+		capture(GFX_TOP, AUTOTEST_DIR "autotest_plug_tile_big.bmp");
+		net.npcCount--;
+	}
+	yaw = askedYaw;
+	pitch = askedPitch;
+	zoom = askedZoom;
+	for (int i = PREF_TILES; i <= PREF_TILE_NO_MENU; i++) prefs[i] = 0;
+	prefsSave();
+	overHome();
+	bool back = tileQuads == 0 && tileTextsShown == 0;
+	fprintf(testOut, "plug tiles off=%d on=%d kept=%d own=%d people=%d target=%d none=%d marks=%d pieces=%d full=%d big=%d back=%d\n", off, on, kept, own, people, target, none, marks, pieces, full, big, back);
+	return off && on && kept && own && people && target && none && marks && pieces && full && big && back;
+}
+
 static bool pluginTest(const char* name) {
-	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}, {"bars", plugBars}};
+	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}, {"bars", plugBars}, {"tiles", plugTiles}};
 	overHome();
 	if (gameOnBottom) swapScreens();
 	gameFrames(500);

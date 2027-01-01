@@ -409,5 +409,5 @@ static void putPlugins(int width) {
 		xpDropCount = globeCount = 0;
 	}
 	putGlobes(width);
-	groundOthers = overlayVerts - groundVerts - nameVerts;
+	groundOthers = overlayVerts - groundVerts - nameVerts - tileTextVerts;
 }

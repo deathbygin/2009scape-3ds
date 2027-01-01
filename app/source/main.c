@@ -993,6 +993,7 @@ static bool textureHasHoles(int id);
 #include "textures.inc"
 #include "shadows.inc"
 #include "outlines.inc"
+#include "tiles.inc"
 #include "online.inc"
 #include "watch.inc"
 
@@ -1084,6 +1085,7 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "feedback.inc"
 #include "market.inc"
 #include "settings.inc"
+#include "tilepage.inc"
 #include "pages.inc"
 #include "screens.inc"
 #include "hoverpanel.inc"
@@ -1179,6 +1181,7 @@ int main(int argc, char** argv) {
 	dynamicPool = linearAlloc(DYNAMIC_POOL_SIZE + GUARD_SIZE);
 	npcPool = linearAlloc(NPC_POOL_SIZE + GUARD_SIZE);
 	outlinesInit();
+	tilesInit();
 	movingPool = linearAlloc(MOVING_POOL_SIZE + GUARD_SIZE);
 	for (meshPoolSize = MESH_POOL_SIZE; meshPoolSize >= MESH_POOL_LEAST; meshPoolSize -= 64 * 1024) {
 		if (linearSpaceFree() < meshPoolSize + GUARD_SIZE + LINEAR_SPARE) continue;

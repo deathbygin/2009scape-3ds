@@ -1,6 +1,6 @@
 // Plugins of the 2009scape client, made again for this one, and the page that turns each on and off. All are off at first.
 // The originals are at https://gitlab.com/2009scape/tools/client-plugins, and what is taken from each names its makers.
-// The Status Bar and NPC Highlight are our own, and Skills Progress Bars comes from a plugin for RuneLite:
+// The Status Bar, NPC Highlight and Tile Highlight are our own, and Skills Progress Bars comes from a plugin for RuneLite:
 // https://github.com/m0bilebtw/skills-tab-progress-bars
 
 static const struct {
@@ -22,6 +22,7 @@ static const struct {
 	{"Player Names", "Names over the players near you.", PREF_NAMES, "Craftify", "bushtail"},
 	{"Status Bar", "Wi-Fi, the time and your battery.", PREF_STATUS, NULL, NULL},
 	{"NPC Highlight", "Outlines NPCs, enemies and players.", PREF_OUTLINE, NULL, NULL},
+	{"Tile Highlight", "Squares round tiles, and marks.", PREF_TILES, NULL, NULL},
 	{"Skills Progress Bars", "How close each next level is.", PREF_BARS, "Skills Progress", "m0bile btw"},
 };
 #define PLUGIN_COUNT ((int)(sizeof(PLUGINS) / sizeof(PLUGINS[0])))
@@ -41,6 +42,10 @@ static void groundMarksSave(void);
 static void groundMarksClear(void);
 static void xpNumber(char* out, size_t room, long long n);
 
+#define TILE_INSIDE_CHOICES {"Empty", "Light", "Medium", "Full"}
+static const char* const TILE_INSIDES[4] = TILE_INSIDE_CHOICES;
+#define TILE_COLOURS 4 // the first of its groups in the list below, after those of NPC Highlight
+
 // Each is one of a few choices kept in prefs, or a number that is typed, or something to do.
 static const struct {
 	int plugin; // by its switch
@@ -51,7 +56,7 @@ static const struct {
 	const char *hint, *zero; // for the keyboard, and what 0 is called
 	void (*run)(void);
 	bool toggle; // its choices are on and off, shown as the switches in the list are
-	int colours; // a row of colours for this group of NPC Highlight, which are 1 to 3
+	int colours; // a row of colours for this group of NPC Highlight, which are 1 to 3, or of Tile Highlight, from TILE_COLOURS on
 } PLUGIN_SETTINGS[] = {
 	{PREF_SLAYER, "Show", "Or for a minute after a kill.", PREF_SLAYER_SHOW, {"Always", "After kills"}},
 	{PREF_XP_DROPS, "Speed", "How fast they float up.", PREF_XP_SPEED, {"Normal", "Slow", "Fast"}},
@@ -85,6 +90,26 @@ static const struct {
 	{PREF_OUTLINE, "Players", "Everyone except you.", PREF_OUTLINE_NO_PLAYERS, {"On", "Off"}, .toggle = true},
 	{PREF_OUTLINE, "Player Colour", "", PREF_OUTLINE_COLOUR + 2, .colours = 1 + OUTLINE_PLAYER},
 	{PREF_OUTLINE, "Thickness", "How wide the lines are.", PREF_OUTLINE_WIDTH, {"Normal", "Thick", "Thin"}},
+	{PREF_TILES, "Your Tile", "The one you stand on.", PREF_TILE_NO_OWN + TILE_OWN, {"On", "Off"}, .toggle = true},
+	{PREF_TILES, "Your Tile Colour", "", PREF_TILE_COLOUR + TILE_OWN, .colours = TILE_COLOURS + TILE_OWN},
+	{PREF_TILES, "Inside", "Of your own tile.", PREF_TILE_INSIDE + TILE_OWN, TILE_INSIDE_CHOICES},
+	{PREF_TILES, "Destination", "Where you are walking to.", PREF_TILE_NO_OWN + TILE_TARGET, {"On", "Off"}, .toggle = true},
+	{PREF_TILES, "Destination Colour", "", PREF_TILE_COLOUR + TILE_TARGET, .colours = TILE_COLOURS + TILE_TARGET},
+	{PREF_TILES, "Inside", "Of your destination.", PREF_TILE_INSIDE + TILE_TARGET, TILE_INSIDE_CHOICES},
+	{PREF_TILES, "NPCs", "Those you can't attack.", PREF_TILE_NO_OWN + TILE_NPC, {"On", "Off"}, .toggle = true},
+	{PREF_TILES, "NPCs Colour", "", PREF_TILE_COLOUR + TILE_NPC, .colours = TILE_COLOURS + TILE_NPC},
+	{PREF_TILES, "Inside", "Of the tiles of NPCs.", PREF_TILE_INSIDE + TILE_NPC, TILE_INSIDE_CHOICES},
+	{PREF_TILES, "Enemies", "NPCs you can attack.", PREF_TILE_NO_OWN + TILE_ENEMY, {"On", "Off"}, .toggle = true},
+	{PREF_TILES, "Enemies Colour", "", PREF_TILE_COLOUR + TILE_ENEMY, .colours = TILE_COLOURS + TILE_ENEMY},
+	{PREF_TILES, "Inside", "Of the tiles of enemies.", PREF_TILE_INSIDE + TILE_ENEMY, TILE_INSIDE_CHOICES},
+	{PREF_TILES, "Players", "Everyone except you.", PREF_TILE_NO_OWN + TILE_PLAYER, {"On", "Off"}, .toggle = true},
+	{PREF_TILES, "Players Colour", "", PREF_TILE_COLOUR + TILE_PLAYER, .colours = TILE_COLOURS + TILE_PLAYER},
+	{PREF_TILES, "Inside", "Of the tiles of players.", PREF_TILE_INSIDE + TILE_PLAYER, TILE_INSIDE_CHOICES},
+	{PREF_TILES, "Thickness", "How wide the lines are.", PREF_TILE_WIDTH, {"Normal", "Thick", "Thin"}},
+	{PREF_TILES, "Mark Tile", "Adds it to the list of actions.", PREF_TILE_NO_MENU, {"On", "Off"}, .toggle = true},
+	{PREF_TILES, "Mark Colour", "", PREF_TILE_COLOUR + TILE_MARK, .colours = TILE_COLOURS + TILE_MARK},
+	{PREF_TILES, "Inside", "Of tiles you mark from now on.", PREF_TILE_INSIDE + TILE_MARK, TILE_INSIDE_CHOICES},
+	{PREF_TILES, "Marked Tiles", "", .run = tileMarksClear},
 	{PREF_BARS, "Show", "Or only the skill you point at.", PREF_BARS_HELD, {"Always", "Pointed at"}},
 	{PREF_BARS, "Colour", "Of the part that is filled.", PREF_BARS_COLOUR, {"Red to green", "Green", "Blue", "Yellow"}},
 	{PREF_BARS, "Height", "How tall the bars are.", PREF_BARS_HEIGHT, {"Normal", "Tall", "Thin"}},
@@ -139,6 +164,8 @@ static const struct { int plugin; const char* lines[4]; } PLUGIN_NOTES[] = {
 		"The tracker shows again after your next Slayer kill, a",
 		"new task, or when you check your progress with an",
 		"enchanted gem or ring of slaying."}},
+	{PREF_TILES, {"Edit Tile, in the list of actions of a marked tile,",
+		"changes its colour, its inside and its text."}},
 };
 #define PLUGIN_NOTE_COUNT ((int)(sizeof(PLUGIN_NOTES) / sizeof(PLUGIN_NOTES[0])))
 #define PLUGIN_NOTE_LINE_H 13
@@ -185,17 +212,26 @@ static int pluginColourLeft(int i, int width) {
 	return PLUGIN_COLOURS_LEFT + i * (width - SCROLL_W - 11 - PLUGIN_COLOURS_LEFT) / OUTLINE_COLOURS;
 }
 
+// The one at a point of the row.
+static int pluginColourAt(int x, int width) {
+	int i = 0;
+	while (i < OUTLINE_COLOURS - 1 && x >= pluginColourLeft(i + 1, width)) i++;
+	return i;
+}
+
+// How many there are of what a setting would clear.
+static int pluginRunCount(int at) {
+	return PLUGIN_SETTINGS[at].plugin == PREF_TILES ? tileMarkCount : groundTaggedCount + groundHiddenCount;
+}
+
 static void pressPluginSetting(int at, int x, int width) {
 	bool sure = pluginSure;
 	pluginSure = false;
-	if (PLUGIN_SETTINGS[at].colours) {
-		int i = 0;
-		while (i < OUTLINE_COLOURS - 1 && x >= pluginColourLeft(i + 1, width)) i++;
-		prefs[PLUGIN_SETTINGS[at].pref] = i + 1;
-	} else if (PLUGIN_SETTINGS[at].number) pluginAskNumber(PLUGIN_SETTINGS[at].number, PLUGIN_SETTINGS[at].hint);
+	if (PLUGIN_SETTINGS[at].colours) prefs[PLUGIN_SETTINGS[at].pref] = pluginColourAt(x, width) + 1;
+	else if (PLUGIN_SETTINGS[at].number) pluginAskNumber(PLUGIN_SETTINGS[at].number, PLUGIN_SETTINGS[at].hint);
 	else if (PLUGIN_SETTINGS[at].run) {
 		if (sure) PLUGIN_SETTINGS[at].run();
-		else pluginSure = groundTaggedCount + groundHiddenCount > 0;
+		else pluginSure = pluginRunCount(at) > 0;
 	} else {
 		int next = prefs[PLUGIN_SETTINGS[at].pref] + 1;
 		prefs[PLUGIN_SETTINGS[at].pref] = next < 4 && PLUGIN_SETTINGS[at].choices[next] ? next : 0;
@@ -230,13 +266,13 @@ static void drawPluginSetting(u8* fb, int width, int row, const char* name, cons
 }
 
 // The one that is chosen has a light edge.
-static void drawPluginColours(u8* fb, int width, int row, int group) {
+static void drawPluginColours(u8* fb, int width, int row, int shown) {
 	const int right = width - SCROLL_W - 6, y = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
 	skinButton(fb, width, 8, y, right - 8, PLUGIN_ROW_H - 2, SKIN_PLAIN);
 	for (int i = 0; i < OUTLINE_COLOURS; i++) {
 		int x = pluginColourLeft(i, width), w = pluginColourLeft(i + 1, width) - x - 2;
 		u32 rgb = OUTLINE_RGB[i];
-		bool chosen = outlineColour(group) == i;
+		bool chosen = shown == i;
 		if (chosen) fillRect(fb, width, x, y + 4, w, PLUGIN_ROW_H - 10, 255, 255, 255);
 		fillRect(fb, width, x + 2, y + 6, w - 4, PLUGIN_ROW_H - 14, 0, 0, 0);
 		fillRect(fb, width, x + 3, y + 7, w - 6, PLUGIN_ROW_H - 16, (u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb);
@@ -245,12 +281,13 @@ static void drawPluginColours(u8* fb, int width, int row, int group) {
 
 static void drawPluginInside(u8* fb, int width) {
 	int rows = pluginRows(), y = PAGE_TOP + 2 + rows * PLUGIN_ROW_H;
-	char text[64];
+	char text[64], marked[32];
 	for (int row = 0; row < rows; row++) {
 		int at = pluginSettingAt(row), top = PAGE_TOP + 2 + row * PLUGIN_ROW_H - pageScroll;
 		if (top + PLUGIN_ROW_H <= PAGE_TOP || top >= SCREEN_H) continue;
 		if (PLUGIN_SETTINGS[at].colours) {
-			drawPluginColours(fb, width, row, PLUGIN_SETTINGS[at].colours - 1);
+			const int group = PLUGIN_SETTINGS[at].colours;
+			drawPluginColours(fb, width, row, group < TILE_COLOURS ? outlineColour(group - 1) : tileColour(group - TILE_COLOURS));
 			continue;
 		}
 		const char *does = PLUGIN_SETTINGS[at].does, *value = text;
@@ -258,8 +295,12 @@ static void drawPluginInside(u8* fb, int width) {
 		if (number && *number) xpNumber(text, sizeof(text), *number);
 		else if (number) value = PLUGIN_SETTINGS[at].zero;
 		else if (PLUGIN_SETTINGS[at].run) {
-			if (groundTaggedCount + groundHiddenCount) snprintf(text, sizeof(text), "%s", pluginSure ? "Sure?" : "Clear");
+			if (pluginRunCount(at)) snprintf(text, sizeof(text), "%s", pluginSure ? "Sure?" : "Clear");
 			else value = "None";
+			if (PLUGIN_SETTINGS[at].plugin == PREF_TILES) {
+				snprintf(marked, sizeof(marked), "%d of %d marked.", tileMarkCount, TILE_MARKS);
+				does = marked;
+			}
 		} else {
 			value = PLUGIN_SETTINGS[at].choices[prefs[pref] & 3];
 			if (!value) value = PLUGIN_SETTINGS[at].choices[0];

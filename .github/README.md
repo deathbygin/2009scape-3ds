@@ -6,6 +6,7 @@ This page lists the changes being prepared for the version after 1.5-beta. They 
 | --- | --- | --- |
 | [3D banner](#3d-banner) | New look | Finished and tried on a New 3DS XL |
 | [NPC Highlight](#npc-highlight) | New plugin | Finished and tried on a New 3DS XL |
+| [Tile Highlight](#tile-highlight) | New plugin | Finished and tried on a New 3DS XL |
 | [Skills Progress Bars](#skills-progress-bars) | New plugin | Finished and tried on a New 3DS XL |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
@@ -18,6 +19,12 @@ The picture on the HOME Menu is now a moving 3D scene. The logo turns slowly wit
 ### NPC Highlight
 
 A plugin that draws an outline around characters, so they are easier to find on a small screen. NPCs, enemies (NPCs you can attack) and other players each have their own switch and a choice of ten colours. The outline follows the character's shape as it moves, goes behind walls and trees with it, and can be thin, normal or thick. Like the other plugins it is off until you turn it on from the Plugins page.
+
+### Tile Highlight
+
+A plugin that draws squares on the ground: round the tile you stand on, the one you are walking to, and the tiles of NPCs, enemies and other players. Each has its own switch and a choice of ten colours, and the inside can be empty, lightly shaded or filled. Large monsters get one square round everything they stand on.
+
+You can also mark tiles yourself. Mark Tile is in the list of actions of any tile, and Edit Tile then changes its colour and its inside, or puts up to 16 letters on it. The app remembers up to 1,000 marked tiles and shows the nearest 200. Marks are saved on the SD card, and also work in places that are made anew for each player, such as houses.
 
 ### Skills Progress Bars
 

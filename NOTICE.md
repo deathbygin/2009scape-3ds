@@ -29,7 +29,7 @@ These changes were made between November and December 2026. The history of this 
 | Ground Items | GroundItems | downthecrop, with thanks to Chisato for the original skeleton |
 | Player Names | Craftify | bushtail |
 
-The Status Bar and NPC Highlight plugins were made for this app and are not based on another plugin.
+The Status Bar, NPC Highlight and Tile Highlight plugins were made for this app and are not based on another plugin.
 
 Skills Progress Bars is based on a plugin for RuneLite instead, and was also rewritten in C and changed for small screens and touch:
 
