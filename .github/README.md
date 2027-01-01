@@ -6,6 +6,7 @@ This page lists the changes being prepared for the version after 1.5-beta. They 
 | --- | --- | --- |
 | [3D banner](#3d-banner) | New look | Finished and tried on a New 3DS XL |
 | [NPC Highlight](#npc-highlight) | New plugin | Finished and tried on a New 3DS XL |
+| [Skills Progress Bars](#skills-progress-bars) | New plugin | Built and tried in an emulator, not on a console yet |
 | [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
 
 ## New
@@ -17,6 +18,10 @@ The picture on the HOME Menu is now a moving 3D scene. The logo turns slowly wit
 ### NPC Highlight
 
 A plugin that draws an outline around characters, so they are easier to find on a small screen. NPCs, enemies (NPCs you can attack) and other players each have their own switch and a choice of ten colours. The outline follows the character's shape as it moves, goes behind walls and trees with it, and can be thin, normal or thick. Like the other plugins it is off until you turn it on from the Plugins page.
+
+### Skills Progress Bars
+
+A plugin that puts a small bar under every skill in the Stats tab, which fills up and goes from red to green as you get closer to the next level. You can choose another colour and how tall the bars are, or show only the bar of the skill you hold or point at. The bars can go on past level 99, and skills are darkened once they reach 200M XP, or level 99 if you prefer. It is adapted from a RuneLite plugin by m0bile btw.
 
 ## Planned
 

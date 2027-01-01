@@ -1324,8 +1324,95 @@ static bool plugHighlight(void) {
 	return off && on && kept && seen && apart && crowd && low && ghost && back && other == 0;
 }
 
+static void barsExpect(bool* good, const char* what, int shown, int dark) {
+	gameFrames(300);
+	if (skillBarsShown == shown && skillsDarkened == dark) return;
+	*good = false;
+	fprintf(testOut, "  bars %s shown=%d of %d dark=%d of %d\n", what, skillBarsShown, shown, skillsDarkened, dark);
+}
+
+// The experience is put in here and the server sends none meanwhile, so every picture is of the same skills.
+static bool plugBars(void) {
+	int32_t had[SKILL_COUNT];
+	memcpy(had, net.skillXp, sizeof(had));
+	for (int i = PREF_BARS; i <= PREF_BARS_DARKEN; i++) prefs[i] = 0;
+	for (int i = 0; i < SKILL_COUNT; i++) net.skillXp[SKILL_PLACES[i].skill] = skillXpTable[i * 4] + (skillXpTable[i * 4 + 1] - skillXpTable[i * 4]) * i / 23;
+	net.skillXp[SKILL_PLACES[0].skill] = 0;
+	net.skillXp[SKILL_PLACES[21].skill] = 13034431;  // 99 exactly
+	net.skillXp[SKILL_PLACES[22].skill] = 150000000;
+	net.skillXp[SKILL_PLACES[23].skill] = SKILL_XP_MOST;
+	memcpy(xpSeen, net.skillXp, sizeof(xpSeen));
+	openTab(TAB_STATS);
+	gameFrames(300);
+	bool good = true;
+	barsExpect(&good, "off", 0, 0);
+	pluginShot(GFX_BOTTOM, "bars_off");
+	pluginsShow();
+	good = pluginPress(PREF_BARS) && good;
+	pluginShot(GFX_BOTTOM, "bars_list");
+	good = settingsOpen(PREF_BARS) && good;
+	pluginShot(GFX_BOTTOM, "bars_set");
+	settingTap(2);
+	good = good && prefs[PREF_BARS_HEIGHT] == 1;
+	scrollList(&pageScroll, 9999, PAGE_BOTTOM - PAGE_TOP, pluginsTotal(320));
+	pluginShot(GFX_BOTTOM, "bars_end");
+	pluginsShut();
+	pluginsShut();
+	memset(prefs, 0, sizeof(prefs)); // it is still so after a new start
+	prefsLoad();
+	good = good && prefs[PREF_BARS] == 1 && prefs[PREF_BARS_HEIGHT] == 1;
+	openTab(TAB_STATS);
+	barsExpect(&good, "tall", 21, 1);
+	pluginShot(GFX_BOTTOM, "bars_tall");
+	prefs[PREF_BARS_HEIGHT] = 2;
+	pluginShot(GFX_BOTTOM, "bars_thin");
+	prefs[PREF_BARS_HEIGHT] = 0;
+	pluginShot(GFX_BOTTOM, "bars_on");
+	// Halfway from 1 to 2, the last level there is, and the very ends
+	bool parts = fabsf(skillBarPart(41) - 41.0f / 83) < 0.001f && skillBarPart(83) == 0 && skillBarPart(13034430) > 0.999f && skillBarPart(13034431) < 0;
+	prefs[PREF_BARS_PAST_99] = 1;
+	parts = parts && skillBarPart(13034431) == 0 && skillXpTable[124] == 188884740 && skillBarPart(188884740) == 0 && skillBarPart(SKILL_XP_MOST - 1) > 0.999f && skillBarPart(SKILL_XP_MOST) < 0;
+	parts = parts && skillBarRgb(0) == 0xFF0000 && skillBarRgb(0.5f) == 0xFFFF00 && skillBarRgb(1) == 0x00FF00;
+	prefs[PREF_BARS_DARKEN] = 1;
+	prefs[PREF_BARS_COLOUR] = 2;
+	panelDirty = true;
+	barsExpect(&good, "past 99", 23, 3);
+	pluginShot(GFX_BOTTOM, "bars_past");
+	prefs[PREF_BARS_DARKEN] = 2;
+	panelDirty = true;
+	barsExpect(&good, "never dark", 23, 0);
+	prefs[PREF_BARS_PAST_99] = prefs[PREF_BARS_DARKEN] = prefs[PREF_BARS_COLOUR] = 0;
+	// Only the one that is pointed at: held with the stylus, and under the cursor with the panel above
+	prefs[PREF_BARS_HELD] = 1;
+	panelDirty = true;
+	barsExpect(&good, "none held", 0, 1);
+	int x, y;
+	statsCell(9, 320, &x, &y);
+	bool held = tipsHold(x + 26, y + 19, "bars") && skillBarsShown == 1;
+	tipsLift();
+	barsExpect(&good, "lifted", 0, 1);
+	swapScreens();
+	statsCell(13, 400, &x, &y);
+	cursorTo(x + 26, y + 19);
+	gameFrames(1300);
+	held = held && skillBarsShown == 1;
+	pluginShot(GFX_TOP, "bars_hover");
+	prefs[PREF_BARS_HELD] = 0;
+	cursorTo(2, 60);
+	pluginShot(GFX_TOP, "bars_top");
+	swapScreens();
+	memcpy(net.skillXp, had, sizeof(had));
+	memcpy(xpSeen, net.skillXp, sizeof(xpSeen));
+	for (int i = PREF_BARS; i <= PREF_BARS_DARKEN; i++) prefs[i] = 0;
+	prefsSave();
+	panelDirty = true;
+	barsExpect(&good, "off again", 0, 0);
+	fprintf(testOut, "plug bars good=%d parts=%d held=%d\n", good, parts, held);
+	return good && parts && held;
+}
+
 static bool pluginTest(const char* name) {
-	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}};
+	static const struct { const char* name; bool (*run)(void); } TESTS[] = {{"slayer", plugSlayer}, {"xp", plugXp}, {"globes", plugGlobes}, {"clue", plugClue}, {"menu", plugMenu}, {"worth", plugWorth}, {"drop", plugDrop}, {"reply", plugReply}, {"ground", plugGround}, {"names", plugNames}, {"settings", plugSettings}, {"status", plugStatus}, {"highlight", plugHighlight}, {"bars", plugBars}};
 	overHome();
 	if (gameOnBottom) swapScreens();
 	gameFrames(500);

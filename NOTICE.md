@@ -29,7 +29,13 @@ These changes were made between November and December 2026. The history of this 
 | Ground Items | GroundItems | downthecrop, with thanks to Chisato for the original skeleton |
 | Player Names | Craftify | bushtail |
 
-The Status Bar plugin was made for this app and is not based on another plugin.
+The Status Bar and NPC Highlight plugins were made for this app and are not based on another plugin.
+
+Skills Progress Bars is based on a plugin for RuneLite instead, and was also rewritten in C and changed for small screens and touch:
+
+| Here | Original | By | Licence |
+| --- | --- | --- | --- |
+| Skills Progress Bars | [Skills Tab Progress Bars](https://github.com/m0bilebtw/skills-tab-progress-bars) | m0bile btw, with a rewrite by Enriath | [BSD-2-Clause](licenses/skills-tab-progress-bars.txt). Copyright (c) 2020, m0bilebtw |
 
 ## Libraries in the finished app
 

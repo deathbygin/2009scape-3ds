@@ -27,13 +27,14 @@ static const SkillPlace SKILL_PLACES[SKILL_COUNT] = {
 static const short SKILL_BUTTONS[SKILL_COUNT] = {125, 127, 126, 133, 128, 129, 130, 144, 146, 138, 143, 145, 137, 142, 141, 135, 134, 136, 139, 147, 131, 140, 132, 148};
 
 static Sprite skillIcons[SKILL_COUNT];
-static int skillXpTable[99];
+#define SKILL_LEVELS_COUNTED 126 // by experience alone; the game itself stops at 99
+static int skillXpTable[SKILL_LEVELS_COUNTED];
 
 static void loadStatsTab(void) {
 	for (int i = 0; i < SKILL_COUNT; i++) sprite_load(&world.cache, SKILL_PLACES[i].icon, &skillIcons[i]);
 	// PlayerSkillXpTable: the experience needed for each level.
 	int total = 0;
-	for (int level = 0; level < 99; level++) {
+	for (int level = 0; level < SKILL_LEVELS_COUNTED; level++) {
 		int next = level + 1;
 		total += (int)(pow(2.0, next / 7.0) * 300.0 + next);
 		skillXpTable[level] = total / 4;
@@ -68,15 +69,21 @@ static int statsPlaceAt(int px, int py, int width) {
 	return -1;
 }
 
+// In skillbars.inc.
+static int skillBarRoom(void);
+static void drawSkillBar(u8* fb, int width, int place, int x, int y);
+
 static void drawStats(u8* fb, int width) {
+	const int room = skillBarRoom();
 	for (int i = 0; i < SKILL_COUNT; i++) {
 		int x, y, skill = SKILL_PLACES[i].skill;
 		statsCell(i, width, &x, &y);
 		skinCell(fb, width, x + 1, y + 1, STATS_CELL_W - 2, STATS_CELL_H - 2, SKIN_PLAIN);
-		drawSprite(fb, width, &skillIcons[i], x + (STATS_CELL_W - 25) / 2, y + 1);
+		drawSprite(fb, width, &skillIcons[i], x + (STATS_CELL_W - 25) / 2, y + (room ? 0 : 1));
 		char text[12];
 		snprintf(text, sizeof(text), "%d/%d", net.skillLevel[skill], baseLevel(skill));
-		drawText(fb, width, x + (STATS_CELL_W - textWidth(text)) / 2, y + 28, text, 255, 255, 0);
+		drawText(fb, width, x + (STATS_CELL_W - textWidth(text)) / 2, y + 28 - room, text, 255, 255, 0);
+		drawSkillBar(fb, width, i, x, y);
 	}
 	char line[64];
 	snprintf(line, sizeof(line), "Total level: %d", totalLevel());

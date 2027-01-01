@@ -1,6 +1,7 @@
 // Plugins of the 2009scape client, made again for this one, and the page that turns each on and off. All are off at first.
 // The originals are at https://gitlab.com/2009scape/tools/client-plugins, and what is taken from each names its makers.
-// The Status Bar and NPC Highlight are our own.
+// The Status Bar and NPC Highlight are our own, and Skills Progress Bars comes from a plugin for RuneLite:
+// https://github.com/m0bilebtw/skills-tab-progress-bars
 
 static const struct {
 	const char *name, *does;
@@ -21,6 +22,7 @@ static const struct {
 	{"Player Names", "Names over the players near you.", PREF_NAMES, "Craftify", "bushtail"},
 	{"Status Bar", "Wi-Fi, the time and your battery.", PREF_STATUS, NULL, NULL},
 	{"NPC Highlight", "Outlines NPCs, enemies and players.", PREF_OUTLINE, NULL, NULL},
+	{"Skills Progress Bars", "How close each next level is.", PREF_BARS, "Skills Progress", "m0bile btw"},
 };
 #define PLUGIN_COUNT ((int)(sizeof(PLUGINS) / sizeof(PLUGINS[0])))
 #define PLUGIN_ROW_H 40
@@ -83,6 +85,11 @@ static const struct {
 	{PREF_OUTLINE, "Players", "Everyone except you.", PREF_OUTLINE_NO_PLAYERS, {"On", "Off"}, .toggle = true},
 	{PREF_OUTLINE, "Player Colour", "", PREF_OUTLINE_COLOUR + 2, .colours = 1 + OUTLINE_PLAYER},
 	{PREF_OUTLINE, "Thickness", "How wide the lines are.", PREF_OUTLINE_WIDTH, {"Normal", "Thick", "Thin"}},
+	{PREF_BARS, "Show", "Or only the skill you point at.", PREF_BARS_HELD, {"Always", "Pointed at"}},
+	{PREF_BARS, "Colour", "Of the part that is filled.", PREF_BARS_COLOUR, {"Red to green", "Green", "Blue", "Yellow"}},
+	{PREF_BARS, "Height", "How tall the bars are.", PREF_BARS_HEIGHT, {"Normal", "Tall", "Thin"}},
+	{PREF_BARS, "Past Level 99", "Goes on by XP, up to 200M.", PREF_BARS_PAST_99, {"Off", "On"}},
+	{PREF_BARS, "Darken Skills", "Once they are done.", PREF_BARS_DARKEN, {"At 200M XP", "At level 99", "Never"}},
 };
 #define PLUGIN_SETTING_COUNT ((int)(sizeof(PLUGIN_SETTINGS) / sizeof(PLUGIN_SETTINGS[0])))
 #define PLUGIN_NUMBERS_FILE AUTOTEST_DIR "plugins.txt"

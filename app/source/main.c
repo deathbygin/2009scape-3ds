@@ -967,6 +967,7 @@ end:
 #include "social.inc"
 #include "tabs.inc"
 #include "paneltip.inc"
+#include "skillbars.inc"
 #include "summon.inc"
 #include "menu.inc"
 #include "quit.inc"
