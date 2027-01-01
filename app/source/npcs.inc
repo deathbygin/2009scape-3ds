@@ -933,7 +933,7 @@ static C3D_Mtx bodyMvp;        // what the last of them was drawn with
 static void outlinesBegin(float limit);
 static void outlineMark(const NetNpc* n);
 static void outlineAdd(const NetNpc* n, const NpcModel* m, const void* pose, const C3D_Mtx* mvp);
-static void outlinesDraw(void);
+static bool outlinesDraw(void);
 
 // The pose between two frames, or NULL when the frame alone will do.
 static const u8* blendPose(const NpcModel* m, const AnimStep* motion, const AnimStep* action) {
@@ -1275,10 +1275,10 @@ static void drawNpcs(const C3D_Mtx* mvp) {
 	for (int i = net.playerCount - 1; i >= 0; i--) if (takesTile(&net.players[i], net.looks[net.players[i].index].size)) drawEntity(&net.players[i], mvp, limit);
 	drawNpcsOnTop(false, mvp, limit);
 	skipFaded(false);
-	outlinesDraw();
+	const bool lines = outlinesDraw();
 	drawGroundItems(mvp, limit);
 	drawEffects(mvp, limit);
-	C3D_FrameSplit(0);
+	if (!lines) C3D_FrameSplit(0); // see depthTwice: what comes after the lines stays in one list with them
 }
 
 // Loads the list of wearable items, building it on the first run since that reads every item.

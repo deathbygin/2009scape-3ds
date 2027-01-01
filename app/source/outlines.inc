@@ -42,9 +42,9 @@ static int outlineRowsCopied = 0;
 
 static void outlinesInit(void) {
 	static const u8 CORNERS[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
-	outlineCorners = linearAlloc(OUTLINE_SIDES * 6 * VERT_SIZE);
+	outlineCorners = linearAlloc((OUTLINE_SIDES * 6 + 3) * VERT_SIZE); // and three for depthTwice
 	if (!outlineCorners) return;
-	memset(outlineCorners, 0, OUTLINE_SIDES * 6 * VERT_SIZE);
+	memset(outlineCorners, 0, (OUTLINE_SIDES * 6 + 3) * VERT_SIZE);
 	for (int i = 0; i < OUTLINE_SIDES * 6; i++) { // laid out as all other vertices are
 		s16* v = (s16*)(void*)(outlineCorners + i * VERT_SIZE);
 		v[0] = CORNERS[i % 6][0];
@@ -63,6 +63,19 @@ static void outlinesInit(void) {
 
 static bool outlinesWanted(void) {
 	return prefs[PREF_OUTLINE] && outlineCorners && !(prefs[PREF_OUTLINE_NO_NPCS] && prefs[PREF_OUTLINE_NO_ENEMIES] && prefs[PREF_OUTLINE_NO_PLAYERS]);
+}
+
+// With lines on, a real 3DS now and then draws the first thing of a new list of commands with the depth test of what came before.
+// Then the text stays behind its own shadow, and leaves are lost behind the ground. Measured on the console: with this, which
+// gives the same again after a triangle without any size, it was not seen. The emulator never does it.
+static void depthTwice(bool test, GPU_TESTFUNC how, GPU_WRITEMASK what) {
+	C3D_DepthTest(test, how, what);
+	if (!outlinesWanted()) return;
+	C3D_BufInfo* buf = C3D_GetBufInfo();
+	BufInfo_Init(buf);
+	BufInfo_Add(buf, outlineCorners + OUTLINE_SIDES * 6 * VERT_SIZE, VERT_SIZE, 2, 0x10);
+	C3D_DrawArrays(GPU_TRIANGLES, 0, 3);
+	C3D_DepthTest(test, how, what);
 }
 
 // The place in the list of colours. The pref is one more than that, or 0 for how it is at first.
@@ -210,13 +223,13 @@ static void outlineTexture(C3D_Tex* t, void* data) {
 	C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 }
 
-// After everyone is drawn, and before what lies on the ground and the effects, which can be in front of a line.
-static void outlinesDraw(void) {
+// After everyone is drawn, and before what lies on the ground and the effects, which can be in front of a line. True if there were any.
+static bool outlinesDraw(void) {
 	static C3D_Tex textures[2];
-	if (!outlining) return;
+	if (!outlining) return false;
 	outlining = false;
 	C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
-	if (!outlineCount || commandsUsed() > CMDBUF_LIMIT) return;
+	if (!outlineCount || commandsUsed() > CMDBUF_LIMIT) return false;
 	const int rows = gameOnBottom ? 320 : 400, sides = prefs[PREF_OUTLINE_WIDTH] == 1 ? 28 : prefs[PREF_OUTLINE_WIDTH] == 2 ? 4 : 12;
 	const C3D_FrameBuf *own = &(gameOnBottom ? targetBottom : targetTop)->frameBuf, *idle = &(gameOnBottom ? targetTop : targetBottom)->frameBuf;
 	bool used[2] = {false, false};
@@ -292,4 +305,5 @@ static void outlinesDraw(void) {
 	C3D_TexBind(0, NULL);
 	C3D_BindProgram(&gameProgram);
 	worldAgain();
+	return true;
 }

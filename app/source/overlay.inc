@@ -921,7 +921,7 @@ static void drawTextOverlay(void) {
 	Mtx_OrthoTilt(&ortho, 0.0f, (float)width, 240.0f, 0.0f, -1.0f, 1.0f, true);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &ortho);
 	C3D_CullFace(GPU_CULL_NONE);
-	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+	depthTwice(false, GPU_ALWAYS, GPU_WRITE_COLOR);
 	C3D_BufInfo* buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);
 	BufInfo_Add(buf, overlayOut, VERT_SIZE, 2, 0x10);

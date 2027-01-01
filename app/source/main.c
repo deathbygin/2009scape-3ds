@@ -284,6 +284,7 @@ static void airUpdate(float mapX, float mapY);
 static void worldLightBegin(float end);
 static void worldLightEnd(void);
 static void worldAgain(void);
+static void depthTwice(bool test, GPU_TESTFUNC how, GPU_WRITEMASK what);
 static u32 skyColour(void);
 static bool pageActive(void);
 static bool pageIsConfirm(void);
@@ -613,6 +614,7 @@ static void drawScene(void) {
 	lampsUpdate(mapX, -mapZ, radius);
 	worldLightBegin((ahead * 0.75f + beside * turn * 0.25f) * cosP + down);
 	// What has a texture goes first, since panes of glass and the like do not, and have to come after what is behind them.
+	depthTwice(true, GPU_GREATER, GPU_WRITE_ALL);
 	drawTexturedMap(stream);
 	for (u32 i = 0; i < chunkCount; i++) {
 		Chunk* c = &chunks[i];
