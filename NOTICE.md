@@ -12,7 +12,7 @@ Copyright (C) 2026 deathbygin, and the authors of the work it is based on, liste
 | [2009scape](https://gitlab.com/2009scape/2009scape), the server | AGPL-3.0 | Some tables were copied, such as clue scroll levels, Slayer tasks and the keys of the map files |
 | [client-plugins](https://gitlab.com/2009scape/tools/client-plugins) | AGPL-3.0 | The plugins below were rewritten in C, and changed for small screens and touch |
 
-These changes were made between November and December 2026. The history of this repository shows each one.
+These changes were made between November 2026 and January 2027. The history of this repository shows each one.
 
 ## Plugins
 
