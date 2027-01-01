@@ -62,6 +62,7 @@ static void pricesLoad(void) {
 	u32 head[3];
 	groundMarksLoad();
 	pluginNumbersLoad();
+	tileMarksLoad();
 	FILE* f = pricesWanted() ? fopen(PRICES_FILE, "rb") : NULL;
 	if (!f) return;
 	if (fread(head, 4, 3, f) == 3 && head[0] == PRICES_MARK && head[2] <= PRICES_MOST && (groundPrices = malloc(head[2] * 8)) != NULL) {

@@ -12,7 +12,7 @@ Copyright (C) 2026 deathbygin, and the authors of the work it is based on, liste
 | [2009scape](https://gitlab.com/2009scape/2009scape), the server | AGPL-3.0 | Some tables were copied, such as clue scroll levels, Slayer tasks and the keys of the map files |
 | [client-plugins](https://gitlab.com/2009scape/tools/client-plugins) | AGPL-3.0 | The plugins below were rewritten in C, and changed for small screens and touch |
 
-These changes were made between November and December 2026. The history of this repository shows each one.
+These changes were made between November 2026 and January 2027. The history of this repository shows each one.
 
 ## Plugins
 
@@ -29,7 +29,14 @@ These changes were made between November and December 2026. The history of this 
 | Ground Items | GroundItems | downthecrop, with thanks to Chisato for the original skeleton |
 | Player Names | Craftify | bushtail |
 
-The Status Bar plugin was made for this app and is not based on another plugin.
+The Status Bar, NPC Highlight and Tile Highlight plugins were made for this app and are not based on another plugin. Tick Metronome was made for this app too, without code from another plugin. Its idea comes from [Metronome](https://github.com/runelite/runelite/wiki/Metronome), which is part of RuneLite, and [Visual Metronome](https://github.com/vincent0955/Visual-metronome) by vincent0955.
+
+Skills Progress Bars and Door Kicker are based on plugins for RuneLite instead, and were also rewritten in C and changed for small screens and touch:
+
+| Here | Original | By | Licence |
+| --- | --- | --- | --- |
+| Skills Progress Bars | [Skills Tab Progress Bars](https://github.com/m0bilebtw/skills-tab-progress-bars) | m0bile btw, with a rewrite by Enriath | [BSD-2-Clause](licenses/skills-tab-progress-bars.txt). Copyright (c) 2020, m0bilebtw |
+| Door Kicker | [Door Kicker](https://github.com/Enriath/external-plugins/tree/door-kicker) | Hydrox | [BSD-2-Clause](licenses/door-kicker.txt). Copyright (c) 2020, Hydrox |
 
 ## Libraries in the finished app
 

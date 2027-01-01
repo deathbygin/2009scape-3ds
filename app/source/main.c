@@ -15,6 +15,7 @@
 #include "tshader_shbin.h"
 #include "gshader_shbin.h"
 #include "sshader_shbin.h"
+#include "oshader_shbin.h"
 #include "world.h"
 #include "netclient.h"
 #include "minimap.h"
@@ -283,6 +284,7 @@ static void airUpdate(float mapX, float mapY);
 static void worldLightBegin(float end);
 static void worldLightEnd(void);
 static void worldAgain(void);
+static void depthTwice(bool test, GPU_TESTFUNC how, GPU_WRITEMASK what);
 static u32 skyColour(void);
 static bool pageActive(void);
 static bool pageIsConfirm(void);
@@ -612,6 +614,7 @@ static void drawScene(void) {
 	lampsUpdate(mapX, -mapZ, radius);
 	worldLightBegin((ahead * 0.75f + beside * turn * 0.25f) * cosP + down);
 	// What has a texture goes first, since panes of glass and the like do not, and have to come after what is behind them.
+	depthTwice(true, GPU_GREATER, GPU_WRITE_ALL);
 	drawTexturedMap(stream);
 	for (u32 i = 0; i < chunkCount; i++) {
 		Chunk* c = &chunks[i];
@@ -964,6 +967,7 @@ end:
 #include "social.inc"
 #include "tabs.inc"
 #include "paneltip.inc"
+#include "skillbars.inc"
 #include "summon.inc"
 #include "menu.inc"
 #include "quit.inc"
@@ -988,6 +992,10 @@ static bool textureHasHoles(int id);
 #include "lamps.inc"
 #include "textures.inc"
 #include "shadows.inc"
+#include "outlines.inc"
+#include "tiles.inc"
+#include "metronome.inc"
+#include "doorkick.inc"
 #include "online.inc"
 #include "watch.inc"
 
@@ -1079,6 +1087,7 @@ static void frameTick(double frameMs, bool* sceneReady) {
 #include "feedback.inc"
 #include "market.inc"
 #include "settings.inc"
+#include "tilepage.inc"
 #include "pages.inc"
 #include "screens.inc"
 #include "hoverpanel.inc"
@@ -1173,6 +1182,8 @@ int main(int argc, char** argv) {
 	cursorBuffer = linearAlloc(CURSOR_VERTS * VERT_SIZE * 2);
 	dynamicPool = linearAlloc(DYNAMIC_POOL_SIZE + GUARD_SIZE);
 	npcPool = linearAlloc(NPC_POOL_SIZE + GUARD_SIZE);
+	outlinesInit();
+	tilesInit();
 	movingPool = linearAlloc(MOVING_POOL_SIZE + GUARD_SIZE);
 	for (meshPoolSize = MESH_POOL_SIZE; meshPoolSize >= MESH_POOL_LEAST; meshPoolSize -= 64 * 1024) {
 		if (linearSpaceFree() < meshPoolSize + GUARD_SIZE + LINEAR_SPARE) continue;

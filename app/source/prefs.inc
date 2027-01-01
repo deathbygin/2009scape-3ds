@@ -12,7 +12,8 @@ static double brightnessPower(int brightness) {
 }
 
 static int prefMost(int which) {
-	return which == PREF_FPS ? FPS_MOST : which == PREF_CURSOR ? 100 : which == PREF_CAMERA ? CAMERA_SPEED_MOST : 7;
+	return which == PREF_FPS ? FPS_MOST : which == PREF_CURSOR ? 100 : which == PREF_CAMERA ? CAMERA_SPEED_MOST : (which >= PREF_OUTLINE_COLOUR && which < PREF_OUTLINE_COLOUR + 3) || (which >= PREF_TILE_COLOUR && which < PREF_TILE_INSIDE) || (which >= PREF_METRO_COLOUR && which < PREF_METRO_FIXED) ? 10
+		: which == PREF_METRO_COUNT || which == PREF_METRO_BEAT ? 24 : which >= PREF_METRO_X && which < PREF_METRO_X + 4 ? 400 : 7;
 }
 
 static void prefsLoad(void) {

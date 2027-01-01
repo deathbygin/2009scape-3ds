@@ -11,6 +11,15 @@ typedef struct {
 
 // The newest comes first, and is what the log opens on. Each has a page of its own.
 static const UpdateEntry UPDATES[] = {
+	{"1.6-beta: Five new plugins and a 3D banner.",
+		{"There are five new plugins on the Plugins page of the Settings tab. They are all off until you turn them on.",
+		 "New: NPC Highlight. It draws an outline around NPCs, enemies and other players. Each has its own switch and colour, and you can choose how thick the outline is.",
+		 "New: Tile Highlight. It draws a square around your tile, the tile you are walking to, and those of NPCs, enemies and players. You can also mark tiles from their list of actions, and give them a colour and a short text.",
+		 "New: Skills Progress Bars. Each skill on the Stats tab gets a bar that fills up as you get closer to the next level.",
+		 "New: Tick Metronome. It shows every game tick as a flashing box or a number that counts, which you can drag anywhere. It can also play a tick and a tock.",
+		 "New: Door Kicker. Your character kicks the doors you open. Only you see it.",
+		 "New: an animated 3D banner on the HOME Menu, with a new jingle. Only the .cia version has it."},
+		NULL},
 	{"1.5-beta: Skill XP, action text and touch controls.",
 		{"New: rest the cursor on a skill, or hold the stylus on it, to see its XP, the next level and the XP to go. It does not open the guide or interrupt your action. Skill guides now open when you lift the stylus.",
 		 "New: action text. With the game on the bottom screen, it shows what a press would do to the item, spell or button under the cursor on the top screen. You can turn it off on the Graphics page.",

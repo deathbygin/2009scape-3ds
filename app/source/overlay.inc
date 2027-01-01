@@ -3,6 +3,7 @@
 
 #define OVERLAY_VERTS 12000
 #define BAR_VERTS 1200        // kept for the status bar, and more than it ever takes
+#define METRO_VERTS 400       // and for the metronome
 #define OVERLAY_ROWS 4        // the most message rows shown at once
 #define OVERLAY_SHOW_MS 5000
 #define OVERHEAD_SHOW_MS 3000 // 150 of the client's 20 ms ticks
@@ -178,6 +179,7 @@ static u8 overlaySolid = 255;
 
 static void putGroundNames(int width); // in pluginground.inc
 static void putPlayerNames(int width); // in pluginnames.inc
+static void putTileTexts(int width); // in tilepage.inc
 
 static void putBlock(int x, int y, int length, int height, u8 r, u8 g, u8 b, int width) {
 	int bottom = y + height, right = x + length;
@@ -757,6 +759,7 @@ static double tipMsMax = 0, tipMsSum = 0;
 static long tipsMade = 0;
 
 static void buildPanelAction(int x, int y, int width); // in hoverpanel.inc
+static bool metroShows(bool game); // in metronome.inc
 
 static void updateTip(void) {
 	static MenuEntry kept[MENU_ROWS];
@@ -777,9 +780,16 @@ static void updateTip(void) {
 	else buildGameMenu((int)cursorX, (int)cursorY, 400);
 	tip.entry = menuEntries[0];
 	tip.more = menuCount - 2;
+	for (int i = 0; i < menuCount; i++) if (menuEntries[i].kind >= ENTRY_TILE_MARK && menuEntries[i].kind <= ENTRY_TILE_UNMARK) tip.more--; // or every tile would say that it has more
 	tip.shown = true;
 	int hint = gameOnBottom ? 0 : hintAt((int)cursorX, (int)cursorY);
-	if (!gameOnBottom && rulesAt((int)cursorX, (int)cursorY, 400)) {
+	if (metroAt(!gameOnBottom, (int)cursorX, (int)cursorY)) {
+		MenuEntry* e = &tip.entry;
+		snprintf(e->label, sizeof(e->label), "Move metronome");
+		e->nameAt = e->levelAt = 0;
+		e->nameRgb = 0xFFFFFF;
+		tip.more = 0;
+	} else if (!gameOnBottom && rulesAt((int)cursorX, (int)cursorY, 400)) {
 		MenuEntry* e = &tip.entry;
 		snprintf(e->label, sizeof(e->label), "Chat");
 		e->nameAt = e->levelAt = 0;
@@ -856,12 +866,14 @@ static void drawTextOverlay(void) {
 	overlayMost = OVERLAY_VERTS;
 	// Room is kept for a hint, as much as it last took, so that a crowd's speech does not cut it short.
 	const int menuRoom = !menuOverGame() ? 0 : menuVerts ? menuVerts + 300 : 7000;
-	overlayMost -= menuRoom;
+	const int metroRoom = metroShows(true) ? METRO_VERTS : 0;
+	overlayMost -= menuRoom + metroRoom;
 	if (dialogIsHint()) overlayMost -= overlayHintVerts ? overlayHintVerts + 300 : OVERLAY_VERTS / 2;
 	if (tip.shown) overlayMost -= tipVerts + 600;
 	if (barRoom()) overlayMost -= BAR_VERTS;
 	speechCount = 0;
-	putPlayerNames(width); // these two behind all else
+	putTileTexts(width);
+	putPlayerNames(width); // these three behind all else
 	putGroundNames(width);
 	for (int i = 0; i < net.npcCount; i++) {
 		const NpcDef* d = npcHere(net.npcs[i].type) ? npcShown(net.npcs[i].type) : NULL;
@@ -884,7 +896,7 @@ static void drawTextOverlay(void) {
 	int cycles = (int)((now - cycleAt) / 20), pictureAt[2];
 	cycleAt += (u32)cycles * 20;
 	putOverlays(width, cycles, pictureAt);
-	overlayMost = OVERLAY_VERTS - menuRoom;
+	overlayMost = OVERLAY_VERTS - menuRoom - metroRoom;
 	putStatusBar(width);
 	putTip(width);
 	putOrbs(width);
@@ -907,6 +919,8 @@ static void drawTextOverlay(void) {
 	putSwapButton(width);
 	putRulesButton(width);
 	putPlugins(width);
+	overlayMost += metroRoom;
+	metroDraw(NULL, width);
 	overlayMost = OVERLAY_VERTS;
 	menuVerts = 0;
 	if (menuOverGame()) { // in front of everything else
@@ -921,7 +935,7 @@ static void drawTextOverlay(void) {
 	Mtx_OrthoTilt(&ortho, 0.0f, (float)width, 240.0f, 0.0f, -1.0f, 1.0f, true);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, uLoc_mvp, &ortho);
 	C3D_CullFace(GPU_CULL_NONE);
-	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+	depthTwice(false, GPU_ALWAYS, GPU_WRITE_COLOR);
 	C3D_BufInfo* buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);
 	BufInfo_Add(buf, overlayOut, VERT_SIZE, 2, 0x10);

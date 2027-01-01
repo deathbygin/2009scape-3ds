@@ -283,7 +283,10 @@ static void approachPlayer(int index) {
 	for (int i = 0; i < net.playerCount; i++) if (net.players[i].index == index) approach(net.players[i].x, net.players[i].y);
 }
 
+static void kickForget(void); // in doorkick.inc
+
 static void walkTo(int localX, int localY) {
+	kickForget();
 	walkFlagBeside = false;
 	net_walk(&net, (net.zoneX - 6) * 8 + localX, (net.zoneY - 6) * 8 + localY, runMode);
 	actionsSent++;
@@ -294,7 +297,7 @@ static void walkTo(int localX, int localY) {
 
 // ---- action menu ----
 
-enum { ENTRY_PERSON, ENTRY_PAGE, ENTRY_SCREEN, ENTRY_CAST_NPC, ENTRY_CAST_PLAYER, ENTRY_CAST_LOC, ENTRY_CAST_GROUND, ENTRY_CAST_ITEM, ENTRY_OBJECT, ENTRY_EXAMINE, ENTRY_NPC, ENTRY_NPC_EXAMINE, ENTRY_PLAYER, ENTRY_ITEM, ENTRY_ITEM_USE, ENTRY_ITEM_EXAMINE, ENTRY_USE_NPC, ENTRY_USE_PLAYER, ENTRY_USE_LOC, ENTRY_GROUND, ENTRY_GROUND_TAG, ENTRY_GROUND_HIDE, ENTRY_USE_GROUND, ENTRY_WORN, ENTRY_WALK, ENTRY_MUSIC, ENTRY_CANCEL };
+enum { ENTRY_PERSON, ENTRY_PAGE, ENTRY_SCREEN, ENTRY_CAST_NPC, ENTRY_CAST_PLAYER, ENTRY_CAST_LOC, ENTRY_CAST_GROUND, ENTRY_CAST_ITEM, ENTRY_OBJECT, ENTRY_EXAMINE, ENTRY_NPC, ENTRY_NPC_EXAMINE, ENTRY_PLAYER, ENTRY_ITEM, ENTRY_ITEM_USE, ENTRY_ITEM_EXAMINE, ENTRY_USE_NPC, ENTRY_USE_PLAYER, ENTRY_USE_LOC, ENTRY_GROUND, ENTRY_GROUND_TAG, ENTRY_GROUND_HIDE, ENTRY_TILE_MARK, ENTRY_TILE_EDIT, ENTRY_TILE_UNMARK, ENTRY_USE_GROUND, ENTRY_WORN, ENTRY_WALK, ENTRY_MUSIC, ENTRY_CANCEL };
 
 typedef struct {
 	int kind, object, option, tileX, tileY;
@@ -363,6 +366,8 @@ static bool withinFight(const NetLook* l) {
 
 static void groundMark(int id, bool hide); // in pluginground.inc
 static void addGroundMarks(int id, const char* name, int limit);
+static void addTileMarks(int x, int y); // in tiles.inc
+static bool tilesInMenu(void);
 static const char* itemListLast; // in pluginitems.inc
 static u32 itemListRgb;
 
@@ -536,8 +541,8 @@ static void listGameMenu(int sx, int sy, int width) {
 		addEntry(ENTRY_CANCEL, -1, 0, 0, 0, "Cancel", "");
 		return;
 	}
-	// The last rows are reserved so Walk here and Cancel always fit.
-	const int reserved = 2;
+	// The last rows are reserved so Walk here and Cancel always fit, and what there is for the tile.
+	const int forTile = ground && tilesInMenu() ? 2 : 0, reserved = 2 + forTile;
 	addPeopleEntries(npcHits, npcHitCount, playerHits, playerHitCount, false, MENU_ROWS - reserved);
 	addGroundEntries(sx, sy, width, false, MENU_ROWS - reserved);
 	for (int i = 0; i < count; i++) {
@@ -547,19 +552,20 @@ static void listGameMenu(int sx, int sy, int width) {
 			if (d->ops[op] && menuCount < MENU_ROWS - reserved) addEntry(ENTRY_OBJECT, hits[i], op, 0, 0, d->ops[op], name);
 	}
 	if (ground) addEntry(ENTRY_WALK, -1, 0, tileX, tileY, "Walk here", "");
-	addPeopleEntries(npcHits, npcHitCount, playerHits, playerHitCount, true, MENU_ROWS - 1);
-	addGroundEntries(sx, sy, width, true, MENU_ROWS - 1);
-	for (int i = 0; i < npcHitCount && menuCount < MENU_ROWS - 1; i++) {
+	addPeopleEntries(npcHits, npcHitCount, playerHits, playerHitCount, true, MENU_ROWS - 1 - forTile);
+	addGroundEntries(sx, sy, width, true, MENU_ROWS - 1 - forTile);
+	for (int i = 0; i < npcHitCount && menuCount < MENU_ROWS - 1 - forTile; i++) {
 		const NpcDef* d = npcShown(net.npcs[npcHits[i]].type);
 		npcLabel(d, label, sizeof(label));
 		entryWho = net.npcs[npcHits[i]].index + 1;
 		addEntry(ENTRY_NPC_EXAMINE, d->id, 0, 0, 0, "Examine", label);
 	}
 	entryWho = 0;
-	for (int i = 0; i < count && menuCount < MENU_ROWS - 1; i++) {
+	for (int i = 0; i < count && menuCount < MENU_ROWS - 1 - forTile; i++) {
 		const LocDef* d = pickList[hits[i]].def;
 		addEntry(ENTRY_EXAMINE, hits[i], 0, 0, 0, "Examine", d->name ? d->name : "");
 	}
+	if (forTile) addTileMarks(tileX, tileY);
 	addEntry(ENTRY_CANCEL, -1, 0, 0, 0, "Cancel", "");
 }
 
@@ -644,12 +650,14 @@ static bool penWouldLock(int npc, int option) {
 	return d && option >= 0 && option < 5 && d->ops[option] && strcasecmp(d->ops[option], "Talk-to") == 0;
 }
 
+static bool runTileMark(const MenuEntry* e); // in tiles.inc
+
 static void runEntryNow(const MenuEntry* e) {
 	if (e->kind == ENTRY_GROUND_TAG || e->kind == ENTRY_GROUND_HIDE) {
 		groundMark(e->object, e->kind == ENTRY_GROUND_HIDE);
 		return;
 	}
-	if (runPage(e) || runScreen(e)) return;
+	if (runTileMark(e) || runPage(e) || runScreen(e)) return;
 	if (runCast(e)) return;
 	if (usingSlot >= 0 && e->kind != ENTRY_USE_NPC && e->kind != ENTRY_USE_PLAYER && e->kind != ENTRY_USE_LOC && e->kind != ENTRY_USE_GROUND) cancelUse();
 	if (e->kind == ENTRY_WORN) {
@@ -738,9 +746,12 @@ static void runEntryNow(const MenuEntry* e) {
 	}
 }
 
+static void kickChosen(const MenuEntry* e); // in doorkick.inc
+
 static void runEntry(const MenuEntry* e) {
 	long before = actionsSent;
 	bool onGame = menuOnGame, walk = e->kind == ENTRY_WALK;
+	kickChosen(e);
 	runEntryNow(e);
 	if (!onGame || actionsSent == before) return;
 	crossKind = walk ? 1 : 2;
@@ -848,6 +859,9 @@ static bool speedHeld; // in controls.inc
 static void speedFollow(u32 held, touchPosition touch);
 static bool dropPress(int x, int y, int width); // in plugingame.inc
 static void dropUpdate(void);
+static bool metroAt(bool game, int px, int py); // in metronome.inc
+static bool metroBegin(bool game, int px, int py, bool cursor);
+static bool metroFollow(u32 held, touchPosition touch);
 static void replyUpdate(void);
 static void pressReply(void);
 static bool dropLit; // in bag.inc
@@ -1245,7 +1259,9 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 		if ((mx != 0 || my != 0) && cursorMove(pad) && gameOnBottom) screenCursorEdge(mx, my); // the cursor itself does not need the panel drawn again
 		if (bagPressSlot >= 0 && bagByCursor) bagCursorHold(held);
 		if (down & KEY_A) {
-			if (gameOnBottom && bagCursorBegin()) {
+			if (metroBegin(!gameOnBottom, (int)cursorX, (int)cursorY, true)) {
+				// it is followed below
+			} else if (gameOnBottom && bagCursorBegin()) {
 				// what it is shows when the cursor moves or A is let go
 			} else if (gameOnBottom) pressPanel((int)cursorX, (int)cursorY, 400);
 			else pressGame((int)cursorX, (int)cursorY, 400);
@@ -1273,10 +1289,14 @@ static void handleInput(u32 down, u32 held, touchPosition touch, circlePosition 
 		}
 	}
 
-	if (speedHeld) {
+	if (metroFollow(held, touch)) {
+		// nothing else until it is let go
+	} else if (speedHeld) {
 		speedFollow(held, touch);
 	} else if (bagPressSlot >= 0 && bagByCursor) {
 		// one thing at a time
+	} else if ((down & KEY_TOUCH) && metroBegin(gameOnBottom, touch.px, touch.py, false)) {
+		// so is this one, from the next frame on
 	} else if (down & KEY_TOUCH) {
 		if (gameOnBottom) {
 			// Wait to see whether this is a tap or a long press. The choices are fixed now,

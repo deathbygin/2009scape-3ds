@@ -227,6 +227,7 @@ static void screenSayHook(const char* text) {
 }
 
 static void resetScreens(void) {
+	kickForget();
 	overlaysReset();
 	screenDrop();
 	screenViews[0].id = screenViews[1].id = -1;
