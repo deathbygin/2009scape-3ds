@@ -2,17 +2,13 @@
 
 This page lists the changes being prepared for the version after 1.6-beta. They are not in a release yet, and anything here can still change. For the app itself, how to install it and the current version, go to the [main page](https://github.com/deathbygin/2009scape-3ds/tree/main).
 
-| Change | Kind | Status |
-| --- | --- | --- |
-| [Old 3DS version](#old-3ds-version) | Separate build | In progress, no date |
-
-## Planned
-
-### Old 3DS version
-
-A separate build for the original 3DS and 2DS, which have less memory and a slower processor. It started with [a contribution by Nookitlicious](https://github.com/deathbygin/2009scape-3ds/pull/1). A steady frame rate comes first, so it will have fewer features than the New 3DS version. It has no release date and may not be part of the next version.
+Nothing is planned yet.
 
 Have an idea or found a problem? Press App Feedback on the Settings tab, or post it on the [Issues page](https://github.com/deathbygin/2009scape-3ds/issues).
+
+## Old 3DS version
+
+The version for the original 3DS, 3DS XL and 2DS is out. It started with [a contribution by Nookitlicious](https://github.com/deathbygin/2009scape-3ds/pull/1) and now has [its own page](https://github.com/deathbygin/2009scape-O3DS), with its own releases and updates.
 
 ## Already released
 
